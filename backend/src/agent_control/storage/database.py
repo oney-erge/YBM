@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 from collections.abc import Iterator
 
+from agent_control.file_permissions import restrict_to_owner
 from agent_control.storage.migrations import SCHEMA_STATEMENTS, apply_additive_migrations
 
 logger = logging.getLogger(__name__)
@@ -72,3 +73,12 @@ class Database:
             for statement in SCHEMA_STATEMENTS:
                 connection.execute(statement)
             apply_additive_migrations(connection)
+        if self.path != ":memory:":
+            # Every task, tool invocation, and trace lives here - restrict
+            # the directory (also covers the WAL/SHM sidecar files
+            # storage/database.py's WAL pragma creates, and anything else
+            # placed under it) and the database file itself. Called once,
+            # not from connect(): initialize() is already the one place
+            # main.py's per-database_url cache calls exactly once.
+            restrict_to_owner(Path(self.path).parent, is_dir=True)
+            restrict_to_owner(self.path)

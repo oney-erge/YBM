@@ -27,6 +27,7 @@ from typing import Any
 
 import structlog
 
+from agent_control.file_permissions import restrict_to_owner
 from agent_control.storage.redaction import redact_payload
 
 
@@ -94,6 +95,7 @@ def configure_logging(settings: Any, service_name: str, *, log_dir: Path | None 
 
     file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(json_formatter)
+    restrict_to_owner(log_path)
 
     console_handler = logging.StreamHandler(sys.stderr)
     console_handler.setFormatter(console_formatter)

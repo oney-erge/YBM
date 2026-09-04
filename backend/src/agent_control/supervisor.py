@@ -36,6 +36,7 @@ from urllib.request import urlopen
 
 from agent_control.config import backend_base_url, load_settings, local_backend_url
 from agent_control.config_sync import read_env_value
+from agent_control.file_permissions import restrict_to_owner
 
 
 def _repo_root() -> Path:
@@ -46,12 +47,14 @@ def _repo_root() -> Path:
 def _run_dir() -> Path:
     path = _repo_root() / ".agent_control" / "run"
     path.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(path, is_dir=True)
     return path
 
 
 def _log_dir() -> Path:
     path = _repo_root() / ".agent_control" / "logs"
     path.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(path, is_dir=True)
     return path
 
 
@@ -254,6 +257,7 @@ def _pid_alive(pid: int) -> bool:
 def _spawn(spec: ServiceSpec) -> int:
     log_path = _log_path(spec.name)
     log_file = open(log_path, "ab")  # noqa: SIM115 - handed to the detached child, closed with the parent fd via inheritance
+    restrict_to_owner(log_path)
     popen_kwargs: dict = {
         "stdout": log_file, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL,
         "cwd": str(spec.cwd) if spec.cwd else None, "env": spec.env,
@@ -299,6 +303,18 @@ def stop_command() -> str:
 
 
 def start_all(*, open_browser: bool = False, **flags) -> int:
+    # Restrict the runtime root before anything spawns and starts filling it
+    # in: the database, secret vault, workspaces, browser/desktop
+    # screenshots, and every log all live under here, and several of those
+    # get created independently by whichever service happens to touch them
+    # first (a screenshot on first browser use, a workspace on first
+    # filesystem task). Locking the root down here, at the one point every
+    # `ybm start` passes through before any child process exists, means a
+    # subdirectory created later inherits an already-restricted parent
+    # instead of racing to be the one that restricts it.
+    root = _repo_root() / ".agent_control"
+    root.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(root, is_dir=True)
     specs = build_service_specs(**flags)
     print(f"Starting {len(specs)} service(s)...")
     hard_failure = False
