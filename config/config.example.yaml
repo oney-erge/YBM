@@ -564,3 +564,10 @@ mcp:
   cache_ttl_seconds: 60
   catalog_path: ".agent_control/mcp/tool_catalog.json"
   servers: {}
+
+updates:
+  # `ybm run`'s startup sequence checks GitHub for a newer release
+  # unprompted, every run - the one outbound request in this codebase that
+  # isn't a deliberate, in-the-moment choice. Read-only, no auth, never
+  # auto-applied; set to false to skip it entirely.
+  check_enabled: true

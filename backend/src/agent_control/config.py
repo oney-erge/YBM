@@ -838,6 +838,22 @@ REMOVED_SETTINGS = (
 )
 
 
+class UpdatesConfig(StrictBaseModel):
+    """updates.check_for_updates() itself takes no settings and stays a
+    pure, dependency-free function - this only gates *whether a caller
+    invokes it*. `ybm run`'s startup sequence (scripts/ybm.ps1) calls
+    `agent_control.cli check-updates` unprompted on every run, phoning
+    api.github.com with no config flag to turn it off and no record of the
+    call - the one outbound request in this codebase that wasn't a
+    deliberate, in-the-moment choice. Read-only, no auth, and defaults to
+    on: unlike a channel or a tool capability this grants nothing and
+    changes nothing on its own, so "on unless told otherwise" is the
+    reasonable default rather than "off until explicitly enabled".
+    """
+
+    check_enabled: bool = True
+
+
 class AppSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="AGENT_",
@@ -873,6 +889,7 @@ class AppSettings(BaseSettings):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     upkeep: UpkeepConfig = Field(default_factory=UpkeepConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+    updates: UpdatesConfig = Field(default_factory=UpdatesConfig)
 
     @model_validator(mode="before")
     @classmethod

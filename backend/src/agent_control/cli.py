@@ -1219,6 +1219,22 @@ def main() -> None:
     elif args.command == "calibrate":
         raise SystemExit(asyncio.run(run_calibrate()))
     elif args.command == "check-updates":
+        settings = load_settings()
+        if not settings.updates.check_enabled:
+            print("Update checks are disabled (updates.check_enabled: false in config.yaml).")
+            raise SystemExit(0)
+        # This is the one outbound request anywhere in this codebase that a
+        # user doesn't make in the moment - `ybm run`'s startup sequence
+        # calls this same command unprompted. Recorded as a general
+        # (task_id=None) audit event, visible in the admin console's
+        # /api/audit view with no task filter, since egress.record_egress
+        # itself requires a task_id and this action has none.
+        _repositories, audit = build_repositories()
+        audit.append(
+            AuditEventType.EGRESS_CONTACTED,
+            actor="updates",
+            payload={"host": "api.github.com", "tool_name": "check_for_updates"},
+        )
         result = check_for_updates()
         if result.status == "update_available":
             print(f"Update available: {result.latest_version} (currently {result.current_version}) - {result.release_url}")
