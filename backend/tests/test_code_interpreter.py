@@ -253,15 +253,27 @@ async def test_code_interpreter_health_reports_backends(tmp_path) -> None:
     assert "docker_python" in names
 
 @pytest.mark.asyncio
-async def test_code_interpreter_health_warns_when_import_blocklist_empty(tmp_path) -> None:
-    config = _settings(tmp_path).adapters.code_interpreter.model_copy(update={"blocked_imports": []})
-    adapter = CodeInterpreterAdapter(config)
+async def test_code_interpreter_health_warns_that_local_subprocess_is_unsandboxed(tmp_path) -> None:
+    # Unconditional on default_backend == "local_subprocess", not gated on
+    # an empty blocklist: a non-empty list is still bypassable by code that
+    # never imports the blocked module by name (open(), attribute-chain
+    # traversal to subprocess/os, a renamed reference), so a warning that
+    # only fired for the empty-list special case gave false confidence about
+    # every other configuration.
+    adapter = CodeInterpreterAdapter(_settings(tmp_path).adapters.code_interpreter)
 
     result = await adapter.execute(_request(tmp_path, "health"))
 
     assert result.status.value == "succeeded"
     assert result.output["health"]["safety_warnings"]
-    assert "blocklist is empty" in result.output["stdout"]
+    assert "not a sandbox" in result.output["stdout"]
+
+    # Still true with an explicitly empty list - the warning doesn't
+    # disappear just because the config changed.
+    config = _settings(tmp_path).adapters.code_interpreter.model_copy(update={"blocked_imports": []})
+    adapter_empty = CodeInterpreterAdapter(config)
+    result_empty = await adapter_empty.execute(_request(tmp_path, "health"))
+    assert "not a sandbox" in result_empty.output["stdout"]
 
 @pytest.mark.asyncio
 async def test_code_interpreter_health_warns_when_untrusted_default_is_unavailable_docker(tmp_path) -> None:
