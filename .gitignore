@@ -13,6 +13,12 @@ config/config.yaml
 config/config.yaml.bak-*
 agent_control.db
 .agent_control/
+# whatsapp-bridge/src/index.js's own AUTH_DIR default now matches Python's
+# (.agent_control/whatsapp_auth, already ignored above) - this covers a
+# direct `npm start` against an older checkout, a different branch, or a
+# WHATSAPP_AUTH_DIR override that still points at the repo root. Holds live
+# Baileys session credentials: effectively a logged-in WhatsApp account.
+.whatsapp_auth/
 *.session
 *.session-journal
 *.pem
