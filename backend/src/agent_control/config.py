@@ -152,6 +152,11 @@ class CapabilityPolicy(StrictBaseModel):
     max_risk_level: RiskLevel = RiskLevel.LOW
     allow_patterns: list[str] = Field(default_factory=list)
     deny_patterns: list[str] = Field(default_factory=list)
+    # Set only by an explicit Full Access choice (policy/access_modes.py's
+    # _policy()) - see PolicyEngine._requires_approval for what this does and
+    # does not exempt. Never true by default: an operator who never touches
+    # the Access page gets the ordinary risk-floor behavior.
+    exempt_from_approval_floor: bool = False
 
 
 class ApprovalPolicyConfig(StrictBaseModel):

@@ -105,11 +105,34 @@ class PolicyEngine:
         )
 
     def _requires_approval(self, request: ToolCallRequest, policy: CapabilityPolicy) -> bool:
-        return (
-            request.requires_approval
-            or policy.requires_approval
-            or RISK_ORDER[request.risk_level] >= RISK_ORDER[self.settings.approval_policy.require_approval_at_or_above]
-        )
+        """``request.requires_approval`` and ``policy.requires_approval`` are
+        explicit, per-operation or per-capability mandates - a definition's
+        ``approval_required_operations`` (adapter promotion, an untrusted
+        ``run_python``) or a capability's own config. Neither is affected by
+        anything below: that is what the README's "independent of any
+        access-mode preset, including 'Full Access'" claim actually rests on,
+        and this function must keep it true.
+
+        The risk-level floor below that is different: it is a single global
+        default (``require_approval_at_or_above``, MEDIUM out of the box)
+        applied uniformly across every capability regardless of what its own
+        policy says. That used to mean an access mode's "Full write" / "Full
+        run" / "Full control" choice - which sets ``policy.requires_approval
+        = False`` - had no actual effect, because filesystem write and
+        terminal run are HIGH and browser/desktop control are CRITICAL, and
+        HIGH/CRITICAL both clear a MEDIUM floor on their own: every one of
+        those "runs without asking" options still asked every time.
+        ``exempt_from_approval_floor`` is set only by that same explicit Full
+        Access choice (policy/access_modes.py's ``_policy()``), so opting out
+        of the floor requires the same deliberate action as opting out of the
+        capability's own approval flag - it does not change the floor for
+        anyone who never touched Access.
+        """
+        if request.requires_approval or policy.requires_approval:
+            return True
+        if policy.exempt_from_approval_floor:
+            return False
+        return RISK_ORDER[request.risk_level] >= RISK_ORDER[self.settings.approval_policy.require_approval_at_or_above]
 
     @staticmethod
     def _approval_matches(request: ToolCallRequest, approval: ApprovalRequest) -> bool:

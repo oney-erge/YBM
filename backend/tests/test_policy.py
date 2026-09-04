@@ -6,11 +6,12 @@ from datetime import timedelta
 
 from agent_control.config import AppSettings, CapabilityPolicy, default_capability_policies
 from agent_control.orchestration import StaticToolAdapter, ToolExecutor
-from agent_control.policy import PolicyEngine
+from agent_control.policy import PolicyEngine, apply_access_modes_to_config
 from agent_control.schemas import (
     ApprovalGrant,
     ApprovalStatus,
     Capability,
+    CapabilityAccessMode,
     RiskLevel,
     ToolCallRequest,
     ToolResultStatus,
@@ -341,6 +342,60 @@ def test_global_approval_floor_cannot_be_disabled_per_capability(tmp_path) -> No
 
     assert decision.needs_approval is True
     assert decision.reason == "approval_required"
+
+
+def test_full_access_mode_actually_exempts_the_approval_floor(tmp_path) -> None:
+    """Regression test for the bug the test above's title describes as
+    intentional: the global floor is NOT disableable merely by setting
+    requires_approval=False on a capability - but it IS disableable by the
+    Access page's own "Full write"/"Full run"/"Full control" choice, which
+    used to set exactly that (requires_approval=False) and nothing else,
+    so filesystem write (HIGH) and terminal run (HIGH) kept demanding
+    approval under a MEDIUM floor regardless of what the operator picked.
+    apply_access_modes_to_config's FULL_ACCESS branch now also sets
+    exempt_from_approval_floor - the one thing that actually clears it.
+    """
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("Organize a folder")
+
+    full_access_config = apply_access_modes_to_config(
+        {}, {"filesystem": CapabilityAccessMode.FULL_ACCESS}
+    )
+    settings = AppSettings(
+        _env_file=None,
+        approval_policy={"require_approval_at_or_above": RiskLevel.MEDIUM},
+        **full_access_config,
+    )
+    decision = PolicyEngine(settings, audit).evaluate(
+        ToolCallRequest(
+            task_id=task.id,
+            tool_name="filesystem.manage",
+            capability=Capability.FILESYSTEM_WRITE,
+            risk_level=RiskLevel.HIGH,
+        )
+    )
+    assert decision.allowed is True
+    assert decision.needs_approval is False
+
+    # WRITE_ACCESS ("write with approval") is unaffected - it must keep
+    # asking, or the two options on the Access page would be indistinguishable.
+    write_access_config = apply_access_modes_to_config(
+        {}, {"filesystem": CapabilityAccessMode.WRITE_ACCESS}
+    )
+    settings_write_access = AppSettings(
+        _env_file=None,
+        approval_policy={"require_approval_at_or_above": RiskLevel.MEDIUM},
+        **write_access_config,
+    )
+    decision_write_access = PolicyEngine(settings_write_access, audit).evaluate(
+        ToolCallRequest(
+            task_id=task.id,
+            tool_name="filesystem.manage",
+            capability=Capability.FILESYSTEM_WRITE,
+            risk_level=RiskLevel.HIGH,
+        )
+    )
+    assert decision_write_access.needs_approval is True
 
 
 @pytest.mark.asyncio
