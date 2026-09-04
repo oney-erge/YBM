@@ -9,7 +9,7 @@ from agent_control.tools.vscode_bridge import _extract_copilot_usage, _has_mater
 def test_vscode_bridge_updates_and_reads_state(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_ADAPTERS__VSCODE__AUTH_TOKEN_ENV", "__TEST_NO_VSCODE_TOKEN__")
     vscode_store.state = None
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.post(
         "/vscode/state",
@@ -30,7 +30,7 @@ def test_vscode_bridge_updates_and_reads_state(monkeypatch) -> None:
 
 def test_vscode_bridge_rejects_missing_token(monkeypatch) -> None:
     monkeypatch.setenv("VSCODE_BRIDGE_TOKEN", "secret")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.post("/vscode/heartbeat", json={"instance_id": "machine"})
 
@@ -40,7 +40,7 @@ def test_vscode_bridge_rejects_missing_token(monkeypatch) -> None:
 def test_vscode_bridge_fails_closed_on_non_loopback_host_without_token(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_ADAPTERS__VSCODE__AUTH_TOKEN_ENV", "__TEST_NO_VSCODE_TOKEN__")
     monkeypatch.setenv("AGENT_SERVER__HOST", "0.0.0.0")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.post("/vscode/heartbeat", json={"instance_id": "machine"})
 
@@ -50,7 +50,7 @@ def test_vscode_bridge_fails_closed_on_non_loopback_host_without_token(monkeypat
 def test_vscode_terminal_command_queue(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_ADAPTERS__VSCODE__AUTH_TOKEN_ENV", "__TEST_NO_VSCODE_TOKEN__")
     vscode_store.terminal_commands = []
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.post(
         "/vscode/terminal-commands",
@@ -69,7 +69,7 @@ def test_vscode_terminal_command_queue(monkeypatch) -> None:
 def test_vscode_terminal_output_can_be_filtered_by_command(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_ADAPTERS__VSCODE__AUTH_TOKEN_ENV", "__TEST_NO_VSCODE_TOKEN__")
     vscode_store.terminal_outputs = []
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     first = client.post(
         "/vscode/terminal-output",
@@ -100,7 +100,7 @@ def test_vscode_terminal_output_can_be_filtered_by_command(monkeypatch) -> None:
 def test_vscode_terminal_output_strips_shell_control_sequences(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_ADAPTERS__VSCODE__AUTH_TOKEN_ENV", "__TEST_NO_VSCODE_TOKEN__")
     vscode_store.terminal_outputs = []
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.post(
         "/vscode/terminal-output",

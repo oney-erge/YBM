@@ -249,22 +249,57 @@ async def run_scheduler_forever(
     # between ticks. Runs in a thread since it's blocking sqlite I/O and this
     # loop is otherwise fully async.
     last_retention_sweep: datetime | None = None
+    # Same tolerate-then-escalate shape as TaskWorker.run_forever: an
+    # uncaught exception here used to end the process outright - one
+    # `sqlite3.OperationalError: database is locked` (made likelier by six
+    # processes sharing one file) permanently stopped every schedule from firing again, with no
+    # restart from anywhere in the supervisor. `max_consecutive_failures`
+    # above already means something different (how many failed *runs* pause
+    # one schedule), so this loop-level counter is separate and unconfigured,
+    # matching the worker's own hardcoded 5.
+    consecutive_poll_failures = 0
     while True:
-        settings = settings_loader() if settings_loader else None
-        if settings is None or settings.scheduler.enabled:
-            await run_scheduler_once(repositories, audit, max_consecutive_failures=max_consecutive_failures, settings=settings)
-        if retention_days:
-            now = utc_now()
-            if last_retention_sweep is None or now - last_retention_sweep >= timedelta(days=1):
-                deleted_tasks, deleted_orphan_audit = await asyncio.to_thread(
-                    retention_sweep, repositories.tasks.database, retention_days
-                )
-                if deleted_tasks or deleted_orphan_audit:
-                    logger.info(
-                        "retention sweep: deleted %d task(s) and %d orphaned audit event(s) older than %d day(s)",
-                        deleted_tasks, deleted_orphan_audit, retention_days,
+        try:
+            settings = settings_loader() if settings_loader else None
+            if settings is None or settings.scheduler.enabled:
+                await run_scheduler_once(repositories, audit, max_consecutive_failures=max_consecutive_failures, settings=settings)
+            if retention_days:
+                now = utc_now()
+                if last_retention_sweep is None or now - last_retention_sweep >= timedelta(days=1):
+                    deleted_tasks, deleted_orphan_audit = await asyncio.to_thread(
+                        retention_sweep, repositories.tasks.database, retention_days
                     )
-                last_retention_sweep = now
+                    if deleted_tasks or deleted_orphan_audit:
+                        logger.info(
+                            "retention sweep: deleted %d task(s) and %d orphaned audit event(s) older than %d day(s)",
+                            deleted_tasks, deleted_orphan_audit, retention_days,
+                        )
+                    last_retention_sweep = now
+            consecutive_poll_failures = 0
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            consecutive_poll_failures += 1
+            logger.exception(
+                "scheduler_poll_failed",
+                extra={"consecutive_failures": consecutive_poll_failures},
+            )
+            try:
+                audit.append(
+                    AuditEventType.ERROR,
+                    actor="scheduler",
+                    payload={
+                        "error": "scheduler_poll_failed",
+                        "reason": str(exc),
+                        "consecutive_failures": consecutive_poll_failures,
+                    },
+                )
+            except Exception:
+                logger.exception("scheduler_poll_failure_audit_failed")
+            if consecutive_poll_failures >= 5:
+                raise
+            await asyncio.sleep(min(poll_interval_seconds * consecutive_poll_failures, 30.0))
+            continue
         if daily is not None and settings is not None:
             try:
                 await daily(settings)  # the day's upkeep (upkeep.py): runs once a day, after the configured hour
