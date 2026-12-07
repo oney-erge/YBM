@@ -31,6 +31,7 @@
 // and never resolves imports, so that failure is invisible to a syntax
 // check - `npm run check` in this package actually loads the module graph.
 import http from "node:http";
+import { timingSafeEqual } from "node:crypto";
 import { URL, pathToFileURL } from "node:url";
 import pino from "pino";
 import qrcodeTerminal from "qrcode-terminal";
@@ -46,7 +47,15 @@ import makeWASocket, {
 
 const PORT = Number(process.env.WHATSAPP_BRIDGE_PORT || 8091);
 const SECRET = process.env.WHATSAPP_BRIDGE_SECRET || "";
-const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || ".whatsapp_auth";
+// The supervised path (channels/whatsapp_bridge_process.py) always passes
+// WHATSAPP_AUTH_DIR=.agent_control/whatsapp_auth explicitly, so this default
+// only matters for a direct `npm start` - but it used to be ".whatsapp_auth",
+// a bare repo-root directory holding live Baileys session credentials
+// (effectively a logged-in WhatsApp account) that was never added to
+// .gitignore and sat outside the .agent_control/ tree the rest of this
+// project restricts and ignores. Matching Python's own default closes both
+// gaps at once instead of needing a second, easy-to-forget ignore rule.
+const AUTH_DIR = process.env.WHATSAPP_AUTH_DIR || ".agent_control/whatsapp_auth";
 // Bounds the in-memory update buffer so a bridge nobody is polling doesn't
 // grow without limit - a documented v1 limitation, not a persistent queue
 // (see docs/archive/UI_UX_AUDIT.md Phase 16's write-up on this exact tradeoff).
@@ -191,7 +200,20 @@ async function startBaileys() {
 }
 
 function checkSecret(req) {
-  return req.headers["x-bridge-secret"] === SECRET;
+  // `===` returns as soon as two bytes differ, which leaks the shared
+  // prefix length to anything that can time requests - the Python side's
+  // require_admin uses secrets.compare_digest specifically to avoid this;
+  // timingSafeEqual is the Node equivalent. It throws on a length
+  // mismatch rather than returning false, so that has to be checked first
+  // (a length mismatch is not itself sensitive - only how a match differs
+  // byte-by-byte is - so branching on length first leaks nothing beyond
+  // what a non-constant-time compare already would).
+  const provided = req.headers["x-bridge-secret"];
+  if (typeof provided !== "string") return false;
+  const providedBuf = Buffer.from(provided, "utf8");
+  const secretBuf = Buffer.from(SECRET, "utf8");
+  if (providedBuf.length !== secretBuf.length) return false;
+  return timingSafeEqual(providedBuf, secretBuf);
 }
 
 function sendJson(res, status, body) {

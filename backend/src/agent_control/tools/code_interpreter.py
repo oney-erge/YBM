@@ -515,8 +515,24 @@ class CodeInterpreterAdapter:
         configured_remote = sorted(self.config.remote_backends)
         available = [item["name"] for item in backends if item.get("available")]
         safety_warnings = []
-        if not self.config.blocked_imports:
-            safety_warnings.append("dangerous import blocklist is empty; local subprocess execution is not sandboxed")
+        if self.config.default_backend == "local_subprocess":
+            # Unconditional, not just when the list is empty: _validate_python
+            # only walks Import/ImportFrom nodes and a fixed builtin-call
+            # denylist. A blocklist that isn't empty still doesn't stop
+            # open("~/.ssh/id_rsa").read() (no import at all), a renamed
+            # reference to a blocked builtin, or reaching subprocess/os
+            # through attribute traversal (e.g. object.__subclasses__()) -
+            # none of which are import statements or the exact call names
+            # checked. An empty list is a strictly worse special case of the
+            # same underlying gap, not a separate condition worth gating on;
+            # this is true of local_subprocess regardless of what the list
+            # contains.
+            safety_warnings.append(
+                "local_subprocess is a plain host process, not a sandbox: the import blocklist is "
+                "static-analysis best-effort and does not stop code that reaches the filesystem or "
+                "process APIs without importing a blocked module by name. Approval on untrusted/"
+                "generated runs is the real control here, not this list."
+            )
         if self.config.untrusted_default_backend == "docker_python" and "docker_python" not in available:
             safety_warnings.append(
                 "untrusted_default_backend is docker_python but the Docker backend is unavailable "

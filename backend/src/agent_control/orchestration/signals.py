@@ -155,12 +155,21 @@ def sweep_expired_approvals(repositories: Repositories, limit: int = 200) -> lis
     Meant to run on every worker poll tick alongside process_next(); cheap
     (one indexed UPDATE, one indexed SELECT) and idempotent, so calling it
     from more than one periodic loop is harmless. Returns the ids requeued.
+
+    Checks both single-call and batch pending shapes. A batch
+    (worker.py's ``_request_batch_approval``) stashes its approval id under
+    ``metadata["operator_pending_batch"]["approval_id"]``, not under
+    ``operator_pending_call`` - reading only the latter meant a batch nobody
+    decided in time was invisible to this sweep and stayed in
+    AWAITING_APPROVAL forever, the exact silent limbo this function exists to
+    close for the single-call path.
     """
     repositories.approvals.expire_stale()
     requeued: list[str] = []
     for task in repositories.tasks.list_by_statuses([TaskStatus.AWAITING_APPROVAL], limit=limit):
         pending_call = task.metadata.get("operator_pending_call") or {}
-        approval_id = str(pending_call.get("approval_id") or "")
+        pending_batch = task.metadata.get("operator_pending_batch") or {}
+        approval_id = str(pending_call.get("approval_id") or pending_batch.get("approval_id") or "")
         approval = repositories.approvals.get(approval_id) if approval_id else None
         if approval is None or approval.status == ApprovalStatus.PENDING:
             continue

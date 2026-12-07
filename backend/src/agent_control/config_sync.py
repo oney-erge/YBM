@@ -7,6 +7,8 @@ from typing import Any
 
 import yaml
 
+from agent_control.file_permissions import restrict_to_owner
+
 CONFIG_FILE_PATH = Path("config/config.yaml")
 ENV_FILE_PATH = Path(".env")
 
@@ -49,6 +51,7 @@ class ConfigManager:
         # newline="" keeps output LF-only; the default None lets Windows text
         # mode translate to CRLF, mixing line endings across repeated edits.
         self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8", newline="")
+        restrict_to_owner(self.config_path)
 
     def upsert_env(self, values: dict[str, str | None]) -> None:
         current_lines = self.env_path.read_text(encoding="utf-8").splitlines() if self.env_path.exists() else []
@@ -73,6 +76,7 @@ class ConfigManager:
                 next_lines.append(f"{key}={_env_value(value)}")
 
         self.env_path.write_text("\n".join(next_lines).rstrip() + "\n", encoding="utf-8")
+        restrict_to_owner(self.env_path)
 
     def remove_env_keys(self, keys: list[str]) -> None:
         if not self.env_path.exists():
@@ -90,6 +94,7 @@ class ConfigManager:
                 continue
             next_lines.append(line)
         self.env_path.write_text("\n".join(next_lines).rstrip() + "\n", encoding="utf-8")
+        restrict_to_owner(self.env_path)
 
 
 def read_env_file(env_path: Path = ENV_FILE_PATH) -> dict[str, str]:

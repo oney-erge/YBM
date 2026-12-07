@@ -66,7 +66,7 @@ def _admin_client(
             vscode_store or VSCodeBridgeStore(),
         )
     )
-    return TestClient(app)
+    return TestClient(app, base_url="http://127.0.0.1")
 
 
 def test_admin_page_points_to_build_instructions_before_a_react_build_exists(monkeypatch, tmp_path) -> None:
@@ -83,7 +83,7 @@ def test_admin_page_points_to_build_instructions_before_a_react_build_exists(mon
     # otherwise pass or fail depending on whether someone had run the
     # frontend build locally, which a fresh clone or CI never has.
     monkeypatch.setattr(admin_module, "_STATIC_ADMIN_DIR", tmp_path / "no_build_here")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     page = client.get("/admin")
 
@@ -105,7 +105,7 @@ def test_admin_summary_api_unaffected_by_html_page_removal(monkeypatch, tmp_path
     monkeypatch.chdir(tmp_path)  # see test_admin_page_points_to_build_instructions for why chdir, not just delenv
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     summary = client.get("/admin/api/summary")
 
@@ -121,7 +121,7 @@ def test_admin_fails_closed_on_non_loopback_host_without_token(monkeypatch, tmp_
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_SERVER__HOST", "0.0.0.0")
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     summary = client.get("/admin/api/summary")
 
@@ -137,7 +137,7 @@ def test_admin_rejects_cross_origin_request_even_without_token(monkeypatch, tmp_
     monkeypatch.chdir(tmp_path)  # see test_admin_page_and_summary for why chdir, not just delenv
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.get("/admin/api/summary", headers={"origin": "http://evil.example"})
 
@@ -148,11 +148,12 @@ def test_admin_allows_same_origin_request_without_token(monkeypatch, tmp_path) -
     monkeypatch.chdir(tmp_path)  # see test_admin_page_and_summary for why chdir, not just delenv
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
-    # TestClient's default base_url makes same-origin requests carry
-    # Origin: http://testserver against Host: testserver.
-    response = client.get("/admin/api/summary", headers={"origin": "http://testserver"})
+    # Explicit loopback base_url (not TestClient's "testserver" default) so
+    # the Host-header pin added alongside this same-origin check also passes:
+    # both now agree on 127.0.0.1.
+    response = client.get("/admin/api/summary", headers={"origin": "http://127.0.0.1"})
 
     assert response.status_code == 200
 
@@ -165,7 +166,7 @@ def test_admin_bootstrap_reports_onboarding_incomplete_without_config(monkeypatc
     monkeypatch.chdir(tmp_path)  # empty tmp_path -> no config/config.yaml
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.get("/admin/api/bootstrap")
 
@@ -197,7 +198,7 @@ def test_admin_bootstrap_reports_onboarding_complete_and_token_required(monkeypa
     monkeypatch.setenv("AGENT_ADMIN_TOKEN", "secret-token")
     monkeypatch.setenv("TEST_OPENAI_KEY", "sk-test")
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.get("/admin/api/bootstrap")
 
@@ -221,7 +222,7 @@ def test_admin_bootstrap_reports_onboarding_incomplete_when_config_exists_but_no
     (tmp_path / "config" / "config.yaml").write_text("{}", encoding="utf-8")
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.get("/admin/api/bootstrap")
 
@@ -237,7 +238,7 @@ def test_admin_bootstrap_rejects_cross_origin_request_even_without_token(monkeyp
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("AGENT_STORAGE__DATABASE_URL", f"sqlite:///{tmp_path / 'admin.db'}")
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.get("/admin/api/bootstrap", headers={"origin": "http://evil.example"})
 
@@ -331,7 +332,7 @@ def test_admin_serves_built_index_html_when_a_build_exists(monkeypatch, tmp_path
     static_dir.mkdir()
     (static_dir / "index.html").write_text("<html><body>console shell</body></html>", encoding="utf-8")
     monkeypatch.setattr(admin_module, "_STATIC_ADMIN_DIR", static_dir)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     page = client.get("/admin")
 
@@ -348,7 +349,7 @@ def test_admin_serves_a_real_static_asset_by_path(monkeypatch, tmp_path) -> None
     (static_dir / "index.html").write_text("<html>shell</html>", encoding="utf-8")
     (static_dir / "assets" / "index-abc123.js").write_text("console.log('hi')", encoding="utf-8")
     monkeypatch.setattr(admin_module, "_STATIC_ADMIN_DIR", static_dir)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     asset = client.get("/admin/assets/index-abc123.js")
 
@@ -366,7 +367,7 @@ def test_admin_falls_back_to_index_html_for_client_side_routes(monkeypatch, tmp_
     static_dir.mkdir()
     (static_dir / "index.html").write_text("<html>shell</html>", encoding="utf-8")
     monkeypatch.setattr(admin_module, "_STATIC_ADMIN_DIR", static_dir)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     page = client.get("/admin/tasks")
 
@@ -382,7 +383,7 @@ def test_admin_catch_all_404s_on_unmatched_api_path_instead_of_serving_html(monk
     static_dir.mkdir()
     (static_dir / "index.html").write_text("<html>shell</html>", encoding="utf-8")
     monkeypatch.setattr(admin_module, "_STATIC_ADMIN_DIR", static_dir)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     response = client.get("/admin/api/this-route-does-not-exist")
 
@@ -400,7 +401,7 @@ def test_admin_rejects_path_traversal_outside_static_dir(monkeypatch, tmp_path) 
     secret = tmp_path / "secret.txt"
     secret.write_text("should never be served", encoding="utf-8")
     monkeypatch.setattr(admin_module, "_STATIC_ADMIN_DIR", static_dir)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     # A literal "/admin/../secret.txt" gets normalized away by the HTTP
     # client itself before the request is even sent (confirmed empirically -
@@ -427,7 +428,7 @@ def test_admin_lists_tasks_and_audit(monkeypatch, tmp_path) -> None:
     repositories = _repositories(database_url)
     task = repositories.tasks.create("review admin dashboard")
     AuditLogger(repositories.audit).append(AuditEventType.TASK_CREATED, actor="test", task_id=task.id)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     tasks = client.get("/admin/api/tasks").json()["tasks"]
     audit = client.get("/admin/api/audit").json()["events"]

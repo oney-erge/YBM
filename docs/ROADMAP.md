@@ -118,6 +118,9 @@ Git history and [archive/](archive/), not here.
 - **Redaction is pattern-based.** Known secret fields, configured secret values, and provider-token
   shapes are redacted. A novel high-entropy secret with no recognizable name or prefix may pass through.
   Entropy scanning is off because it would also hide hashes, UUIDs, and generated identifiers.
+- **The MCP server intake has no gate or audit trail of its own.** Any MCP client set up to start the stdio server can create tasks
+  with the configured capabilities and answer an open question, including the one asked after an interrupted write. Only a program on
+  this machine can start a stdio server; a default-off switch would have broken existing setups, so none was added (see DESIGN.md D8).
 - **YBM is single-operator software.** It is not a hardened multi-tenant or Internet-facing control
   plane. Keep the backend and preview servers on loopback and use an admin token when the bind host is
   broader.
@@ -145,6 +148,9 @@ Git history and [archive/](archive/), not here.
 ### Product limitations
 
 - Desktop observation/control and computer-use actions are Windows-only.
+- A receipt's "left the machine" line covers the browser and HTTP tools (`operation_egress`). Web search, MCP servers, coding agents,
+  dependency installs and calls to a cloud model reach the network without appearing in it.
+- A bare "no" to an open yes/no question cancels the task, unless "no" is one of the offered answers or declines a pending offer.
 - WhatsApp is text-only (no buttons, voice, or artifact delivery) and uses an unofficial client.
 - GitHub Copilot Chat panel responses cannot be captured through the VS Code API; the bridge and the
   CLI-based coding-agent flow are supported.
@@ -165,6 +171,9 @@ Git history and [archive/](archive/), not here.
 
 ### Maintainability
 
+- The changed-file lists in task metadata (`changed_paths`, `files_created`, `files_modified`, `organized_paths`) have no cap, so
+  a task that touches thousands of files rewrites a growing record on every update. Claim checks read these lists as evidence, so a
+  cap has to keep what they need.
 - `orchestration/worker.py`, `admin.py`, and the frontend API client remain large coordination modules.
   Shared path/text helpers have been extracted, but decomposing them should be incremental and
   contract-tested rather than a release-blocking rewrite.

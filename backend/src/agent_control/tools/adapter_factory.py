@@ -29,7 +29,20 @@ from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDe
 
 
 @dataclass(frozen=True)
-class _SandboxResult:
+class _ProcessResult:
+    """Named for what this actually is: a plain host subprocess result.
+
+    Was ``_SandboxResult``, returned by a function literally called
+    ``_run_python`` that runs ``[sys.executable, ...]`` via
+    ``subprocess.run`` with the ambient environment and no container, no
+    resource limits, and no network restriction - the wire-level operation
+    name ``sandbox_execute_once`` (contracts.py's Literal, baked into
+    several recorded scenario fixtures' exact-matched prompts, so it stays)
+    is the only thing here that still says "sandbox". The actual isolation
+    for untrusted code is code.interpreter's approval gate plus its optional
+    Docker backend - neither of which this class has anything to do with.
+    """
+
     returncode: int
     summary: str
     stdout: str = ""
@@ -253,10 +266,10 @@ def _require_adapter_dir_inside_root(adapter_dir: str, root_dir: str) -> Path:
     return path
 
 
-def _sandbox_import(adapter_dir: Path) -> _SandboxResult:
+def _sandbox_import(adapter_dir: Path) -> _ProcessResult:
     missing = _missing_required_files(adapter_dir)
     if missing:
-        return _SandboxResult(1, f"missing: {', '.join(missing)}")
+        return _ProcessResult(1, f"missing: {', '.join(missing)}")
     script = r"""
 from __future__ import annotations
 import importlib.util
@@ -290,10 +303,10 @@ print(candidate.__name__)
     return _run_python(["-c", script, str(adapter_dir / "adapter.py")], cwd=adapter_dir, timeout_seconds=15)
 
 
-def _test_connector(adapter_dir: Path) -> _SandboxResult:
+def _test_connector(adapter_dir: Path) -> _ProcessResult:
     missing = _missing_required_files(adapter_dir)
     if missing:
-        return _SandboxResult(1, f"missing: {', '.join(missing)}")
+        return _ProcessResult(1, f"missing: {', '.join(missing)}")
     import_result = _sandbox_import(adapter_dir)
     if import_result.returncode != 0:
         return import_result
@@ -305,7 +318,7 @@ def _missing_required_files(adapter_dir: Path) -> list[str]:
     return [name for name in required if not (adapter_dir / name).exists()]
 
 
-def _run_python(args: list[str], *, cwd: Path, timeout_seconds: int) -> _SandboxResult:
+def _run_python(args: list[str], *, cwd: Path, timeout_seconds: int) -> _ProcessResult:
     env = os.environ.copy()
     src_root = str(Path(__file__).resolve().parents[2])
     env["PYTHONPATH"] = src_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -320,9 +333,9 @@ def _run_python(args: list[str], *, cwd: Path, timeout_seconds: int) -> _Sandbox
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        return _SandboxResult(124, f"sandbox command timed out after {timeout_seconds}s", exc.stdout or "", exc.stderr or "")
+        return _ProcessResult(124, f"sandbox command timed out after {timeout_seconds}s", exc.stdout or "", exc.stderr or "")
     summary = "sandbox command passed" if completed.returncode == 0 else "sandbox command failed"
-    return _SandboxResult(completed.returncode, summary, completed.stdout[-8000:], completed.stderr[-8000:])
+    return _ProcessResult(completed.returncode, summary, completed.stdout[-8000:], completed.stderr[-8000:])
 
 
 def _load_promotable_adapter(adapter_dir: Path) -> tuple[Any, object]:

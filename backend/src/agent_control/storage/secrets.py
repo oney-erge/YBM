@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from agent_control.config import SecretVaultConfig
 from agent_control.config_sync import read_env_value
+from agent_control.file_permissions import restrict_to_owner
 
 _SCRYPT_SALT_BYTES = 16
 
@@ -94,13 +95,19 @@ class SecretVault:
     def _write(self, data: dict[str, Any]) -> None:
         path = self._path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        restrict_to_owner(path.parent, is_dir=True)
         raw = json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
         encrypted = self._fernet().encrypt(raw)
         # Write-then-rename: os.replace is atomic on both POSIX and Windows,
         # so a crash or kill mid-write can never leave a half-written,
-        # permanently undecryptable vault.json behind.
+        # permanently undecryptable vault.json behind. chmod the temp file
+        # before the rename, not vault.json after: os.replace on POSIX
+        # carries the source file's mode bits onto the destination, so
+        # restricting here means there is never a moment where a
+        # world-readable vault.json exists under that name.
         tmp_path = path.with_name(path.name + ".tmp")
         tmp_path.write_bytes(encrypted)
+        restrict_to_owner(tmp_path)
         os.replace(tmp_path, path)
 
     def _path(self) -> Path:
@@ -144,6 +151,7 @@ def _load_or_create_salt(salt_path: Path) -> bytes:
     salt = os.urandom(_SCRYPT_SALT_BYTES)
     salt_path.parent.mkdir(parents=True, exist_ok=True)
     salt_path.write_bytes(salt)
+    restrict_to_owner(salt_path)
     return salt
 
 

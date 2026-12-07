@@ -216,18 +216,34 @@ def _apply_group(
             max_risk_level=group.read_risk,
         )
     for capability in group.write_capabilities:
+        full_access = mode == CapabilityAccessMode.FULL_ACCESS
         capabilities[capability.value] = _policy(
             enabled=mode in {CapabilityAccessMode.WRITE_ACCESS, CapabilityAccessMode.FULL_ACCESS},
-            requires_approval=mode != CapabilityAccessMode.FULL_ACCESS,
+            requires_approval=not full_access,
             max_risk_level=group.write_risk,
+            # Without this, "Full write"/"Full run"/"Full control" did
+            # nothing: PolicyEngine._requires_approval also enforces a global
+            # risk-level floor (MEDIUM by default) that filesystem write
+            # (HIGH), terminal run (HIGH), and browser/desktop control
+            # (CRITICAL) all clear regardless of this capability's own
+            # requires_approval flag. Only Full Access opts a capability out
+            # of that floor - WRITE_ACCESS still asks, matching its label.
+            exempt_from_approval_floor=full_access,
         )
 
 
-def _policy(enabled: bool, requires_approval: bool, max_risk_level: RiskLevel) -> dict[str, Any]:
+def _policy(
+    enabled: bool,
+    requires_approval: bool,
+    max_risk_level: RiskLevel,
+    *,
+    exempt_from_approval_floor: bool = False,
+) -> dict[str, Any]:
     return CapabilityPolicy(
         enabled=enabled,
         requires_approval=requires_approval,
         max_risk_level=max_risk_level,
+        exempt_from_approval_floor=exempt_from_approval_floor,
     ).model_dump(mode="json")
 
 

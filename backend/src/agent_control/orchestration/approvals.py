@@ -12,6 +12,7 @@ from agent_control.orchestration.task_record import (
     effective_operator_risk,
     tool_output_text,
 )
+from agent_control.policy import RISK_ORDER
 from agent_control.schemas import (
     ApprovalRequest,
     ApprovalStatus,
@@ -89,6 +90,12 @@ class ApprovalStage:
         if not needing:
             return None
 
+        # The batch's own risk level is what the console uses to decide whether
+        # to ask for the extra confirmation. Taking it from needing[0] meant a
+        # batch whose first call was merely `high` but which also held a
+        # `critical` call (desktop or browser control, an adapter promotion)
+        # was approvable with a single click.
+        riskiest = max(needing, key=lambda request: RISK_ORDER[request.risk_level])
         first = needing[0]
         preview_lines = [
             f"- {request.tool_name} ({request.risk_level.value}): "
@@ -99,7 +106,7 @@ class ApprovalStage:
         # is what keeps the console's pending list showing one decision
         # instead of N that each look separate.
         batch = self.executor.policy.approval_request(
-            first,
+            riskiest,
             summary=f"Run {len(needing)} actions in one batch. Nothing runs until you approve.",
         )
         children: list[ApprovalRequest] = []

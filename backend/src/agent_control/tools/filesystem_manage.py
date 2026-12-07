@@ -661,7 +661,20 @@ class FilesystemManageAdapter:
             ("my directory\\", home),
         ):
             if lowered.startswith(prefix):
-                return root / normalized[len(prefix) :]
+                # `normalized` forced every "/" to "\\" above so the prefix
+                # match works regardless of which slash direction the model
+                # used. That same forcing broke the remainder on macOS/Linux:
+                # `root / normalized[len(prefix):]` handed pathlib a string
+                # containing literal backslashes, and PurePosixPath treats
+                # "\\" as an ordinary filename character, not a separator -
+                # "desktop/reports/q1.pdf" resolved to one file named
+                # "reports\q1.pdf" instead of two nested segments. Splitting
+                # on the backslash this function itself introduced and
+                # joining the parts explicitly makes each one an independent
+                # path segment on every platform.
+                remainder = normalized[len(prefix) :]
+                segments = [segment for segment in remainder.split("\\") if segment]
+                return root.joinpath(*segments) if segments else root
         return Path(value)
 
 
