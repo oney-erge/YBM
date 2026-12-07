@@ -151,3 +151,23 @@ procedures, and the readable project pages) as JSONL, JSON-lines and markdown in
 the vault, the logins it made), the raw record of what each tool was given and returned (it can hold a password typed into a form), logs, and the files it made, which are
 ordinary files already. Only named columns of each table leave it. **What it replaces and deletes.** Nothing. **Measured.** Unit tests (`test_export.py`): the files and their
 contents, and that a password in a raw message and in a tool's input appears in nothing exported.
+
+### D8. What the September audit found that still holds (2026-12-07)
+
+**What failed.** A governance audit on 2026-09-04 left fourteen fixes on a branch that never merged while main moved on by 326 commits. Re-checked
+against today's code, these still failed: "Full write", "Full run" and "Full control" asked before every call anyway, because the global risk floor
+(`approval_policy.require_approval_at_or_above`, MEDIUM) applied on top of the capability's own setting; a batch approval took its risk level from its
+first call, so a critical call bundled after a high one skipped the console's extra confirmation; a batch nobody decided in time stayed in
+AWAITING_APPROVAL, because the expiry sweep read only `operator_pending_call`; one uncaught error ended the scheduler for good; a request with a forged
+Host header could get past the same-origin check (DNS rebinding); the sandbox health warning was inverted; secrets, the database and logs were created
+with default file permissions; a backup did not include the vault salt; and the update check called GitHub on every `ybm run` with no way to turn it off.
+**Home.** The homes that own each job: `policy/engine.py` and `policy/access_modes.py` (a `CapabilityPolicy.exempt_from_approval_floor` field, set only
+by an explicit Full Access choice), `orchestration/approvals.py`, `orchestration/signals.py`, `scheduler.py`, `main.py`, `tools/adapter_factory.py`,
+a new `file_permissions.py` used by the vault, the database, the logs and the supervisor, `backup.py`, and `cli.py` behind a new
+`updates.check_enabled` key (default on). **What it replaces and deletes.** The approval floor's unconditional OR, the batch's first-call risk, the
+pending-call-only sweep and the scheduler's bare loop are replaced in place. The rest of the audit was not ported because main already does it another
+way (orphan paging, in-flight marking, metadata revisions, clarification routing, model-error classification, container restarts) or because the
+change no longer fits (WAL journaling broke the cross-process tests; a cap on changed-file lists would cut the evidence claim checks read; mypy in CI
+needs its own typing pass). Four findings stay open and are listed under Known limits in `ROADMAP.md`. **Measured.** The full suite: 3,529 passed and
+5 skipped (3,522 and 2 before), with the audit's own tests for each kept fix. No prompt, tool schema or recorded fixture changes, so there is no live
+before-and-after.
