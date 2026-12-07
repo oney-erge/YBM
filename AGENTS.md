@@ -176,8 +176,12 @@ Never claim a check ran unless its output was observed. Report skipped checks an
 ## Git and Handoff
 
 - Keep commits focused and use the configured repository-owner identity.
-- Do not add assistant names, co-author trailers, session links, or tool attribution
-  to commits, branches, pull requests, or release notes.
+- The repository owner is the only author and contributor. Never add an
+  assistant, AI tool or bot as author, committer or co-author, and never add
+  co-author trailers, session links, "Generated with" lines or other tool
+  attribution to commits, branches, tags, pull requests (titles, descriptions,
+  comments), release notes, code comments or docs. Naming a tool the product
+  integrates with is fine; crediting a tool for the work is not.
 - Do not enable external writes, installs, desktop control, or Git pushes merely
   because a task could benefit from them; require explicit scope and existing policy.
 - Finish with: what changed, what was verified, what was not verified, and remaining
