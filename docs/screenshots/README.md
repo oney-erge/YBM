@@ -1,6 +1,6 @@
 # Screenshots
 
-The README's three GIFs (`ybm-organize.gif`, `ybm-find.gif`, `ybm-build.gif`) are replays of real runs drawn from their logs; [docs/demo](../demo/README.md) says how they are made and what in them is real. `demo-run.json` below is the source of the Organize replay.
+The README plays `ybm-organize.gif` inline and links to `ybm-find.gif` and `ybm-build.gif` from still frames. [The demo guide](../demo/README.md) explains how the three replays were made from real runs, including the Organize replay based on `demo-run.json`.
 
 `demo.gif` was the README's opening demo until November 2026: a real run, replayed in the console. Qwen3.5 9B (on
 a laptop GPU through llama.cpp) organized a sample Downloads folder of 24

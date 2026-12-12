@@ -30,11 +30,11 @@ A chat assistant answers in a window. YBM acts on this machine: it reads and cha
 - **Repeats work.** Saved workflows on a schedule, folder watchers, and small monitors that speak only when something changes.
 - **Researches in the background.** A request such as "find all the daycares around me" becomes a job that keeps searching until new searches stop finding anything. It keeps a source for each value and saves a report as Markdown and Word. This is the least finished part.
 
-<p align="center"><img src="docs/screenshots/ybm-find.gif" width="760" alt="Asked from a phone how many Steam games are installed, YBM calls its inventory tool, which reads the Steam library files on the computer; 14 game names appear one by one with the total, about 203 GB, and the phone gets the answer 27 seconds after the question." /></p>
+<p align="center"><a href="docs/screenshots/ybm-find.gif"><img src="docs/screenshots/ybm-find.webp" width="760" alt="Watch YBM read the Steam library and send the game count and size to a phone." /></a></p>
 
 <p align="center"><sub>Asked from a phone, it reads the Steam library on the computer: 14 games, about 203 GB, answered in 27 seconds. A replay of a real run.</sub></p>
 
-<p align="center"><img src="docs/screenshots/ybm-build.gif" width="760" alt="Asked for a small web page that adds a tip to a bill, YBM sets up a project folder, writes index.html line by line, starts it on the computer and sends the link, 78 seconds after the request. Then the page it wrote is opened and used: 64.50 with an 18 percent tip gives a total of 76.11." /></p>
+<p align="center"><a href="docs/screenshots/ybm-build.gif"><img src="docs/screenshots/ybm-build.webp" width="760" alt="Watch YBM build and start a small tip calculator." /></a></p>
 
 <p align="center"><sub>Asked for a tip calculator, it writes the page, starts it on the computer and sends the link, 78 seconds in all. Then the page it wrote is used. A replay of a real run.</sub></p>
 
