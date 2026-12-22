@@ -5,7 +5,7 @@ how a change may touch them is [DESIGN.md](DESIGN.md). Nothing in sections 4 to 
 
 **In short.** Today the assistant works from a description of the screen, stops at a ceiling of 12 steps or 10 minutes, and has a separate path for each kind of work. The plan
 replaces those paths with one engine: it looks, decides, acts, writes down what happened, and goes on until the goal is reached. The first step is small and repairs what blocks
-everything else, because today a click on a program without accessibility data misses every time.
+everything else, because today the desktop clicks miss: the list of Windows elements never loads, and positions are read in the wrong unit.
 
 ## 1. The goal
 
@@ -31,7 +31,7 @@ Read from the code on 12/22, at `2e8d4c6`.
 | # | Gap | Where | What it causes | Step |
 |---|---|---|---|---|
 | 1 | The assistant cannot see, although Qwen3.5 9B can. The main loop is text only; looking means a call to a separate vision model that takes the place of the main one | `orchestration/operator.py`, `tools/image_describe.py` | It works from names of windows and buttons, or not at all | E1, E3 |
-| 2 | Clicks use the wrong unit when a program gives no accessibility data | `tools/computer_use.py` | Every such click misses (section 3) | E1 |
+| 2 | The list of Windows elements is always empty (the code calls a function that pywinauto does not have, and the error is caught), and click positions are then read in the wrong unit | `tools/computer_use.py` | A click by position misses (section 3), and a click by name finds nothing | E1 |
 | 3 | The desktop loop starts every step without knowing what it did before | `_run_goal`, `computer_use_decision.md` | It repeats a step or says that it is done | E1 |
 | 4 | Limits end the work: 12 steps, 600 seconds, 8 steps for a desktop goal, 6 for a sub-task | `config.py`, `orchestration/worker.py`, `delegation.py` | A task that was going well ends as failed | E3 |
 | 5 | The loop forgets: 12 history entries, 5,000 characters in total, and a request of at most 27,000 characters for every model | `operator.py` | On a long task it does the same thing again | E3 |
@@ -55,8 +55,8 @@ One desktop (RTX 5090), Ollama, 4-bit models, temperature 0. The script draws it
 
 | | Qwen3.5 9B | Qwen3.8 27B |
 |---|---|---|
-| Today, without an element list (a game, a remote desktop, some web apps) | 0 of 18 | 0 of 18 |
-| Today, with the element list of Windows, which is in pixels | 16 of 18 | 18 of 18 |
+| Today: no element list reaches the model | 0 of 18 | 0 of 18 |
+| If the element list loaded, in pixels as written | 16 of 18 | 18 of 18 |
 | Unit stated in the prompt, element list converted to it: without the list | 18 of 18 | 18 of 18 |
 | The same, with the list | 18 of 18 | 18 of 18 |
 

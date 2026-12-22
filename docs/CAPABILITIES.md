@@ -135,10 +135,9 @@ Plain-text `approve`, `status`, and `remember that ...` work on every channel. T
   Ordinary Chrome windows launched without it are invisible to the adapter.
 - `computer.use run_goal` works best with a model endpoint that accepts OpenAI-compatible image payloads. When a picture is
   refused, it goes on from the window list and the accessibility tree alone.
-- **Clicks are reliable only where Windows describes the app.** With an accessibility tree the model takes the pixel position from
-  it. In a program without one (a game, a remote desktop, some web apps) Qwen3.5 answers on a 0 to 1000 scale, which is used as pixels,
-  so the click lands in the wrong place. Each step also starts without a record of the steps before it. Both are in the
-  first step of [the plan](PLAN.md#6-the-steps-in-order).
+- **Desktop clicks miss.** The list of Windows elements does not load, and Qwen3.5 answers with positions on a 0 to 1000 scale, which are
+  used as pixels. Each step also starts without a record of the steps before it. Both are in the first step of
+  [the plan](PLAN.md#6-the-steps-in-order).
 - VS Code terminal stdout capture needs VS Code shell integration; without it the bridge records
   dispatch only.
 - WhatsApp's privacy-preserving **LID** addressing hides some senders' real numbers, and there's

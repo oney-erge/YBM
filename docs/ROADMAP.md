@@ -147,7 +147,7 @@ Git history and [archive/](archive/), not here.
 ### Product limitations
 
 - Desktop observation/control and computer-use actions are Windows-only.
-- In a program that gives Windows no list of its elements, desktop clicks miss: Qwen3.5 answers on a scale of 0 to 1000 and the answer is used as pixels.
+- Desktop clicks miss: the list of Windows elements does not load, and Qwen3.5 answers on a scale of 0 to 1000 that is used as pixels.
   Measured on 2026-12-22: 0 of 18 land, and 18 of 18 when the prompt states the scale and the code converts it ([PLAN.md](PLAN.md#3-what-i-measured-on-1222), step E1).
 - A desktop goal keeps no record of its own earlier steps, so it can repeat one, or say that it is done when it is not (E1).
 - A task ends at 12 steps or 10 minutes, whichever comes first; only jobs (research, survey, investigation, watch) run longer (E3).
