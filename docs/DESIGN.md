@@ -189,6 +189,6 @@ with thinking on. **Home.** A new one for the screen, `tools/screen.py`; the loo
 action, what the screen then did (computed by code from the two pictures), what the model saw and what it chose to remember; an action that changes nothing three times ends
 the goal, and so does a mouse the person has moved. (3) Right click, drag, wheel notches, any character, every monitor, and the element list read in one cached call. (4)
 `OllamaProvider`: Ollama's own API, a 16K context unless the profile says otherwise, thinking off, the schema as `format`. The model offered first is `qwen3.5:9b`, which
-reads and sees in 6.6 GB. (5) One desktop goal may take 30 steps instead of 8. **What it replaces and deletes.** `WindowsComputerBackend`, the click by name in pixels
+reads and sees in 6.6 GB. (5) One desktop goal may take 30 steps instead of 8. (6) The money check reads every control of the window, looks again just before it presses, and counts Enter as a press; it reads names, so a button with no name or drawn as a picture is not recognised. **What it replaces and deletes.** `WindowsComputerBackend`, the click by name in pixels
 (`_named_click`), the step prompt without a record, and Ollama through `/v1`. **Measured.** Unit tests (`test_screen.py`, `test_llm_provider.py`); no recorded scenario
 fixture holds the desktop prompts. Live comparison: not run yet.

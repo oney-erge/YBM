@@ -44,9 +44,11 @@ class WindowsScreen:
         windows, active, handle = _windows()
         elements: list[dict[str, Any]] = []
         problem = ""
-        if include_ui_tree and handle and max_ui_elements > 0:
+        controls: list[dict[str, Any]] = []
+        if handle:
             try:
-                elements = _elements(handle, monitors[0], max_ui_elements)
+                controls = _elements(handle, monitors[0], _MAX_ELEMENTS_READ)
+                elements = _most_useful(controls, max_ui_elements) if include_ui_tree else []
             except Exception as exc:  # noqa: BLE001 - a window that will not list its controls is still worked from the picture
                 problem = str(exc)[:200]
                 logger.warning("desktop_elements_unreadable: %s", problem)
@@ -59,6 +61,9 @@ class WindowsScreen:
             "active_window": {"title": active},
             "visible_windows": [{"title": title} for title in windows],
             "ui_tree": elements,
+            # All of them, whatever the model asked to see: the money check reads these (tools/computer_use.py). view() leaves them out.
+            "controls": controls,
+            "focused": _focused(),
         }
         if problem:
             observation["elements_problem"] = problem
@@ -181,20 +186,36 @@ def to_pixels(action: dict[str, Any], observation: dict[str, Any]) -> dict[str, 
     return result
 
 
-def name_under(action: dict[str, Any], observation: dict[str, Any]) -> str:
-    """The name of what a click would land on: the element it names, else the smallest one under the point it gives. "" when unknown."""
-    element = _find_element(action, observation, strict=False)
-    if element is None and action.get("x") is not None and action.get("y") is not None:
-        try:
-            x, y = _from_scale(action["x"], action["y"], observation)
-        except ValueError:
-            return ""
-        under = [
-            item for item in observation.get("ui_tree") or []
-            if (box := item.get("rectangle")) and box["left"] <= x <= box["right"] and box["top"] <= y <= box["bottom"]
-        ]
-        element = min(under, key=lambda item: (item["rectangle"]["right"] - item["rectangle"]["left"]) * (item["rectangle"]["bottom"] - item["rectangle"]["top"]), default=None)
-    return str((element or {}).get("name") or "")
+def name_of(control: dict[str, Any]) -> str:
+    return " ".join(str(control.get("name") or "").split())  # a label over two lines reads as one
+
+
+def controls_at(x: int, y: int, controls: list[dict[str, Any]]) -> list[str]:
+    """The names of every control under a point (in screen pixels), the smallest first: a price inside a button does not hide the button."""
+    under = [
+        item for item in controls
+        if (box := item.get("rectangle")) and box["left"] <= x <= box["right"] and box["top"] <= y <= box["bottom"]
+    ]
+    under.sort(key=lambda item: (item["rectangle"]["right"] - item["rectangle"]["left"]) * (item["rectangle"]["bottom"] - item["rectangle"]["top"]))
+    return [name for item in under if (name := name_of(item))]
+
+
+def _most_useful(controls: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """What the model is shown: the things that can be acted on first, then text, in the order they stand on the screen."""
+    actable = [item for item in controls if item.get("control_type") in _ACTABLE]
+    chosen = actable[:limit]
+    chosen += [item for item in controls if item.get("control_type") not in _ACTABLE][: limit - len(chosen)]
+    return sorted(chosen, key=lambda item: (item["rectangle"]["top"], item["rectangle"]["left"]))
+
+
+def _focused() -> str:
+    """The name of what has the keyboard, or ""."""
+    try:
+        from pywinauto.uia_defines import IUIA
+
+        return " ".join(str(IUIA().iuia.GetFocusedElement().CurrentName or "").split())
+    except Exception:  # noqa: BLE001 - not knowing is handled by the caller, which reads the whole window
+        return ""
 
 
 def describe(action: dict[str, Any], observation: dict[str, Any] | None = None) -> str:
