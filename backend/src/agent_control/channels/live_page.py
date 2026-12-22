@@ -1,7 +1,7 @@
 """The page behind the "Watch" button: what a task of yours is doing, its newest picture, and Pause, Resume and Stop.
 
-With `live_page_control` and the desktop.control capability, a tap on a picture of the desktop also clicks there, and text can be typed, while
-the task is waiting for the owner.
+With `live_page_control` and desktop control switched on, a tap on a picture of the desktop also clicks there, and text can be typed, while
+the task is waiting for the owner, nothing else is running, and the picture tapped is the newest one and new enough to trust.
 
 It is its own small application on its own local port, so that opening it to your own devices (for example with `tailscale serve`)
 opens nothing else: the admin console trusts this computer and has no login of its own. The page itself holds no data. Every request
@@ -20,6 +20,7 @@ import json
 import logging
 from pathlib import Path
 import sys
+import threading
 import time
 from urllib.parse import parse_qsl
 
@@ -31,12 +32,14 @@ import uvicorn
 from agent_control.storage.audit import AuditLogger
 from agent_control.channels.live_card import newest_picture, phone_copy
 from agent_control.config import AppSettings
+from agent_control.config_sync import config_fingerprint
 from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
 from agent_control.orchestration.signals import apply_task_signal
-from agent_control.schemas import AuditEventType, Capability, TaskRecord, TaskStatus
+from agent_control.policy.engine import RISK_ORDER
+from agent_control.schemas import AuditEventType, Capability, RiskLevel, TaskRecord, TaskStatus
 from agent_control.storage.repositories import Repositories
 from agent_control.tools.computer_use import ComputerBackend, _screenshot_path
-from agent_control.tools.screen import WindowsScreen
+from agent_control.tools.screen import WindowsScreen, is_unchecked
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,8 @@ logger = logging.getLogger(__name__)
 MAX_AGE_SECONDS = 24 * 3600
 #: Clicking and typing on the computer asks for a page opened more recently than looking does.
 CONTROL_MAX_AGE_SECONDS = 3600
+#: A tap is taken on a picture at most this old: after that the screen may show something else.
+FRESH_SECONDS = 60
 #: The owner acts only while the task is not acting.
 _WAITING = {TaskStatus.PAUSED, TaskStatus.CLARIFYING, TaskStatus.AWAITING_APPROVAL}
 _OVER = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.BLOCKED, TaskStatus.CANCELLED}
@@ -81,6 +86,8 @@ class Signal(BaseModel):
 
 class Tap(BaseModel):
     task: str
+    #: The name of the picture that was tapped.
+    frame: str = Field(max_length=200)
     #: Where on the picture, as a part of its width and height.
     x: float = Field(ge=0, le=1)
     y: float = Field(ge=0, le=1)
@@ -88,11 +95,21 @@ class Tap(BaseModel):
 
 class Typing(BaseModel):
     task: str
+    frame: str = Field(max_length=200)
     text: str = Field(default="", max_length=500)
     enter: bool = False
 
 
-def _shown(task: TaskRecord, picture: int | None) -> dict:
+def _may_control(settings: AppSettings) -> bool:
+    """Whether the settings allow a tap to be a click: its own switch, and everything the assistant's own clicks need."""
+    capability = settings.capability_policy(Capability.DESKTOP_CONTROL)
+    return bool(
+        settings.channels.telegram.live_page_control and settings.adapters.computer_use.enabled and settings.adapters.desktop.control_enabled
+        and capability and capability.enabled and RISK_ORDER[capability.max_risk_level] >= RISK_ORDER[RiskLevel.CRITICAL]
+    )
+
+
+def _shown(task: TaskRecord, picture: str | None) -> dict:
     """What the page shows of a task. Of each step only the tool and how it ended: inputs and outputs can hold private text."""
     steps = [
         {"tool": str(step.get("tool_name")), "operation": str((step.get("input") or {}).get("operation") or ""), "status": str(step.get("status"))}
@@ -107,20 +124,34 @@ def _shown(task: TaskRecord, picture: int | None) -> dict:
 
 def build_app(
     repositories: Repositories, audit: AuditLogger, settings: AppSettings, token: str, screen: ComputerBackend | None = None, settle_seconds: float = 1.0,
+    reload: Callable[[], AppSettings] | None = None,
 ) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     folders = [Path(settings.adapters.computer_use.screenshot_dir), Path(settings.adapters.browser.screenshot_dir)]
     allowed = {str(chat) for chat in settings.channels.telegram.allowed_chat_ids}
     desktop = Path(settings.adapters.computer_use.screenshot_dir)
-    capability = settings.capabilities.get(Capability.DESKTOP_CONTROL)
     if screen is None and sys.platform == "win32":
         screen = WindowsScreen()
-    may_control = bool(settings.channels.telegram.live_page_control and capability and capability.enabled and screen is not None)
+    live: list = [settings, config_fingerprint() if reload else None]  # the settings as they are now, and the files they came from
+    #: Per task, the picture a tap or keys were already sent from; one at a time, so that two taps cannot both use it.
+    acted: dict[str, str] = {}
+    one_at_a_time = threading.Lock()
+
+    def may_control() -> bool:
+        """Read every time: switching desktop control off ends the taps at once."""
+        if reload is not None and (mark := config_fingerprint()) != live[1]:
+            live[1] = mark
+            try:
+                live[0] = reload()
+            except Exception as exc:  # noqa: BLE001 - settings that do not load allow nothing
+                logger.warning("live_page_settings_not_loaded: %s", str(exc)[:200])
+                live[0] = None
+        return screen is not None and live[0] is not None and _may_control(live[0])
 
     def controllable(task: TaskRecord) -> bool:
         """Whether a tap on this task's picture can be a click: it waits for the owner, and its newest picture is of the desktop."""
         newest = newest_picture(task.id, folders)
-        return may_control and task.status in _WAITING and newest is not None and newest.parent.resolve() == desktop.resolve()
+        return may_control() and task.status in _WAITING and newest is not None and newest.parent.resolve() == desktop.resolve()
 
     def who(request: Request) -> str:
         chat = visitor(request.headers.get("X-Telegram-Init-Data", ""), token, allowed, time.time())
@@ -143,7 +174,7 @@ def build_app(
         shown = []
         for task in [*open_tasks, *over]:
             picture = newest_picture(task.id, folders)
-            shown.append({**_shown(task, picture.stat().st_mtime_ns if picture else None), "control": controllable(task)})
+            shown.append({**_shown(task, picture.name if picture else None), "control": controllable(task)})
         return {"tasks": shown}
 
     @app.get("/api/picture")
@@ -166,39 +197,59 @@ def build_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"ok": True}
 
-    def act(request: Request, task_id: str, actions: Callable[[], list[dict]], record: dict) -> dict:
+    def look(task_id: str) -> str:
+        """A new picture of the desktop for the task. Returns its path; one that could not be checked is named so."""
+        observation = screen.observe(_screenshot_path(str(desktop), task_id), include_ui_tree=False, max_ui_elements=0)
+        return str(observation.get("screenshot_path") or "")
+
+    def act(request: Request, task_id: str, frame: str, actions: Callable[[], list[dict]], record: dict) -> dict:
         """The owner's own click or keys, on their own computer: recorded (never the text), then a new picture is taken."""
         chat = visitor(request.headers.get("X-Telegram-Init-Data", ""), token, allowed, time.time(), CONTROL_MAX_AGE_SECONDS)
         if chat is None:
             raise HTTPException(status_code=401, detail="open this page from the chat again")
-        task = next((item for item in mine(chat) if item.id == task_id), None)
-        if task is None or not controllable(task):
-            raise HTTPException(status_code=409, detail="control is off, or the task is not waiting for you")
-        audit.append(AuditEventType.TOOL_REQUESTED, actor=f"live_page:{chat}", task_id=task.id, payload={"tool_name": "live_page", **record})
-        try:
-            for action in actions():
-                screen.execute_action(action, settings.adapters.computer_use)
-            time.sleep(settle_seconds)  # let the program answer before it is looked at
-            screen.observe(_screenshot_path(str(desktop), task.id), include_ui_tree=False, max_ui_elements=0)
-        except Exception as exc:  # noqa: BLE001 - a locked screen or a failed click is told, not raised
-            logger.warning("live_page_control_failed: %s", str(exc)[:200])
-            raise HTTPException(status_code=409, detail="the computer did not take it") from exc
+        with one_at_a_time:
+            task = next((item for item in mine(chat) if item.id == task_id), None)
+            if task is None or not controllable(task):
+                raise HTTPException(status_code=409, detail="control is off, or the task is not waiting for you")
+            if any(item.status in {TaskStatus.RUNNING, TaskStatus.RETRYING} for item in repositories.tasks.list_recent(50)):
+                raise HTTPException(status_code=409, detail="another task is using the computer: pause it first")
+            newest = newest_picture(task.id, folders)
+            if frame != newest.name:
+                raise HTTPException(status_code=409, detail="the picture changed: tap again on the new one")
+            try:
+                if acted.get(task.id) == frame or time.time() - newest.stat().st_mtime > FRESH_SECONDS:
+                    checked = not is_unchecked(look(task.id))
+                    raise HTTPException(status_code=409, detail=(
+                        "that picture was old, so nothing was done: here is the screen as it is now" if checked
+                        else "that picture was old, and I cannot check the screen for password boxes now, so tapping is off"
+                    ))
+                audit.append(AuditEventType.TOOL_REQUESTED, actor=f"live_page:{chat}", task_id=task.id, payload={"tool_name": "live_page", **record})
+                acted[task.id] = frame
+                for action in actions():
+                    screen.execute_action(action, live[0].adapters.computer_use)
+                time.sleep(settle_seconds)  # let the program answer before it is looked at
+                seen = look(task.id)
+            except HTTPException:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a locked screen or a failed click is told, not raised
+                logger.warning("live_page_control_failed: %s", str(exc)[:200])
+                raise HTTPException(status_code=409, detail="the computer did not take it") from exc
+        if is_unchecked(seen):
+            return {"ok": True, "note": "Done. I could not check the new picture for password boxes, so it is not shown."}
         return {"ok": True}
 
     @app.post("/api/tap")
     def tap(request: Request, asked: Tap) -> dict:
         def click() -> list[dict]:
-            box = screen.box()
-            x = box["left"] + min(int(asked.x * box["width"]), box["width"] - 1)
-            y = box["top"] + min(int(asked.y * box["height"]), box["height"] - 1)
+            x, y = screen.point(asked.x, asked.y)
             return [{"type": "click", "x": x, "y": y}]
 
-        return act(request, asked.task, click, {"action": "tap", "x": round(asked.x, 3), "y": round(asked.y, 3)})
+        return act(request, asked.task, asked.frame, click, {"action": "tap", "x": round(asked.x, 3), "y": round(asked.y, 3)})
 
     @app.post("/api/type")
     def type_text(request: Request, asked: Typing) -> dict:
         actions = ([{"type": "type", "text": asked.text}] if asked.text else []) + ([{"type": "hotkey", "keys": ["enter"]}] if asked.enter else [])
-        return act(request, asked.task, lambda: actions, {"action": "type", "characters": len(asked.text), "enter": asked.enter})
+        return act(request, asked.task, asked.frame, lambda: actions, {"action": "type", "characters": len(asked.text), "enter": asked.enter})
 
     return app
 
@@ -261,30 +312,32 @@ function make(tag, text, parent, name) {
 
 const typing = document.getElementById("typing");
 const text = document.getElementById("text");
-let typingFor = null;
+let typingFor = null, typingFrame = null;
 
 async function post(path, body) {
   const answer = await fetch(path, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!answer.ok) alert((await answer.json()).detail);
+  const said = await answer.json();
+  if (!answer.ok || said.note) alert(said.detail || said.note);
   refresh();
 }
 
-document.getElementById("send").onclick = () => { if (text.value) post("api/type", { task: typingFor, text: text.value }); text.value = ""; };
-document.getElementById("enter").onclick = () => post("api/type", { task: typingFor, enter: true });
+document.getElementById("send").onclick = () => { if (text.value) post("api/type", { task: typingFor, frame: typingFrame, text: text.value }); text.value = ""; };
+document.getElementById("enter").onclick = () => post("api/type", { task: typingFor, frame: typingFrame, enter: true });
 
 async function signal(task, action) {
   await fetch("api/signal", { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ task, action }) });
   refresh();
 }
 
+// What is shown, with the name of that picture: a tap says which one it was made on.
 async function pictureFor(task) {
   const held = pictures[task.id];
-  if (held && held.stamp === task.picture) return held.url;
+  if (held && held.frame === task.picture) return held;
   const answer = await fetch("api/picture?task=" + encodeURIComponent(task.id), { headers });
-  if (!answer.ok) return held ? held.url : null;
+  if (!answer.ok) return held || null;
   if (held) URL.revokeObjectURL(held.url);
-  pictures[task.id] = { stamp: task.picture, url: URL.createObjectURL(await answer.blob()) };
-  return pictures[task.id].url;
+  pictures[task.id] = { frame: task.picture, url: URL.createObjectURL(await answer.blob()) };
+  return pictures[task.id];
 }
 
 async function refresh() {
@@ -293,18 +346,19 @@ async function refresh() {
   const { tasks } = await answer.json();
   const next = document.createElement("div");
   if (!tasks.length) make("p", "Nothing is running.", next, "dim");
-  let controlled = null;
+  let controlled = null, shown = null;
   for (const task of tasks) {
     make("h2", task.objective, next);
     make("div", task.status.replaceAll("_", " ") + ", " + task.count + " steps", next, "dim");
     if (task.picture) {
-      const url = await pictureFor(task);
-      if (url) {
+      const picture = await pictureFor(task);
+      if (picture) {
         const image = make("img", "", next);
-        image.src = url;
+        image.src = picture.url;
         if (task.control) {
           controlled = task.id;
-          image.onclick = (event) => post("api/tap", { task: task.id, x: event.offsetX / image.clientWidth, y: event.offsetY / image.clientHeight });
+          shown = picture.frame;
+          image.onclick = (event) => post("api/tap", { task: task.id, frame: picture.frame, x: event.offsetX / image.clientWidth, y: event.offsetY / image.clientHeight });
         }
       }
     }
@@ -319,6 +373,7 @@ async function refresh() {
   box.className = "";
   box.replaceChildren(next);
   typingFor = controlled;
+  typingFrame = shown;
   typing.hidden = !controlled;
   return true;
 }

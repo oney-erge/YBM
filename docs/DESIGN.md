@@ -243,6 +243,6 @@ Nothing. **Measured.** Unit tests (`test_live_page.py`) and a local start of the
 
 **What failed.** A task that needs the owner's hand (a button it cannot find, a sign-in step) waits until the owner is back at the computer. **Home.** "The phone while it
 works", `channels/live_page.py`, with the screen of `tools/screen.py`. **What it adds.** With `channels.telegram.live_page_control` (off by default) and the desktop.control
-capability: a tap on the desktop picture clicks there, and text and Enter can be typed. Only while the task is paused, clarifying or awaiting approval, only from a page
+capability and control switched on (read again on every request): a tap on the desktop picture clicks there, and text and Enter can be typed. Only while the task is paused, clarifying or awaiting approval and nothing else runs, only on the newest picture when it is under a minute old (else a new one is taken), only from a page
 opened within the last hour, and each action is recorded without its text. The owner's own tap is not held by the money check. **What it replaces and deletes.** Nothing.
 **Measured.** Unit tests (`test_live_page.py`) with a stand-in screen. Not tried on a real screen or from a phone.
