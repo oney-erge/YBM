@@ -197,7 +197,7 @@ Telegram adds real channel intake. You need a BotFather token and your Telegram 
 
 **Away mode.** `/away` (or `/away 6` for six hours) is for work that should not stop while you are out. Until the time is up, you send `/back`, or you use the computer's mouse or keyboard again:
 
-- new tasks from that chat run at level 3, so they do not stop to ask you a question;
+- tasks from that chat do not stop to ask you a question. This alone approves nothing;
 - the access groups listed in `channels.telegram.away_groups` are used without an approval, critical actions included. Choose them once, for example `[browser, desktop_control]`. With the list empty, actions that need an approval still wait for you;
 - the computer and its screen are kept awake, so it does not lock itself. Anybody at the keyboard can use it in that time.
 

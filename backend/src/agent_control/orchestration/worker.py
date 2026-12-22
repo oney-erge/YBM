@@ -594,10 +594,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
 
         history: list[dict[str, Any]] = list(latest.metadata.get("operator_history") or [])
         if "initiative_level" not in latest.metadata:
-            # A task started while the person is away runs without stopping to ask (orchestration/away.py).
-            chat = str(latest.metadata.get("source_chat_id") or "")
-            level = AUTONOMOUS if chat and away.current(chat) is not None else self.initiative_level
-            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "initiative_level": level})
+            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "initiative_level": self.initiative_level})
+        # Read again every time: away mode can start or end while a task runs, and it must not stay with the task after /back.
+        chat = str(latest.metadata.get("source_chat_id") or "")
+        is_away = bool(chat) and away.current(chat) is not None
+        if is_away != bool(latest.metadata.get("away")):
+            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "away": is_away})
         # A task is RUNNING while this loop works on it. It is not yet when the loop starts, and it is not again after a question was
         # answered (clarification.resume_clarifying_task puts it back to RECEIVED, with the loop flag still set): a call is only
         # admitted for a RUNNING task, so the first call after an answer was never run and the model was asked again, every poll.

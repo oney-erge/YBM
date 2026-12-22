@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from agent_control.config import AppSettings
+from agent_control.orchestration.autonomy import autonomy_of
 from agent_control.orchestration.initiative import initiative_guidance
 from agent_control.plans.model import MAX_CHECK_IN_DAYS, MAX_STEPS, Plan, PlanStatus, PlanStep, StepOwner, StepStatus, in_date_order
 from agent_control.plans.planner import can_do_text, draft_plan, revise_plan, too_short
@@ -121,7 +122,7 @@ class PlanManageAdapter:
         if self.provider is None:
             raise ValueError("give the steps yourself: no planner model is available here")
         metadata = getattr(task, "metadata", {}) or {}
-        said = initiative_guidance(metadata.get("initiative_level")) + "\n" + str(getattr(task, "objective", "") or "")
+        said = initiative_guidance(autonomy_of(metadata)) + "\n" + str(getattr(task, "objective", "") or "")
         try:
             draft = await draft_plan(self.provider, goal, said, self._can_do())
         except Exception as exc:  # noqa: BLE001 - say what happened; the Operator can write the steps itself
