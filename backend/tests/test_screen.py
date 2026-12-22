@@ -188,3 +188,43 @@ async def test_one_action_says_what_it_changed_when_both_pictures_are_taken_at_o
     result = await ComputerUseAdapter(config, backend=Switch()).execute(request)
     assert result.output["final_summary"].endswith("After it, the screen changed around (150, 120).")
 
+
+@pytest.mark.asyncio
+async def test_a_goal_stops_before_a_click_that_spends_money(tmp_path) -> None:
+    class Shop(_Desk):
+        def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+            return {**super().observe(screenshot_path, include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements),
+                    "ui_tree": [_element("Place your order", 100, 100, 200, 140)]}
+
+    for click in ({"type": "click", "element": 1}, {"type": "click", "x": 150, "y": 120}):
+        desk = Shop()
+        output = await _work(tmp_path, desk, _Says({"action": click}))
+        assert desk.actions == [] and "needs your yes" in output["final_summary"]
+
+
+@pytest.mark.asyncio
+async def test_pressing_an_order_button_by_its_number_is_judged_by_its_name(tmp_path) -> None:
+    from agent_control.orchestration.autonomy import payment_reason
+
+    class Shop(_Desk):
+        def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+            return {**super().observe(screenshot_path, include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements),
+                    "ui_tree": [_element("Place your order", 100, 100, 200, 140)]}
+
+    desk = Shop()
+    adapter = ComputerUseAdapter(ComputerUseAdapterConfig(enabled=True, screenshot_dir=str(tmp_path / "shots"), step_delay_seconds=0), backend=desk)
+
+    def request(**action) -> ToolCallRequest:
+        return ToolCallRequest(task_id="t", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+                               input={"operation": "act", "action": action})
+
+    unseen = await adapter.execute(request(type="click", element=1))  # nothing looked at yet, so no approval could have named the button
+    assert unseen.status.value == "failed" and desk.actions == []
+
+    asked = request(type="click", element=1)
+    assert payment_reason(asked) is None
+    named = adapter.lands_on(asked)
+    assert named == "Place your order"
+    approved = asked.model_copy(update={"input": {**asked.input, "lands_on": named}})
+    assert "place your order" in payment_reason(approved)
+    assert (await adapter.execute(approved)).status.value == "succeeded" and len(desk.actions) == 1
