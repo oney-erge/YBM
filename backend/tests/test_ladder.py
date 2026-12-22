@@ -609,3 +609,11 @@ async def test_a_question_the_person_already_answered_is_sent_back_twice_even_af
     assert (await worker.process_task(three.id)).status == TaskStatus.COMPLETED
 
 
+def test_a_file_that_is_missing_after_the_task_did_its_work_is_not_settled_as_absent():
+    """Delivery suite, old engine (12/22): "make summary.csv" ran a script that saved it elsewhere, the read failed, and "it does not exist" was sent as the answer."""
+    request = r"Make C:\books\summary.csv from the receipts"
+    ran = {"tool_name": "code.interpreter", "input": {"operation": "run_python"}, "status": "succeeded"}
+    read = {"tool_name": "filesystem.manage", "input": {"operation": "read_file", "path": r"C:\books\summary.csv"}, "status": "failed",
+            "error": "filesystem operation failed: file does not exist: x"}
+    assert proven_absent(request, [ran, read]) is None
+    assert proven_absent(request, [read]) is not None and "make it" in next_hint(request, [read], set(), code_enabled=True).text

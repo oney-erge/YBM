@@ -19,6 +19,7 @@ from pathlib import PureWindowsPath
 from typing import Any
 
 from agent_control.orchestration.check_entries import DID_NOT_WORK
+from agent_control.orchestration.proof import changed_something
 from agent_control.orchestration.request_facts import RequestFacts
 from agent_control.tools.filesystem_manage import SEARCH_STOPPED_MARK
 from agent_control.tools.system_inventory import NOT_ANYWHERE_MARK
@@ -91,7 +92,11 @@ def proven_absent(request: str, steps: list[dict[str, Any]]) -> str | None:
     Two things prove it. A read of the very path the request names that failed because it does not exist: a path either exists or
     it does not, and no search elsewhere changes that. And a name search that went through every folder it may read and finished
     (system.inventory says so in the sentence it ends with), for a name made of words the request itself uses.
-    """
+
+    Not once the task has changed something: a file that is then missing is one the work should have made. Live (12/22): a script had put summary.csv in the wrong
+    folder, the read of the right one failed, and the task was told to report that "it is not there" and was not checked."""
+    if changed_something(steps):
+        return None
     for step in steps:
         if step.get("tool_name") == FILESYSTEM_TOOL and _failed(step) and _operation(step) in _READS:
             path = str((step.get("input") or {}).get("path") or (step.get("input") or {}).get("root") or "")
@@ -331,8 +336,8 @@ def next_hint(
     if absent and "absent" not in given:
         return Hint(
             "absent",
-            f"That is settled: {absent} Do not search for it again. Tell the user plainly that it is not there (action done), "
-            "saying what you looked at; you may add the closest names one look at the parent folder shows.",
+            f"That is settled: {absent} Do not search for it again. If the request asks for it to be made, make it. Otherwise tell the user plainly that it is "
+            "not there (action done), saying what you looked at; you may add the closest names one look at the parent folder shows.",
         )
     empty = [step for step in steps if found_nothing(step)]
     if empty and NOT_ANYWHERE_MARK in str(empty[-1].get("output_summary") or "") and "complete" not in given and not absent:
