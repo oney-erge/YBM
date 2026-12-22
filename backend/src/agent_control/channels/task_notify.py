@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_control.human_text import describe_action, humanize, progress_phrase
+from agent_control.human_text import clip_exact, describe_action, humanize, progress_phrase
 from agent_control.orchestration.autonomy import is_code_work
 from agent_control.error_text import explain_for_user, explain_tool_input_error, readable_reason
 from agent_control.text import trim_text as _trim
@@ -50,7 +50,7 @@ def _format_task_message(task: TaskRecord) -> str:
             lines.append(preview)
         else:
             lines.append("(no preview available for this step)")
-        lines.append("")
+        lines = [clip_exact("\n".join(lines), 3600), ""]
         if actions:
             lines.append("Tap Approve, or reply 'approve', to go ahead. Say 'cancel' to stop.")
         else:
@@ -449,6 +449,8 @@ def _pending_actions(task: TaskRecord) -> list[str]:
     for call in calls or []:
         if isinstance(call, dict) and call.get("tool_name"):
             tool_input = call.get("tool_input") if isinstance(call.get("tool_input"), dict) else {}
+            if call.get("lands_on"):
+                tool_input = {**tool_input, "lands_on": call["lands_on"]}
             actions.append(describe_action(str(call["tool_name"]), tool_input))
     return actions[:12]
 

@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlparse
 from pathlib import Path
 
 from agent_control.channels.live_card import LiveCards, run_keyboard, with_watch
+from agent_control.tools.screen import is_unchecked
 from agent_control.channels.quick_answers import clarification_token, clarifying_options
 from agent_control.channels.task_notify import format_task_message
 from agent_control.channels.undo_command import can_undo
@@ -142,7 +143,11 @@ class TelegramTaskNotifier:
 
         # Send screenshot as separate photo if available
         screenshot_path = _get_screenshot_path(task)
-        if screenshot_path:
+        if screenshot_path and is_unchecked(screenshot_path):
+            await self.client.send_message(
+                chat_id, f"I did not send the picture: I could not check it for password boxes. It is on the computer: {screenshot_path}"
+            )
+        elif screenshot_path:
             try:
                 caption = f"Screenshot - {_trim(task.objective, 80)}"
                 await self.client.send_photo_file(chat_id, screenshot_path, caption)
