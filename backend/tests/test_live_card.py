@@ -124,3 +124,37 @@ def test_password_fields_are_blacked_out_in_the_picture_itself(tmp_path) -> None
     screen.cover(path, [{"left": -80, "top": 10, "right": -40, "bottom": 30}], {"left": -100, "top": 0, "width": 200, "height": 100})
     with Image.open(path) as image:
         assert image.getpixel((40, 20)) == (0, 0, 0) and image.getpixel((100, 20)) == (255, 255, 255)
+
+
+@pytest.mark.asyncio
+async def test_a_whole_page_is_cut_to_size_and_a_refused_picture_still_moves_the_words(tmp_path) -> None:
+    now, bot = [100.0], _Bot()
+
+    async def refuse(*args, **kwargs):
+        raise RuntimeError("PHOTO_INVALID_DIMENSIONS")
+
+    cards = LiveCards([tmp_path], clock=lambda: now[0])
+    _shot(tmp_path, "task_1", "1", (1280, 20000))
+    assert await cards.show(bot, "100", "task_1", "Reading…", {})
+    with Image.open(bot.calls[0][1]["path"]) as phone:
+        assert phone.size == (1280, 2560)
+    bot.edit_message_picture = refuse
+    now[0] += 6
+    _shot(tmp_path, "task_1", "2", (4, 4))
+    bot.calls.clear()
+    assert await cards.show(bot, "100", "task_1", "Still reading…", {})
+    assert bot.calls == [("caption", {"message": 77, "caption": "Still reading…", "keyboard": {}})]
+
+
+@pytest.mark.asyncio
+async def test_a_task_with_no_bubble_is_not_reported_on_every_few_seconds(tmp_path, monkeypatch) -> None:
+    now, bot, shown = [100.0], _Bot(), {}
+    lines = iter(["one", "two", "three"])
+    monkeypatch.setattr("agent_control.channels.telegram_notifications.format_task_message", lambda task: next(lines))
+    cards = LiveCards([tmp_path], clock=lambda: now[0])
+    task = _Task(TaskStatus.RUNNING)
+    del task.metadata["progress_message_id"]
+    for seconds in (0, 5, 26):
+        now[0] = 100.0 + seconds
+        await TelegramTaskNotifier(bot, cards=cards, shown=shown, clock=lambda: now[0]).notify(task)
+    assert bot.calls == [("message", "one"), ("message", "three")]

@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 #: Between two changes of one card. Telegram limits how often a chat may be edited, and a person cannot read faster.
 CARD_MIN_SECONDS = 5.0
 CARD_WIDTH = 1280
+#: Telegram refuses a very tall picture, which a whole web page is: only its top is sent.
+CARD_HEIGHT = 2560
 _CAPTION_LIMIT = 1024
 
 
@@ -34,7 +36,7 @@ def newest_picture(task_id: str, folders: list[Path]) -> Path | None:
     found = [
         path for folder in folders if folder.is_dir()
         for path in folder.glob(f"{safe}_*.png")
-        if not path.stem.endswith("_model")
+        if not path.stem.endswith(("_model", "_unchecked"))  # the model's own copy, and one whose password boxes could not be found
     ]
     return max(found, key=lambda path: path.stat().st_mtime_ns, default=None)
 
@@ -48,6 +50,8 @@ def phone_copy(picture: Path) -> Path:
         shown = image.convert("RGB")
         if shown.width > CARD_WIDTH:
             shown = shown.resize((CARD_WIDTH, round(shown.height * CARD_WIDTH / shown.width)))
+        if shown.height > CARD_HEIGHT:
+            shown = shown.crop((0, 0, shown.width, CARD_HEIGHT))
         shown.save(target, "JPEG", quality=75)
     return target
 
@@ -80,8 +84,13 @@ class LiveCards:
                 if self._clock() - card["at"] < CARD_MIN_SECONDS:
                     return True
                 if picture is not None and picture != card["picture"]:
-                    await client.edit_message_picture(chat_id, card["message"], str(await asyncio.to_thread(phone_copy, picture)), caption, reply_markup=keyboard)
-                    card.update(picture=picture, caption=caption, at=self._clock())
+                    card["picture"] = picture  # one that cannot be sent is not tried again
+                    try:
+                        await client.edit_message_picture(chat_id, card["message"], str(await asyncio.to_thread(phone_copy, picture)), caption, reply_markup=keyboard)
+                    except Exception as exc:  # noqa: BLE001 - the words must still move on
+                        logger.warning("live_card_picture_failed: %s", str(exc)[:200])
+                        await client.edit_message_caption(chat_id, card["message"], caption, reply_markup=keyboard)
+                    card.update(caption=caption, at=self._clock())
                 elif caption != card["caption"]:
                     await client.edit_message_caption(chat_id, card["message"], caption, reply_markup=keyboard)
                     card.update(caption=caption, at=self._clock())

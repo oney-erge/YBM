@@ -36,6 +36,8 @@ _dpi_ready = False
 
 #: When the assistant last used the mouse or keyboard (time.monotonic), so that its own input is not taken for the person coming back.
 LAST_ACTED: float | None = None
+#: While an action is under way, whatever input there is counts as the assistant's own.
+ACTING = False
 
 
 class WindowsScreen:
@@ -44,7 +46,9 @@ class WindowsScreen:
     def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
         _dpi_aware()
         screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        monitors = _capture(screenshot_path)
+        # Under a name the live card does not pick up, until the password boxes are covered.
+        raw = screenshot_path.with_name(f"{screenshot_path.name}.part")
+        monitors = _capture(raw)
         windows, active, handle = _windows()
         elements: list[dict[str, Any]] = []
         passwords: list[dict[str, int]] = []
@@ -55,7 +59,10 @@ class WindowsScreen:
             except Exception as exc:  # noqa: BLE001 - a window that will not list its controls is still worked from the picture
                 problem = str(exc)[:200]
                 logger.warning("desktop_elements_unreadable: %s", problem)
-        cover(screenshot_path, passwords, monitors[0])
+        cover(raw, passwords, monitors[0])
+        if problem:  # where the password boxes are is not known: this picture is for the model on this computer, not for the phone
+            screenshot_path = screenshot_path.with_name(f"{screenshot_path.stem}_unchecked.png")
+        raw.replace(screenshot_path)
         observation = {
             "platform": "windows",
             "screenshot_path": str(screenshot_path),
@@ -80,9 +87,17 @@ class WindowsScreen:
 
     def execute_action(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         """Do one action whose positions are already screen pixels."""
-        global LAST_ACTED
+        global LAST_ACTED, ACTING
         _dpi_aware()
-        LAST_ACTED = time.monotonic()
+        if str(action.get("type") or action.get("action") or "wait") == "wait":
+            return self._do(action, config)  # it touches nothing
+        LAST_ACTED, ACTING = time.monotonic(), True
+        try:
+            return self._do(action, config)
+        finally:
+            LAST_ACTED, ACTING = time.monotonic(), False  # a long typing is ours until it ends
+
+    def _do(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         kind = str(action.get("type") or action.get("action") or "wait")
         if kind == "wait":
             seconds = float(action.get("seconds") or config.step_delay_seconds or 1)
@@ -187,6 +202,22 @@ def to_pixels(action: dict[str, Any], observation: dict[str, Any]) -> dict[str, 
             raise ValueError("a drag needs to_x and to_y")
         result["to_x"], result["to_y"] = _from_scale(action["to_x"], action["to_y"], observation)
     return result
+
+
+def name_under(action: dict[str, Any], observation: dict[str, Any]) -> str:
+    """The name of what a click would land on: the element it names, else the smallest one under the point it gives. "" when unknown."""
+    element = _find_element(action, observation, strict=False)
+    if element is None and action.get("x") is not None and action.get("y") is not None:
+        try:
+            x, y = _from_scale(action["x"], action["y"], observation)
+        except ValueError:
+            return ""
+        under = [
+            item for item in observation.get("ui_tree") or []
+            if (box := item.get("rectangle")) and box["left"] <= x <= box["right"] and box["top"] <= y <= box["bottom"]
+        ]
+        element = min(under, key=lambda item: (item["rectangle"]["right"] - item["rectangle"]["left"]) * (item["rectangle"]["bottom"] - item["rectangle"]["top"]), default=None)
+    return str((element or {}).get("name") or "")
 
 
 def describe(action: dict[str, Any], observation: dict[str, Any] | None = None) -> str:
@@ -313,7 +344,7 @@ def _capture(path: Path) -> list[dict[str, int]]:
 
         with mss() as sct:
             image = sct.grab(sct.monitors[0])  # every monitor, as one picture
-            Image.frombytes("RGB", image.size, image.rgb).save(path)
+            Image.frombytes("RGB", image.size, image.rgb).save(path, format="PNG")
             return [{"index": index, "left": m["left"], "top": m["top"], "width": m["width"], "height": m["height"]} for index, m in enumerate(sct.monitors)]
     except Exception:  # noqa: BLE001 - mss is optional; Pillow alone captures the main screen
         from PIL import ImageGrab
@@ -334,7 +365,7 @@ def cover(path: Path, rectangles: list[dict[str, int]], box: dict[str, int]) -> 
     draw = ImageDraw.Draw(image)
     for rectangle in rectangles:
         draw.rectangle([rectangle["left"] - box["left"], rectangle["top"] - box["top"], rectangle["right"] - box["left"], rectangle["bottom"] - box["top"]], fill="black")
-    image.save(path)
+    image.save(path, format="PNG")
 
 
 def _windows() -> tuple[list[str], str, int]:
@@ -377,7 +408,10 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> tuple[list[dict[s
     found = automation.ElementFromHandle(handle).FindAllBuildCache(ids.TreeScope_Descendants, wanted, cache)
     actable: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
-    passwords: list[dict[str, int]] = []
+    # Asked for by themselves, so that a box far down a long window is covered too.
+    hidden = automation.ElementFromHandle(handle).FindAllBuildCache(ids.TreeScope_Descendants, automation.CreatePropertyCondition(ids.UIA_IsPasswordPropertyId, True), cache)
+    boxes = [hidden.GetElement(index).CachedBoundingRectangle for index in range(hidden.Length)]
+    passwords = [{"left": int(box_.left), "top": int(box_.top), "right": int(box_.right), "bottom": int(box_.bottom)} for box_ in boxes]
     for index in range(min(found.Length, _MAX_ELEMENTS_READ)):
         element = found.GetElement(index)
         if element.CachedIsOffscreen:
@@ -394,7 +428,6 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> tuple[list[dict[s
         entry: dict[str, Any] = {"name": name, "control_type": kind, "rectangle": rectangle}
         if element.CachedIsPassword:
             entry["password"] = True
-            passwords.append(rectangle)
         if kind in _ACTABLE:
             actable.append(entry)
         elif name and kind == "Text":
