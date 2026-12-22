@@ -514,8 +514,7 @@ class CodeInterpreterAdapter:
                 target.write_bytes(text.replace(find, replace).encode("utf-8"))
                 summary = f"Edited {name}."
             else:
-                stdout = target.read_text(encoding="utf-8", errors="replace")[: self.config.max_output_chars]
-                summary = f"{name}:\n{stdout}"
+                stdout, summary = _page_of(target, name, int(request.input.get("from_line") or 1))
             script_path = str(target)
         elif operation in {"run_command", "start_program"}:
             command = str(request.input["command"])
@@ -528,20 +527,20 @@ class CodeInterpreterAdapter:
                 timeout = int(request.input.get("timeout_seconds") or self.config.timeout_seconds)
                 result = await _run_command(command, cwd=workspace, timeout=min(timeout, 900))
                 returncode, stdout = result.returncode, (result.stdout + result.stderr)[-self.config.max_output_chars :]
-                summary = f"The command ended with exit code {returncode}.\n{stdout[-1500:]}"
+                summary = f"The command ended with exit code {returncode}.\n{stdout[-_TAIL_SHOWN:]}"
             else:
                 key, program = programs.start(command, workspace)
                 await asyncio.sleep(3)  # long enough for a server to say where it listens, or to fail
                 returncode, stdout = program.process.poll() or 0, program.tail()
                 state = "is running" if program.process.poll() is None else f"ended with exit code {returncode}"
-                summary = f"Program {key} {state}.\n{stdout[-1500:]}"
+                summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
         else:
             key = str(request.input["program"])
             program = programs.stop(key) if operation == "stop_program" else programs.get(key)
             code = program.process.poll()
             stdout = program.tail()
             state = "was stopped" if operation == "stop_program" else "is running" if code is None else f"ended with exit code {code}"
-            summary = f"Program {key} {state}.\n{stdout[-1500:]}"
+            summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
         return {
             "workspace_dir": str(workspace), "script_path": script_path, "stdout": stdout, "stderr": "", "returncode": returncode,
             "summary": summary, "generated": False, "backend": None, "execution_profile": "build", "sandboxed": False,
@@ -1484,6 +1483,26 @@ def _file_content_previews(workspace: Path, names: list[str]) -> list[tuple[str,
     return previews
 
 
+#: The model is shown about a thousand characters of a step (orchestration/operator.py): the end of what a command printed, where the
+#: error is, and a file a part at a time.
+_TAIL_SHOWN = 600
+_PAGE_CHARS = 1_500
+
+
+def _page_of(target: Path, name: str, first: int) -> tuple[str, str]:
+    """Whole lines of a file from line `first` on, as much as is shown at once, and a heading that says which lines they are."""
+    lines = target.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    if not lines:
+        return "", f"{name} is empty."
+    start = min(first, len(lines)) - 1
+    page, end = "", start
+    while end < len(lines) and (end == start or len(page) + len(lines[end]) <= _PAGE_CHARS):
+        page += lines[end][:_PAGE_CHARS]
+        end += 1
+    more = "" if end >= len(lines) else f" (from_line {end + 1} shows more)"
+    return page, f"{name}, lines {start + 1}-{end} of {len(lines)}{more}:\n{page}"
+
+
 def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     lines = [f"Code interpreter operation completed: {operation}"]
     lines.append(f"Workspace: {output.get('workspace_dir')}")
@@ -1493,6 +1512,10 @@ def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     if output.get("script_path"):
         lines.append(f"Script: {output['script_path']}")
     lines.append(f"Return code: {output.get('returncode')}")
+    if operation in BUILD_OPERATIONS:
+        # What was done, in words: the name of a started program, needed to ask about it or stop it, is only here.
+        lines.append(str(output.get("summary") or ""))
+        output = {**output, "stdout": ""}
     if output.get("files_created"):
         lines.append("Created files:")
         lines.extend(f"- {path}" for path in output["files_created"])

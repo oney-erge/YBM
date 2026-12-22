@@ -265,7 +265,9 @@ def _format_history(history: list[dict]) -> str:
         if entry.get("error"):
             line += f"\n   error: {_history_field(entry['error'])}"
         elif entry.get("output_summary"):
-            output_field = _history_field(entry["output_summary"])
+            # A file just read is what the next step works on, so it gets more room than an older result.
+            reading = tool_name == "code.interpreter" and isinstance(tool_input, dict) and tool_input.get("operation") == "read_file"
+            output_field = _history_field(entry["output_summary"], 2_000 if reading and entry is recent[-1] else _MAX_HISTORY_FIELD_CHARS)
             if entry.get("content_trust") == "untrusted_external":
                 # docs/THREAT_MODEL.md: this step's tool declared its output
                 # as content YBM does not control - a web page, a
@@ -291,7 +293,7 @@ def _format_history(history: list[dict]) -> str:
     return carried + prefix + formatted[-(room - len(prefix)) :]
 
 
-def _history_field(value: object) -> str:
+def _history_field(value: object, limit: int = _MAX_HISTORY_FIELD_CHARS) -> str:
     if isinstance(value, dict):
         compact = {}
         for key, item in value.items():
@@ -304,9 +306,9 @@ def _history_field(value: object) -> str:
         rendered = json.dumps(compact, ensure_ascii=False, default=str)
     else:
         rendered = str(value)
-    if len(rendered) <= _MAX_HISTORY_FIELD_CHARS:
+    if len(rendered) <= limit:
         return rendered
-    return f"{rendered[:_MAX_HISTORY_FIELD_CHARS]}...[truncated]"
+    return f"{rendered[:limit]}...[truncated]"
 
 
 def _format_config_context(value: str, max_chars: int) -> str:
