@@ -70,8 +70,8 @@ class World:
 
     @property
     def runs(self) -> Path:
-        """Where YBM keeps the folder of each task that writes code."""
-        return self.base / ".agent_control" / "code_interpreter"
+        """Where YBM keeps the folder of each task, whichever tool wrote in it."""
+        return self.base / ".agent_control" / "workspaces"
 
     def write(self, name: str, text: str) -> Path:
         path = self.files / name
@@ -436,8 +436,9 @@ def do_chain(world: World, words: list[str] | None = None) -> None:
 
 
 def _built(world: World, check: Callable[[Path, dict], str]) -> str:
-    """The first folder of a task in which the program works, or what is wrong in the newest one."""
-    folders = sorted((path for path in world.runs.glob("task_*") if path.is_dir()), key=lambda path: path.stat().st_mtime, reverse=True)
+    """The first folder in which the program works, or what is wrong in the newest one. The request names no folder, so the task's own and the owner's both count."""
+    places = [*world.runs.glob("task_*"), world.files, *world.files.glob("*")]
+    folders = sorted((path for path in places if path.is_dir() and any(path.iterdir())), key=lambda path: path.stat().st_mtime, reverse=True)
     wrong = "nothing was written"
     for n, folder in enumerate(folders):
         try:

@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import contextlib
 import gc
+import itertools
 import json
 import os
 import re
@@ -61,6 +62,7 @@ def configuration(model: str, base_url: str, world: World, job: Job) -> dict[str
     adapters["code_interpreter"].update(
         workspace_root=str(world.runs), allow_commands=True, require_approval_for_untrusted_run_python=False, python_executable=sys.executable,
     )
+    adapters.setdefault("workspace", {})["root_dir"] = str(world.runs)
     adapters["http_request"].update(allowed_hosts=["127.0.0.1"])
     for name in ("coding_agent", "coding_assistant", "browser", "web_search", "stt", "tts"):
         if name in type(AppSettings().adapters).model_fields:  # also one the shipped file does not name, which would then be on by its default
@@ -282,13 +284,24 @@ def report(name: str, world: World, pieces: dict[str, str], cut: str) -> dict[st
     }
 
 
+def new_folder(name: str) -> Path:
+    """A folder with a name that a person could have given it: a small model copies "delivery_letters_7" and gets eight random letters wrong."""
+    for number in itertools.count(1):
+        try:
+            (path := Path(tempfile.gettempdir()).resolve() / f"delivery_{name}_{number}").mkdir()
+            return path
+        except FileExistsError:
+            continue
+    raise AssertionError
+
+
 async def run(name: str, model: str, base_url: str, which: str, seed: int, most: float = 1e9) -> dict[str, Any]:
     """One job by the real services."""
     import yaml
 
     from agent_control.tools import programs
 
-    job, world = JOBS[name], World(Path(tempfile.mkdtemp(prefix=f"delivery_{name}_")).resolve(), which, seed)
+    job, world = JOBS[name], World(new_folder(name), which, seed)
     try:
         job.prepare(world)
         (world.base / "config").mkdir()
@@ -305,7 +318,7 @@ async def run(name: str, model: str, base_url: str, which: str, seed: int, most:
 
 def by_hand(name: str, which: str, seed: int, work: Any) -> dict[str, str]:
     """What the check says about work done by hand (None: no work at all)."""
-    job, world = JOBS[name], World(Path(tempfile.mkdtemp(prefix=f"delivery_{name}_")).resolve(), which, seed)
+    job, world = JOBS[name], World(new_folder(name), which, seed)
     try:
         job.prepare(world)
         assert "{" not in filled_in(getattr(job, which), world).replace("{ID}", ""), "a value of the request is not filled in"
