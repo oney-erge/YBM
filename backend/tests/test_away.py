@@ -118,3 +118,18 @@ def test_away_stops_questions_and_approves_nothing_outside_the_chosen_groups() -
     assert not grants_itself(away_now, call)
     assert autonomy_of({**away_now, "away": False}) == 2  # after /back the task asks again
     assert grants_itself({"initiative_level": 3, "away": False}, call)
+
+
+@pytest.mark.asyncio
+async def test_a_question_asked_while_away_stays_open_but_a_purchase_does_not(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("open the app", metadata={"source_chat_id": CHAT})
+    until = away.start(CHAT, 6).until
+
+    async def asked(**input_):
+        result = await _executor(repos, audit, []).execute(_call(task.id, **input_))
+        return repos.approvals.get(result.output["approval_id"])
+
+    assert (await asked(objective="open Notepad")).expires_at == until
+    assert (await asked(objective="press Buy now and pay")).expires_at < until - timedelta(hours=5)

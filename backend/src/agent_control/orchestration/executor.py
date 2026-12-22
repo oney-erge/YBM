@@ -132,6 +132,8 @@ class ToolExecutor:
                 reason = f"{reason + '; ' if reason else ''}this spends money: {spends}"
             summary = f"Approve {request.tool_name} using {request.capability.value}: {reason}" if reason else None
             approval = self.policy.approval_request(request, summary=summary)
+            if spends is None:
+                approval = away.open_until_back(approval, self.repositories.tasks.get(request.task_id) if request.task_id else None)
             self.repositories.approvals.create(approval)
             self.audit.append(
                 AuditEventType.APPROVAL_REQUESTED,

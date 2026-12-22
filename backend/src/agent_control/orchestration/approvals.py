@@ -5,6 +5,8 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from agent_control.orchestration import away
+from agent_control.orchestration.autonomy import payment_reason
 from agent_control.orchestration.call_rewrites import (
     _canonical_operator_tool_call,
 )
@@ -109,6 +111,9 @@ class ApprovalStage:
             riskiest,
             summary=f"Run {len(needing)} actions in one batch. Nothing runs until you approve.",
         )
+        spends = any(payment_reason(request) is not None for request in needing)
+        if not spends:
+            batch = away.open_until_back(batch, task)
         children: list[ApprovalRequest] = []
         for request in needing:
             definition = self.executor.tool_definitions.get(request.tool_name)
@@ -123,7 +128,7 @@ class ApprovalStage:
             # a marker here silently breaks the binding check and denies the
             # call the human just approved. The batch/child link lives on the
             # parent instead.
-            children.append(child)
+            children.append(child if spends else away.open_until_back(child, task))
         batch = batch.model_copy(update={"action_payload": {
             "tool_name": first.tool_name,
             "batch": [
