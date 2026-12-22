@@ -228,6 +228,8 @@ The live page shows the tasks of your chat: what each is doing, the newest pictu
 3. Put that address in `channels.telegram.live_page_url`, keep your chat id in `allowed_chat_ids`, and restart.
 4. While a task runs, tap Watch under its progress message.
 
+**Clicking and typing.** With `channels.telegram.live_page_control: true` and desktop control switched on, a tap on a picture of the desktop clicks that spot on the computer, and a box under the page types text. This works only while the task is paused, or waits for your answer or approval, so that you and the assistant do not move the mouse at the same time. It needs a page opened from the chat within the last hour. Each tap is recorded; what you type is not.
+
 Every request is checked against what Telegram signed for your bot, so the address alone shows nothing. Do not open it to the Internet (`tailscale funnel`): there is no reason to.
 
 ## If something stalls

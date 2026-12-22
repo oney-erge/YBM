@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
@@ -13,8 +14,8 @@ from PIL import Image
 
 from agent_control.channels.live_card import run_keyboard, with_watch
 from agent_control.channels.live_page import build_app, visitor
-from agent_control.config import AppSettings
-from agent_control.schemas import TaskStatus
+from agent_control.config import AppSettings, CapabilityPolicy
+from agent_control.schemas import Capability, RiskLevel, TaskStatus
 from helpers import make_repos
 
 TOKEN = "1234:not-a-real-token"
@@ -84,3 +85,52 @@ def test_the_watch_button_is_offered_in_a_private_chat_only_when_there_is_a_page
     assert with_page["inline_keyboard"][-1] == [{"text": "Watch", "web_app": {"url": "https://pc.example.ts.net/"}}]
     assert with_watch(keyboard, "", "100") == keyboard
     assert with_watch(keyboard, "https://pc.example.ts.net/", "-100123") == keyboard
+
+
+class _Screen:
+    def __init__(self, shots: Path) -> None:
+        self.shots, self.done = shots, []
+
+    def box(self) -> dict:
+        return {"left": -1000, "top": 0, "width": 3000, "height": 1000}
+
+    def execute_action(self, action, config) -> dict:
+        self.done.append(action)
+        return {"ok": True}
+
+    def observe(self, path, *, include_ui_tree, max_ui_elements) -> dict:
+        Image.new("RGB", (4, 4), "white").save(path)
+        return {}
+
+
+def test_a_tap_clicks_only_when_it_is_switched_on_and_the_task_waits(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    shots = tmp_path / "desktop"
+    shots.mkdir()
+    task = repos.tasks.create("fill the form", metadata={"source_chat_id": "100"})
+    Image.new("RGB", (4, 4), "white").save(shots / f"{task.id}_1.png")
+    settings = AppSettings(
+        _env_file=None, channels={"telegram": {"allowed_chat_ids": [100]}},
+        adapters={"computer_use": {"screenshot_dir": str(shots)}, "browser": {"screenshot_dir": str(tmp_path / "none")}},
+    )
+    settings.capabilities[Capability.DESKTOP_CONTROL] = CapabilityPolicy(enabled=True, max_risk_level=RiskLevel.CRITICAL)
+    screen = _Screen(shots)
+
+    def client() -> TestClient:
+        return TestClient(build_app(repos, audit, settings, TOKEN, screen=screen, settle_seconds=0))
+
+    headers, tap = {"X-Telegram-Init-Data": _signed()}, {"task": task.id, "x": 0.5, "y": 1.0}
+    repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.PAUSED)
+    assert client().post("/api/tap", json=tap, headers=headers).status_code == 409  # not switched on
+    settings.channels.telegram.live_page_control = True
+    assert client().get("/api/state", headers=headers).json()["tasks"][0]["control"] is True
+    old = {"X-Telegram-Init-Data": _signed(at=time.time() - 7200)}
+    assert client().post("/api/tap", json=tap, headers=old).status_code == 401  # open long enough to look, not to click
+    assert client().post("/api/tap", json=tap, headers={"X-Telegram-Init-Data": _signed(user=200)}).status_code == 401
+    assert client().post("/api/tap", json=tap, headers=headers).status_code == 200
+    assert client().post("/api/type", json={"task": task.id, "text": "hunter2", "enter": True}, headers=headers).status_code == 200
+    assert screen.done == [{"type": "click", "x": 500, "y": 999}, {"type": "type", "text": "hunter2"}, {"type": "hotkey", "keys": ["enter"]}]
+    records = [event.payload for event in repos.audit.list_for_task(task.id) if event.payload.get("tool_name") == "live_page"]
+    assert [record["action"] for record in records] == ["tap", "type"] and "hunter2" not in json.dumps(records)
+    assert client().post("/api/signal", json={"task": task.id, "action": "resume"}, headers=headers).status_code == 200  # it goes on: hands off
+    assert client().post("/api/tap", json=tap, headers=headers).status_code == 409 and len(screen.done) == 3

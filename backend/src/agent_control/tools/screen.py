@@ -77,6 +77,12 @@ class WindowsScreen:
             observation["elements_problem"] = problem
         return observation
 
+    def box(self) -> dict[str, int]:
+        """The whole desktop, over every monitor, in screen pixels: what a picture of the screen shows."""
+        _dpi_aware()
+        metric = ctypes.windll.user32.GetSystemMetrics
+        return {"left": metric(76), "top": metric(77), "width": metric(78), "height": metric(79)}
+
     def cursor(self) -> dict[str, int] | None:
         try:
             position = _pyautogui().position()
