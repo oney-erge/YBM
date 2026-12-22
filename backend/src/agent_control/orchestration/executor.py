@@ -64,6 +64,10 @@ class ToolExecutor:
 
     async def execute(self, request: ToolCallRequest, approval_id: str | None = None) -> ToolCallResult:
         request, validation_error = self._validated_request(request)
+        # What a click lands on is part of what the call is: the money check and the approval must see it (tools/computer_use.py).
+        lands_on = getattr(self.adapters.get(request.tool_name), "lands_on", None)
+        if lands_on is not None and not validation_error and (name := lands_on(request)):
+            request = request.model_copy(update={"input": {**request.input, "lands_on": name}})
         # Persist only a sanitized copy. The live request still reaches the
         # adapter unchanged (a credential may be required to perform the
         # operation), but task traces and the admin API must never become a

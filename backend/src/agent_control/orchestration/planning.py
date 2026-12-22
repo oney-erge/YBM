@@ -8,6 +8,7 @@ from typing import Any
 from agent_control import projects_memory
 from agent_control.orchestration import context, planner
 from agent_control.orchestration.asking import users_own_words
+from agent_control.orchestration.autonomy import autonomy_of
 from agent_control.orchestration.initiative import initiative_guidance
 from agent_control.orchestration.job_start import JobPageLimitExceeded
 from agent_control.orchestration.check_entries import (
@@ -247,7 +248,7 @@ class PlanningStage:
             base = scope_catalog_text(
                 base, scope_for_task(metadata), intent.get("route") if isinstance(intent, dict) else None
             )
-        return initiative_guidance(metadata.get("initiative_level") if metadata else None) + base
+        return initiative_guidance(autonomy_of(metadata)) + base
 
     @staticmethod
     def _project_planner_context(metadata: dict[str, Any]) -> str:

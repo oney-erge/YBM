@@ -200,9 +200,9 @@ fixture holds the desktop prompts. Live comparison: not run yet.
 person was out needed two settings in two places and still stopped at every approval of a critical call. The line's rate limit never held, because the worker made a new
 notifier, with an empty memory, for every message. **Home.** A new one for the phone: `channels/live_card.py` and `orchestration/away.py`; the approval path stays in
 `orchestration/executor.py`. **What it adds.** (1) With `channels.telegram.live_card`, one quiet message with the newest picture the task's own screen or browser step saved,
-changed in place (`editMessageMedia`, at most every five seconds), with Pause and Stop; the text line stands until there is a picture. (2) Password fields are blacked out in
-the desktop screenshot itself. (3) `/away [hours]` and `/back`: new tasks run at level 3, the chosen access groups (`channels.telegram.away_groups`, empty by default) need no
-approval, the computer and screen are kept awake; it ends on time, on `/back`, or on mouse or keyboard input that was not the assistant's. Money, operations that always ask
+changed in place (`editMessageMedia`, at most every five seconds), with Pause and Stop; the text line stands until there is a picture. (2) The password fields of the window in front are blacked out in
+the desktop screenshot itself before the card can see it, and a picture whose fields could not be read stays on the computer. (3) `/away [hours]` and `/back`: tasks do not stop to ask a question, the chosen access groups (`channels.telegram.away_groups`, empty by default) need no
+approval (and nothing outside them is approved, unless the owner's own level already does), the computer and screen are kept awake; it ends on time, on `/back`, or on mouse or keyboard input that was not the assistant's. Money, operations that always ask
 (sending mail, installing) and policy limits are unchanged. **Not built.** Away mode cannot yet hold back a deletion or a message made by clicking on the screen: the loop
 has no approval at each step until E3. **What it replaces and deletes.** Nothing; the notifier's per-message memory is now kept by the worker. **Measured.** Unit tests
 (`test_live_card.py`, `test_away.py`). Not yet run against a real Telegram chat.
