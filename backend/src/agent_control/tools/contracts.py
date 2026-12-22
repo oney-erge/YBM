@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -14,8 +14,29 @@ class ToolInputModel(BaseModel):
         validate_assignment=True,
     )
 
+    #: For a model that several operations share: what each operation needs and what else it takes, as two lists of field names; "path|artifact_id" is one of them.
+    #: The Operator's reply is held to it while it is written (tools/call_schema.py), and a call without what it needs is refused here.
+    OPERATIONS: ClassVar[dict[str, tuple[str, str]]] = {}
+
     scope_target: str | None = None
     timeout_seconds: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _has_what_its_operation_needs(self) -> "ToolInputModel":
+        operation = str(getattr(self, "operation", ""))
+        missing = [
+            " or ".join(f"'{name}'" for name in need.split("|"))
+            for need in self.OPERATIONS.get(operation, ("", ""))[0].split() if not any(_is_given(getattr(self, name)) for name in need.split("|"))
+        ]
+        if missing:
+            raise ValueError(f"operation={operation} requires " + ", and ".join(missing))
+        return self
+
+
+def _is_given(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return any(_is_given(item) for item in value) if isinstance(value, list) else value is not None
 
 
 class ToolOutputModel(BaseModel):
@@ -154,29 +175,29 @@ class TTSSynthesizeInput(ToolInputModel):
 
 
 class ArtifactDeliverInput(ToolInputModel):
+    OPERATIONS = {
+        "send_file": ("path|artifact_id", "caption"), "send_latest": ("", "artifact_type caption"), "send_screenshot": ("", "caption"), "list_artifacts": ("", ""),
+    }
     operation: Literal["send_file", "send_latest", "send_screenshot", "list_artifacts"] = "send_latest"
     artifact_id: str | None = None
     path: str | None = None
     artifact_type: str | None = None
-    chat_id: str | None = None
     caption: str | None = None
+    # Not the model's to choose, so no operation names them: the chat is the one the request came from.
+    chat_id: str | None = None
     mime_type: str | None = None
-
-    @model_validator(mode="after")
-    def _require_target_for_send_file(self) -> "ArtifactDeliverInput":
-        # send_file needs SOMETHING pointing at the file. Without this, the
-        # adapter raises ValueError at execute time and the planner has to
-        # replan from scratch. Encoding the constraint here makes the planner
-        # see a precise schema error instead.
-        if self.operation == "send_file" and not (self.artifact_id or self.path):
-            raise ValueError(
-                "send_file requires 'path' (file path or basename of a prior step's artifact) "
-                "or 'artifact_id'"
-            )
-        return self
 
 
 class DocumentManageInput(ToolInputModel):
+    OPERATIONS = {
+        **dict.fromkeys(("inspect_document", "extract_text", "summarize_pdf"), ("path|artifact_id", "")),
+        "compare_documents": ("source_paths criteria", "output_name"),
+        "create_presentation": ("title|content|instructions", "output_name"),
+        "update_presentation": ("path|artifact_id", "instructions title output_name"),
+        "create_document": ("title|content|lines|instructions", "output_name"),
+        "create_spreadsheet": ("rows", "title total_row output_name"),
+        "ask_each": ("source_paths question columns", "output_name sort_by descending linked_pages link_contains"),
+    }
     operation: Literal[
         "inspect_document", "extract_text", "summarize_pdf", "compare_documents", "create_presentation", "update_presentation",
         "create_document", "create_spreadsheet", "ask_each",
@@ -204,38 +225,20 @@ class DocumentManageInput(ToolInputModel):
     lines: list[str] | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
-    def _require_inputs_per_operation(self) -> "DocumentManageInput":
-        # Operations that read an existing document need to know which one.
-        # Operations that create one need at least a title or content to work with.
-        op = self.operation
-        if op in {"inspect_document", "extract_text", "summarize_pdf", "update_presentation"} and not (
-            self.path or self.artifact_id
-        ):
-            raise ValueError(
-                f"{op} requires 'path' or 'artifact_id' to identify the document"
-            )
-        if op == "create_presentation" and not (self.title or self.content or self.instructions):
-            raise ValueError(
-                "create_presentation requires at least one of 'title', 'content', or 'instructions'"
-            )
-        if op == "create_document" and not (self.title or self.content or self.instructions):
-            raise ValueError("create_document requires at least one of 'title', 'content', or 'instructions'")
-        if op == "create_spreadsheet" and not (self.rows and any(self.rows)):
-            raise ValueError("create_spreadsheet requires 'rows': a list of rows, each a list of cells, the first row the header")
-        if op == "ask_each":
-            if not (self.source_paths or self.path):
-                raise ValueError("ask_each requires 'source_paths': the folder (or the files) to go through")
-            if not (self.question or "").strip() or not any(column.strip() for column in self.columns):
-                raise ValueError("ask_each requires 'question' (what to find in each file) and 'columns' (the columns of the table)")
-        if op == "compare_documents":
+    def _two_documents_and_short_criteria(self) -> "DocumentManageInput":
+        if self.operation == "compare_documents":
             if len(self.source_paths) < 2:
                 raise ValueError("compare_documents requires at least two source_paths")
-            if not self.criteria or any(not item.strip() or len(item) > 300 for item in self.criteria):
+            if any(not item.strip() or len(item) > 300 for item in self.criteria):
                 raise ValueError("compare_documents requires at least one comparison criterion")
         return self
 
 
 class CodingAgentInput(ToolInputModel):
+    OPERATIONS = {
+        **dict.fromkeys(("start", "plan", "run_step", "run_goal", "resume"), ("provider prompt|objective", "workspace_dir session_id step_index")),
+        **dict.fromkeys(("status", "limits", "stop", "get_latest_output"), ("", "provider session_id")),
+    }
     operation: Literal[
         "start", "plan", "run_step", "run_goal", "status", "limits", "resume", "stop", "get_latest_output"
     ] = "run_goal"
@@ -248,20 +251,14 @@ class CodingAgentInput(ToolInputModel):
     session_id: str | None = None
     step_index: int | None = Field(default=None, ge=0)
 
-    @model_validator(mode="after")
-    def _require_input_for_run_ops(self) -> "CodingAgentInput":
-        if self.operation in {"start", "plan", "run_step", "run_goal", "resume"}:
-            if not self.provider:
-                raise ValueError(f"coding.agent {self.operation} requires 'provider'")
-            if not (self.prompt or self.objective):
-                raise ValueError(f"coding.agent {self.operation} requires 'prompt' or 'objective'")
-        return self
-
 
 SCHEDULE_ID_OPERATIONS = frozenset({"pause", "resume", "delete", "run_now"})
 
 
 class ScheduleManageInput(ToolInputModel):
+    OPERATIONS = {
+        "create": ("objective", "cadence timezone source_chat_id metadata"), "list": ("", ""), **dict.fromkeys(("pause", "resume", "delete", "run_now"), ("schedule_id", "")),
+    }
     operation: Literal["create", "list", "pause", "resume", "delete", "run_now"] = "create"
     schedule_id: str | None = None
     objective: str | None = None
@@ -270,38 +267,19 @@ class ScheduleManageInput(ToolInputModel):
     source_chat_id: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def _require_inputs_per_operation(self) -> "ScheduleManageInput":
-        if self.operation == "create" and not self.objective:
-            raise ValueError("schedule.manage create requires 'objective'")
-        if self.operation in SCHEDULE_ID_OPERATIONS and not self.schedule_id:
-            raise ValueError(f"schedule.manage {self.operation} requires 'schedule_id'")
-        return self
-
 
 class KnowledgeBaseInput(ToolInputModel):
+    OPERATIONS = {"list_sources": ("", ""), "search": ("query", "")}
     operation: Literal["list_sources", "search"] = "search"
-    # Required for operation=search - the search query.
     query: str | None = None
-
-    @model_validator(mode="after")
-    def search_requires_query(self) -> "KnowledgeBaseInput":
-        if self.operation == "search" and not (self.query or "").strip():
-            raise ValueError("operation=search requires 'query'")
-        return self
 
 
 class PersonaInput(ToolInputModel):
+    OPERATIONS = {"get": ("", ""), "update": ("content", "")}
     operation: Literal["get", "update"] = "get"
     # Required for operation=update - the complete new persona content,
     # replacing what's there now (read it first via operation=get).
     content: str | None = None
-
-    @model_validator(mode="after")
-    def update_requires_content(self) -> "PersonaInput":
-        if self.operation == "update" and not (self.content or "").strip():
-            raise ValueError("operation=update requires 'content'")
-        return self
 
 
 class WebSearchInput(ToolInputModel):
@@ -311,49 +289,38 @@ class WebSearchInput(ToolInputModel):
 
 
 class DependenciesInstallInput(ToolInputModel):
+    OPERATIONS = {"install": ("packages", ""), "list_allowed": ("", "")}
     operation: Literal["install", "list_allowed"] = "install"
     # Plain `name` or `name==version` only. URLs, local paths and VCS refs are
     # rejected by the adapter - each is a way to fetch code the allowlist never
     # described.
     packages: list[str] = Field(default_factory=list)
 
-    @model_validator(mode="after")
-    def install_requires_packages(self) -> "DependenciesInstallInput":
-        if self.operation == "install" and not self.packages:
-            raise ValueError("dependencies.install install requires a non-empty 'packages' list")
-        return self
-
 
 class SkillsInput(ToolInputModel):
+    OPERATIONS = {"list": ("", ""), "read": ("name", "")}
     operation: Literal["list", "read"] = "list"
     # Required for operation=read - which skill's full body to load. Optional
     # for operation=list, which never needs one (docs/archive/HISTORY.md Part 4 T1.3).
     name: str | None = None
 
-    @model_validator(mode="after")
-    def read_requires_name(self) -> "SkillsInput":
-        if self.operation == "read" and not (self.name or "").strip():
-            raise ValueError("operation=read requires 'name'")
-        return self
-
 
 class AbilitiesInput(ToolInputModel):
+    OPERATIONS = {"search": ("query", "limit"), "describe": ("name", ""), "overview": ("", "")}
     operation: Literal["search", "describe", "overview"] = "search"
     # search: what is needed, in the user's words. describe: the exact name of one ability from an earlier search.
     query: str | None = None
     name: str | None = None
     limit: int = Field(default=6, ge=1, le=15)
 
-    @model_validator(mode="after")
-    def needs_its_argument(self) -> "AbilitiesInput":
-        if self.operation == "search" and not (self.query or "").strip():
-            raise ValueError("operation=search requires 'query'")
-        if self.operation == "describe" and not (self.name or "").strip():
-            raise ValueError("operation=describe requires 'name'")
-        return self
-
 
 class PlanManageInput(ToolInputModel):
+    OPERATIONS = {
+        "create": ("goal", "summary steps"), "show": ("", "plan_id"), "revise": ("instruction", "plan_id"),
+        "add_step": ("title", "plan_id position detail owner choice_only needs depends_on ability due"),
+        "update_step": ("position", "plan_id title detail owner choice_only needs depends_on ability due status"),
+        "set_status": ("status", "plan_id"), "set_check_in": ("days", "plan_id"), "shift_dates": ("days", "plan_id"), "add_note": ("note", "plan_id"),
+    }
     operation: Literal["create", "show", "revise", "add_step", "update_step", "set_status", "set_check_in", "shift_dates", "add_note"] = "show"
     # create: the goal; the steps are optional, and when omitted a planner drafts them. Each step: title, detail, owner (ybm, user or
     # access), needs (what the user must give or do first), depends_on (positions of earlier steps it waits for), ability.
@@ -381,25 +348,14 @@ class PlanManageInput(ToolInputModel):
     instruction: str | None = None
 
     @model_validator(mode="after")
-    def needs_its_arguments(self) -> "PlanManageInput":
-        if self.operation == "create" and not (self.goal or "").strip():
-            raise ValueError("operation=create requires 'goal'")
-        if self.operation == "revise" and not (self.instruction or "").strip():
-            raise ValueError("operation=revise requires 'instruction': what the user wants changed, in their words")
-        if self.operation in ("update_step",) and self.position is None:
-            raise ValueError("operation=update_step requires 'position'")
-        if self.operation == "add_step" and not (self.title or "").strip():
-            raise ValueError("operation=add_step requires 'title'")
+    def _a_plan_is_active_paused_or_cancelled(self) -> "PlanManageInput":
         if self.operation == "set_status" and self.status not in ("active", "paused", "cancelled"):
             raise ValueError("operation=set_status requires 'status' of active, paused or cancelled")
-        if self.operation in ("set_check_in", "shift_dates") and self.days is None:
-            raise ValueError(f"operation={self.operation} requires 'days'")
-        if self.operation == "add_note" and not (self.note or "").strip():
-            raise ValueError("operation=add_note requires 'note'")
         return self
 
 
 class MailManageInput(ToolInputModel):
+    OPERATIONS = {"status": ("", ""), "list": ("", "limit unread_only"), "read": ("message_id", ""), "draft": ("to subject body", ""), "send": ("to subject body", "")}
     operation: Literal["status", "list", "read", "draft", "send"] = "status"
     # list: how many messages (at most 30) and whether only the unread ones.
     limit: int = Field(default=10, ge=1, le=30)
@@ -411,14 +367,6 @@ class MailManageInput(ToolInputModel):
     subject: str | None = None
     body: str | None = None
 
-    @model_validator(mode="after")
-    def needs_its_arguments(self) -> "MailManageInput":
-        if self.operation == "read" and not (self.message_id or "").strip():
-            raise ValueError("operation=read requires 'message_id'")
-        if self.operation in ("draft", "send") and not ((self.to or "").strip() and (self.subject or "").strip() and (self.body or "").strip()):
-            raise ValueError(f"operation={self.operation} requires 'to', 'subject' and 'body'")
-        return self
-
 
 class MailManageOutput(ToolOutputModel):
     operation: str = Field(min_length=1)
@@ -426,6 +374,10 @@ class MailManageOutput(ToolOutputModel):
 
 
 class JobManageInput(ToolInputModel):
+    OPERATIONS = {
+        "start_research": ("goal", "max_pages"), "start_investigation": ("goal", ""), "start_survey": ("goal", ""),
+        "start_watch": ("target|script", "name every_minutes goal"), **dict.fromkeys(("status", "pause", "resume", "stop"), ("", "job_id")),
+    }
     operation: Literal["start_research", "start_investigation", "start_watch", "start_survey", "status", "pause", "resume", "stop"] = "status"
     # start_research: what to find out, as a full goal with everything the user said (the topic, the place, the budget), and how many pages
     # at most (the person's own number if they gave one).
@@ -442,10 +394,8 @@ class JobManageInput(ToolInputModel):
     job_id: str | None = None
 
     @model_validator(mode="after")
-    def needs_its_arguments(self) -> "JobManageInput":
-        if self.operation in ("start_research", "start_investigation", "start_survey") and not (self.goal or "").strip():
-            raise ValueError(f"operation={self.operation} requires 'goal'")
-        if self.operation == "start_watch" and not (self.target or "").strip() and not ((self.script or "").strip() and (self.name or "").strip()):
+    def _a_script_has_a_name(self) -> "JobManageInput":
+        if self.operation == "start_watch" and not (self.target or "").strip() and not (self.name or "").strip():
             raise ValueError("operation=start_watch requires 'target', or 'script' with a 'name'")
         return self
 
@@ -1033,6 +983,10 @@ class CodeInterpreterStopProgramInput(_RunFolderInput):
 
 
 class MCPClientInput(ToolInputModel):
+    OPERATIONS = {
+        "discover": ("", ""), "list_tools": ("", "server"), "health": ("", "server"), "call_tool": ("server tool", "arguments"),
+        "install_server": ("name command", "args env cwd disabled_tools capability risk_level max_output_chars"),
+    }
     operation: Literal["discover", "list_tools", "call_tool", "health", "install_server"] = "list_tools"
     server: str | None = None
     tool: str | None = None
@@ -1064,20 +1018,6 @@ class MCPClientInput(ToolInputModel):
                 "key-value tool arguments for call_tool belong in 'arguments' instead"
             )
         return value
-
-    @model_validator(mode="after")
-    def _require_inputs_per_operation(self) -> "MCPClientInput":
-        if self.operation == "call_tool":
-            if not self.server:
-                raise ValueError("mcp.client call_tool requires 'server'")
-            if not self.tool:
-                raise ValueError("mcp.client call_tool requires 'tool'")
-        if self.operation == "install_server":
-            if not self.name:
-                raise ValueError("mcp.client install_server requires 'name'")
-            if not self.command:
-                raise ValueError("mcp.client install_server requires 'command'")
-        return self
 
 
 class HttpRequestInput(ToolInputModel):
@@ -1261,6 +1201,10 @@ class ScheduleManageOutput(ToolOutputModel):
 
 
 class MemoryManageInput(ToolInputModel):
+    OPERATIONS = {
+        "remember": ("category content", ""), "list": ("", "query"), "forget": ("fact_id", ""), "search": ("query", ""), "projects": ("", ""), "project": ("name", ""),
+        "set_project": ("name status|hooks", ""),
+    }
     operation: Literal["remember", "list", "forget", "search", "projects", "project", "set_project"] = "remember"
     category: str | None = None
     content: str | None = None
@@ -1270,20 +1214,6 @@ class MemoryManageInput(ToolInputModel):
     name: str | None = None
     status: Literal["active", "done", "dropped"] | None = None
     hooks: list[str] | None = None
-
-    @model_validator(mode="after")
-    def _require_inputs_per_operation(self) -> "MemoryManageInput":
-        if self.operation == "remember" and not (self.category and self.content):
-            raise ValueError("memory.manage remember requires 'category' and 'content'")
-        if self.operation == "forget" and not self.fact_id:
-            raise ValueError("memory.manage forget requires 'fact_id'")
-        if self.operation == "search" and not (self.query or "").strip():
-            raise ValueError("memory.manage search requires 'query'")
-        if self.operation in ("project", "set_project") and not (self.name or "").strip():
-            raise ValueError(f"memory.manage {self.operation} requires 'name': the project's name, or words that point to it")
-        if self.operation == "set_project" and self.status is None and not self.hooks:
-            raise ValueError("memory.manage set_project requires 'status' (active, done or dropped) or 'hooks'")
-        return self
 
 
 class MemoryManageOutput(ToolOutputModel):

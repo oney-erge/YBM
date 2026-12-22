@@ -86,16 +86,37 @@ def _arguments_schema(model: Any, operation: str | None) -> dict[str, Any]:
         # A tool whose arguments are not described (a bridged MCP tool, a tool made at run time): any object.
         return {"type": "object"}
     arguments = _fields(model)
+    if operation in getattr(model, "OPERATIONS", {}):
+        needs, takes = (names.split() for names in model.OPERATIONS[operation])
+        fields = arguments["properties"]
+        # In this order, and "one of these" stays open: the tool's own validation asks for one.
+        arguments["properties"] = {
+            **{name: _filled(fields[name]) for name in needs if "|" not in name},
+            **{name: fields[name] for group in (*needs, *takes) if "|" in group or group in takes for name in group.split("|")},
+        }
+        arguments["required"] = [name for name in needs if "|" not in name]
     if operation is not None:
         arguments["properties"]["operation"] = {"const": operation}
         arguments["required"] = sorted(set(arguments["required"]) | {"operation"})
     return arguments
 
 
+def _filled(field: dict[str, Any]) -> dict[str, Any]:
+    """The schema of a field that has to be given: no null, no empty text, no empty list."""
+    kinds = [_filled(kind) for kind in field.get("anyOf") or [] if kind.get("type") != "null"]
+    if kinds:
+        return kinds[0] if len(kinds) == 1 else {"anyOf": kinds}
+    least = {"string": "minLength", "array": "minItems"}.get(str(field.get("type")))
+    kept = {key: value for key, value in field.items() if key != "default"}
+    return {least: 1, **kept} if least else kept
+
+
 def _tool_branches(definition: ToolDefinition) -> list[dict[str, Any]]:
     """One branch per operation (or one for a tool that has none), each a complete ``call_tool`` decision."""
     if definition.operation_schemas:
         pairs: list[tuple[str | None, Any]] = list(definition.operation_schemas.items())
+    elif shared := getattr(definition.input_schema, "OPERATIONS", None):
+        pairs = [(operation, definition.input_schema) for operation in definition.operations or shared if operation in shared]
     else:
         pairs = [(None, definition.input_schema)]
     return [

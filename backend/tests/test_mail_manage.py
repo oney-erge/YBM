@@ -135,7 +135,7 @@ async def test_a_draft_is_a_file_and_a_send_goes_out_with_the_text_the_card_show
 def test_the_inputs_name_what_each_operation_needs() -> None:
     with pytest.raises(ValueError, match="requires 'message_id'"):
         MailManageInput(operation="read")
-    with pytest.raises(ValueError, match="requires 'to', 'subject' and 'body'"):
+    with pytest.raises(ValueError, match="requires 'subject', and 'body'"):
         MailManageInput(operation="send", to="a@b.co")
     assert MailManageInput().operation == "status"
 

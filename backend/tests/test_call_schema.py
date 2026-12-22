@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from typing import get_args
 
 import httpx
 import pytest
@@ -53,11 +54,57 @@ def test_every_enabled_operation_has_exactly_one_branch(registry, schema) -> Non
     assert set(branches) == {d.name for d in registry.definitions if d.enabled}
     for definition in registry.definitions:
         found = branches[definition.name]
-        if definition.operation_schemas:
+        per_operation = definition.operation_schemas or getattr(definition.input_schema, "OPERATIONS", {})
+        if per_operation:
             operations = [b["properties"]["tool_input"]["properties"]["operation"]["const"] for b in found]
-            assert sorted(operations) == sorted(definition.operation_schemas), definition.name
+            assert sorted(operations) == sorted(set(per_operation) & set(definition.operations or per_operation)), definition.name
         else:
-            assert len(found) == 1, definition.name  # a tool without per-operation models is one branch
+            assert len(found) == 1, definition.name  # a tool whose operations are not described one by one is one branch
+
+
+def _models_with_shared_fields() -> list[type]:
+    from agent_control.tools import contracts
+
+    return [model for model in vars(contracts).values() if isinstance(model, type) and issubclass(model, contracts.ToolInputModel) and model.OPERATIONS]
+
+
+def test_what_each_operation_takes_is_said_for_every_operation_and_names_real_fields() -> None:
+    models = _models_with_shared_fields()
+    assert len(models) >= 10
+    for model in models:
+        assert set(model.OPERATIONS) == set(get_args(model.model_fields["operation"].annotation)), model.__name__
+        named = {name for lists in model.OPERATIONS.values() for names in lists for group in names.split() for name in group.split("|")}
+        own = set(model.model_fields) - {"operation", "scope_target", "timeout_seconds"}
+        not_the_models = {"chat_id", "mime_type"} if model.__name__ == "ArtifactDeliverInput" else set()
+        assert named == own - not_the_models, (model.__name__, named ^ own)  # a field no operation takes could never be given
+
+
+def test_the_model_cannot_choose_which_chat_a_file_goes_to(schema) -> None:
+    assert accepts(schema, call("artifact.deliver", operation="send_file", path="C:/a.pdf", caption="Here it is"))
+    assert not accepts(schema, call("artifact.deliver", operation="send_file", path="C:/a.pdf", chat_id="12345"))
+
+
+def test_a_call_carries_only_what_its_operation_takes(schema) -> None:
+    # Real calls of the 9B while the operations of a tool still shared one format: the columns went into `lines`, and so did the file name and the rows.
+    folder = ["C:/letters"]
+    assert not accepts(schema, call("document.manage", operation="ask_each", source_paths=folder, lines=["name", "phone"]))
+    assert not accepts(schema, call("document.manage", operation="ask_each", source_paths=folder, question="Who?", columns=["name"], lines=["name"]))
+    assert not accepts(schema, call("document.manage", operation="create_spreadsheet", rows=[["a"]], lines=["output_name", "C:/members.csv"]))
+    # What the operation needs is there, and is not empty.
+    assert not accepts(schema, call("document.manage", operation="ask_each", source_paths=folder, question="Who?"))
+    assert not accepts(schema, call("document.manage", operation="ask_each", source_paths=folder, question="", columns=["name"]))
+    assert not accepts(schema, call("document.manage", operation="ask_each", source_paths=[], question="Who?", columns=["name"]))
+    assert not accepts(schema, call("mail.manage", operation="send", to="ana@example.com", subject="Hello", body=None))
+    assert accepts(schema, call("document.manage", operation="ask_each", source_paths=folder, question="Who?", columns=["name"], output_name="C:/members.csv"))
+    assert accepts(schema, call("document.manage", operation="create_spreadsheet", rows=[["a"], [1]], output_name="C:/members.csv"))
+
+
+def test_the_tool_itself_refuses_a_call_without_what_the_operation_needs(registry) -> None:
+    document = registry.definition_index["document.manage"]
+    with pytest.raises(Exception, match="ask_each requires 'question', and 'columns'"):
+        document.validate_input({"operation": "ask_each", "source_paths": ["C:/letters"]})
+    with pytest.raises(Exception, match="extract_text requires 'path' or 'artifact_id'"):
+        document.validate_input({"operation": "extract_text", "path": "  "})
 
 
 def test_the_schema_stands_alone(schema) -> None:
@@ -75,6 +122,8 @@ def test_each_branch_takes_exactly_the_fields_the_operations_model_has(registry,
                 if b["properties"]["tool_name"].get("const") == definition.name
                 and b["properties"]["tool_input"].get("properties", {}).get("operation", {}).get("const") == operation
             )
+            if model.OPERATIONS:
+                continue  # held to its own lists, see the test above
             fields = set(model.model_json_schema().get("properties", {})) | {"operation"}
             arguments = branch["properties"]["tool_input"]
             assert set(arguments["properties"]) == fields, (definition.name, operation)
@@ -284,7 +333,8 @@ def test_the_schema_holds_no_bound_a_grammar_would_have_to_spell_out(schema) -> 
 
 def test_dropping_the_big_bounds_keeps_the_shape_and_leaves_the_count_to_the_tools_own_validation(registry, schema) -> None:
     rows = [["a", 1, 2.5, None]] * 40
-    reply = call("document.manage", operation="create_spreadsheet", title="t", rows=rows, lines=["x"] * 40)
+    reply = call("document.manage", operation="create_spreadsheet", title="t", rows=rows)
+    assert accepts(schema, call("document.manage", operation="create_document", title="t", lines=["x"] * 40))
     assert accepts(schema, reply)  # more than the old bounds' sibling limits; the tool's own check (maxItems 2000 / 500) still applies after the reply is written
     assert not accepts(schema, call("document.manage", operation="create_spreadsheet", title="t", sheets=[1]))  # an argument the tool does not have is still not writable
     definition = next(d for d in registry.definitions if d.name == "document.manage")
