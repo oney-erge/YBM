@@ -10,6 +10,7 @@ from agent_control.channels.task_notify import progress_text
 from agent_control.config import AppSettings, CapabilityPolicy
 from agent_control.orchestration import StaticToolAdapter, TaskWorker, ToolExecutor, work_order
 from agent_control.orchestration.auditor import AuditResult
+from agent_control.orchestration.operator import _format_history
 from agent_control.orchestration.check_entries import CHECK_ENTRY_APPROACH, CHECK_ENTRY_PIECE
 from agent_control.orchestration.work_order import Piece, draft, parse_pieces, worth_asking
 from agent_control.policy import PolicyEngine
@@ -182,11 +183,15 @@ async def test_each_piece_is_done_by_itself_told_when_it_ends_and_the_answer_is_
     # the first decision is about the first piece only, with the whole request for its details
     assert operator.objectives[0].startswith("Fetch https://a.example.org and return its headline.") and FIVE_SITES in operator.objectives[0]
     assert "piece 1 of 2" in operator.objectives[0]
-    # the second piece starts with its own empty record and what the first one gave
-    assert operator.histories[2] == [] and "1. Headline of site A: done. A: Alpha" in operator.objectives[2]
+    # the second piece starts with nothing of its own, one line for each step before it, and what the first piece gave
+    assert "1. Headline of site A: done" in operator.objectives[2]
+    shown = _format_history(operator.histories[2])
+    assert "- llm (open a): " in shown and "1. llm" not in shown
+    assert "Piece 1 of 2 (Headline of site A) is done. What it gave: A: Alpha" in shown
     # the answer is asked for with the whole request and the result of every piece
     assert operator.objectives[4].startswith(FIVE_SITES)
-    assert [(entry["tool_name"], entry["output_summary"]) for entry in operator.histories[4]] == [("piece", "A: Alpha"), ("piece", "B: Beta News")]
+    shown = _format_history(operator.histories[4])
+    assert "is done. What it gave: A: Alpha" in shown and "is done. What it gave: B: Beta News" in shown
     # the person heard the pieces first, then the first one as it ended; the last one is told by the answer
     assert len(phone.lines) == 2
     assert "in 2 pieces" in phone.lines[0] and "1. Headline of site A\n2. Headline of site B" in phone.lines[0]
@@ -262,7 +267,7 @@ async def test_a_worker_that_starts_again_goes_on_with_the_piece_it_was_on(tmp_p
     after = _Seen([_done("B: Beta News"), _done("Alpha is shorter.")], _Provider("never asked"))
     done = await _until_it_ends(_worker(repos, audit, after), task)
     assert done.status == TaskStatus.COMPLETED and after.provider.calls == []
-    assert after.objectives[0].startswith("Fetch https://b.example.org") and "done. A: Alpha" in after.objectives[0]
+    assert after.objectives[0].startswith("Fetch https://b.example.org") and "What it gave: A: Alpha" in _format_history(after.histories[0])
 
 
 @pytest.mark.asyncio
@@ -476,7 +481,7 @@ def test_the_next_piece_sees_the_files_that_the_ones_before_it_made(tmp_path):
     rows.write_text("file,date,total\nC:\\r\\a.txt,2026-06-23,39.65\n", encoding="utf-8")
     metadata = {"work": work_order.begun([work_order.Piece("Sort", "Sort the receipts"), work_order.Piece("Table", "Make summary.csv")])}
     task = TaskRecord(objective="Sort the receipts and make summary.csv", metadata={**metadata, "tables": [str(rows)]})
-    assert str(rows) not in work_order.view(task, [])[0]  # the first piece is told nothing about files before it
+    assert str(rows) not in work_order.view(task)  # the first piece is told nothing about files before it
     done = task.model_copy(update={"metadata": work_order.end_piece(task.metadata, work_order.DONE, "Sorted 12 receipts.")})
-    asked, _steps = work_order.view(done, [])
-    assert "Sorted 12 receipts." in asked and f"{rows}: 1 rows under the header" in asked and "39.65" in asked
+    asked = work_order.view(done)
+    assert "What it gave: Sorted 12 receipts." in _format_history(done.metadata["operator_history"]) and f"{rows}: 1 rows under the header" in asked and "39.65" in asked

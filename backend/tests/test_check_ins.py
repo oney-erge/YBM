@@ -111,11 +111,10 @@ def test_only_a_new_call_that_worked_counts_as_getting_somewhere() -> None:
     assert retry.got_somewhere([step, other], 1)
 
 
-def test_what_a_check_in_wrote_down_stays_in_view_when_the_history_is_cut() -> None:
-    note = {"tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in", "error": "Carry on. Already done: the first page."}
-    later = [{"tool_name": "browser.control", "input": {"page": number}, "status": "succeeded", "output_summary": "x" * 900} for number in range(20)]
+def test_what_was_done_before_a_check_in_stays_in_view() -> None:
+    note = {"tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in", "error": "Carry on. 20 steps so far."}
+    pages = [{"tool_name": "browser.control", "input": {"page": number}, "status": "succeeded", "output_summary": f"price {number}.50 " + "x" * 900} for number in range(20)]
 
-    prompt = _format_history([note, *later])
+    prompt = _format_history([*pages, note])
 
-    assert prompt.startswith("Carry on. Already done: the first page.\n")
-    assert len(prompt) <= 9_500
+    assert all(f"price {number}.50" in prompt for number in range(20))

@@ -93,8 +93,8 @@ def already_done_summary(step_number: int, entry: dict[str, Any], *, read: bool 
     if read:
         return (
             f"Not run again: this exact read already succeeded at step {step_number} and nothing has changed since. "
-            f"Its result: {result} Use that result: finish with action done and a final_answer drawn from it, "
-            "or call a different tool."
+            f"Its result: {result}\nUse that result and go on with what the request still needs. If nothing is left to do, finish with action done and a "
+            "final_answer drawn from it."
         )
     return (
         f"Not run again: this exact call already succeeded at step {step_number}. "

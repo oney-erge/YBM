@@ -108,10 +108,16 @@ def test_after_a_change_of_approach_the_prompt_shows_a_short_list_of_what_failed
         _worked("plan.manage", "revise"),
     ]
     shown = _format_history(history)
-    assert "Before the change of approach below, these were tried and did not work" in shown
-    assert shown.count("plan.manage update_step: failed") == 2 and "a very long error " * 10 not in shown
-    assert "Take a different approach: use the planner." in shown and "plan.manage (succeeded)" in shown
-    assert "Before the change" not in _format_history([_failed(), _worked()])  # no change, no list
+    before, after = shown.split("Take a different approach: use the planner.")
+    assert before.count("\n- plan.manage update_step") == 2 and before.count(": failed: a very long error") == 2 and "a very long error " * 10 not in shown
+    assert "1. plan.manage (succeeded)" in after
+    assert "Earlier steps" not in _format_history([_failed(), _worked()])  # no change, no list
+
+
+def test_the_way_that_is_being_followed_stays_in_view_however_long_it_takes():
+    change = {"tool_name": CHECK_ENTRY_APPROACH, "input": None, "status": "approach", "hint_id": "write_code", "error": "Take a different approach: write a program."}
+    shown = _format_history([_failed(), change, *(_worked("code.interpreter", f"step{n}") for n in range(15))])
+    assert shown.count("Take a different approach: write a program.") == 1 and shown.index("Take a different") < shown.index("1. code.interpreter")
 
 
 # --- in the worker: the 11/19 failure ---------------------------------------------------------------------------------------------------

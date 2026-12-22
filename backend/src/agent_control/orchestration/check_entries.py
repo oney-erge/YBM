@@ -21,7 +21,7 @@ CHECK_ENTRY_STRATEGY = "_strategy_check"
 # A change of approach after the task went nowhere (orchestration/retry.py): why, what to do instead, what already failed. The prompt shows what came before it as
 # short lines, not as the failed transcript.
 CHECK_ENTRY_APPROACH = "_approach_check"
-# Left at a check-in: a task that ran past its step limit and goes on (operator.check_ins), with the calls that already worked.
+# Left at a check-in: a task that ran past its step limit and goes on (operator.check_ins).
 CHECK_ENTRY_CHECK_IN = "_check_in"
 # Where one piece of the request ended and the next began (orchestration/work_order.py). What the task counts, it counts from here.
 CHECK_ENTRY_PIECE = "_piece"

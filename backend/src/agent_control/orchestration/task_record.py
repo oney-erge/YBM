@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from agent_control.orchestration import retry
 from agent_control.orchestration.auditor import RAW_OUTPUT_CHARS, AuditorService
 from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
 from agent_control.orchestration.finishing import without_program_labels
@@ -150,6 +151,7 @@ def operator_audit_evidence(
     history: list[dict[str, Any]],
     last_content_entry: dict[str, Any],
     last_raw_output: str,
+    room: int = RAW_OUTPUT_CHARS,
 ) -> str:
     """Build observable evidence for auditing a multi-tool objective.
 
@@ -157,13 +159,20 @@ def operator_audit_evidence(
     long list/count audits). For a multi-tool task, include every recorded
     outcome so the auditor can see that earlier inspection, write, delivery,
     and scheduling steps happened instead of judging the entire objective
-    from only the final tool's output.
+    from only the final tool's output. When they do not fit, the oldest are
+    one line each: cut off at the end instead, the last steps, which are the
+    ones that wrote something, were never seen (live 12/22, 24 reads).
     """
     real_entries = [entry for entry in history if entry.get("tool_name") not in CHECK_ENTRY_NAMES]
     if len(real_entries) <= 1:
         return last_raw_output
+    sizes = [len(str(entry.get("output_summary") or entry.get("error") or "")) + min(len(str(entry.get("input") or "")), 400) + 100 for entry in real_entries]
+    short = 0
+    while short < len(real_entries) - 1 and sum(sizes[short:]) + short * retry.SHORT_LINE_CHARS > room and real_entries[short] is not last_content_entry:
+        short += 1
+    earlier = retry.earlier_lines(real_entries[:short], max(400, room - sum(sizes[short:])))
     steps: list[tuple[str, str, str]] = []
-    for index, entry in enumerate(real_entries, 1):
+    for index, entry in enumerate(real_entries[short:], short + 1):
         tool_name = str(entry.get("tool_name") or "unknown")
         status = str(entry.get("status") or "unknown")
         if entry is last_content_entry:
@@ -178,9 +187,9 @@ def operator_audit_evidence(
     # wrote). Laid out input-first with 8,000 characters per input, an apply_manifest's 24-move input
     # pushed its own "Moved 24 file(s)" out of view, and the auditor reported that nothing had moved.
     inputs = sum(1 for _, _, input_text in steps if input_text)
-    used = sum(len(head) + len(evidence) + 20 for head, evidence, _ in steps)
-    room = min(8000, max(400, (RAW_OUTPUT_CHARS - used) // max(1, inputs)))
-    parts: list[str] = []
+    used = sum(len(head) + len(evidence) + 20 for head, evidence, _ in steps) + sum(len(line) + 1 for line in earlier)
+    room = min(8000, max(400, (room - used) // max(1, inputs)))
+    parts: list[str] = ["\n".join(earlier)] if earlier else []
     for head, evidence, input_text in steps:
         details = []
         if evidence:

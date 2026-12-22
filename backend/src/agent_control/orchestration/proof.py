@@ -118,6 +118,44 @@ def misplaced(task: TaskRecord, request: str, resolve_allowed: Callable[[str], P
     )
 
 
+#: What a command that starts a program begins with, when it is not the program's own name.
+_RUNNERS = frozenset({"python", "python3", "py", "node", "npx", "bash", "sh"})
+
+
+def _commands(request: str) -> list[tuple[str, str]]:
+    """The commands the request gives between quotation marks or backticks, each with the program file it starts."""
+    found: dict[str, str] = {}
+    for named in re.finditer(NAMED_FILE, request):
+        for mark in "`'\"":
+            start, end = request.rfind(mark, 0, named.start()), request.find(mark, named.end())
+            command = request[start + 1 : end] if start >= 0 and end >= 0 else ""
+            words = command.split()
+            if len(words) >= 2 and len(command) <= 160 and "\n" not in command and (words[0].lower() in _RUNNERS or words[0].endswith(named.group(0))):
+                found.setdefault(command, named.group(0))
+    return list(found.items())
+
+
+def command_not_run(request: str, steps: list[dict[str, Any]]) -> str:
+    """A sentence when the request gives the command that a program must answer to (`python todo.py list`) and no step ran it since the program was last written.
+    A program that was only imported, or called in another way, is not proven to do what the person will type (live 12/22: it printed nothing at all)."""
+    for command, name in _commands(request):
+        fixed = [word for word in command.split() if not (word.isupper() or word[0] in "<[{")][1:]  # TEXT and <name> stand for a value
+        written = ran = False
+        for step in steps:
+            tool_input = step.get("input") if isinstance(step.get("input"), dict) else {}
+            operation = str(tool_input.get("operation") or "")
+            if operation.startswith(("write", "edit")) and step.get("status") == "succeeded" and str(tool_input.get("path") or "").endswith(name):
+                written, ran = True, False
+            elif operation.startswith(("run", "start")) and name in str(tool_input) and all(word in str(tool_input) for word in fixed):
+                ran = True
+        if written and not ran:
+            return (
+                f"the request gives the command `{command}`, and it was not run since {name} was last written. Run exactly that command with code.interpreter (run_command; "
+                "a word in capitals stands for a value, choose one), and compare what it prints with what the request says it must print."
+            )
+    return ""
+
+
 def _what_it_holds(path: Path) -> str:
     """One file as it is now: its size, and the first lines of a text."""
     size = path.stat().st_size

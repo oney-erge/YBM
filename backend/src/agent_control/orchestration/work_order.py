@@ -2,8 +2,8 @@
 
 A small model does a small thing well. "Sort my receipts, make a table of them and tell me what I spent each month" is three such things. Left to one
 loop with one growing history, a 9B sorts, forgets the table and answers from what it remembers. So a request with several pieces of work is written down
-as pieces, once, before the first step. Each piece runs in the ordinary loop with the ordinary tools, checks and approvals: it sees its own steps and what the
-earlier pieces gave, its result is checked against its own objective, and the person is told when it has ended. A request that is one thing is one piece and
+as pieces, once, before the first step. Each piece runs in the ordinary loop with the ordinary tools, checks and approvals: it sees its own steps in full, the
+earlier ones in one line each and what the earlier pieces gave, its result is checked against its own objective, and the person is told when it has ended. A request that is one thing is one piece and
 costs no extra call.
 
 A piece ends done (its result passed the checks) or stuck (every way was tried, orchestration/retry.py). A stuck piece does not end the request: the others
@@ -22,15 +22,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_control.orchestration import proof
-from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE, since_last
+from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE
 from agent_control.schemas import TaskRecord
-from agent_control.task_inbox import NOTE_ENTRY_NAME
 
 KEY = "work"
 PIECES_MAX = 8
 #: A request shorter than this, naming fewer than two places and written on one line, is one piece: asking would add seconds for nothing.
 LONG_REQUEST_CHARS = 160
-RESULT_CHARS = 1500
+RESULT_CHARS = 3000
 EARLIER_RESULT_CHARS = 500
 
 WAITING, DONE, STUCK = "waiting", "done", "stuck"
@@ -138,7 +137,7 @@ def end_piece(metadata: Mapping[str, Any], state: str, result: str) -> dict[str,
     pieces[at].update(state=state, result=result.strip()[:RESULT_CHARS])
     boundary = {
         "tool_name": CHECK_ENTRY_PIECE, "input": None, "status": state,
-        "error": f"Piece {at + 1} of {len(pieces)} ({pieces[at]['title']}) is {'done' if state == DONE else 'not done'}.",
+        "error": f"Piece {at + 1} of {len(pieces)} ({pieces[at]['title']}) is {'done' if state == DONE else 'not done'}.", "output_summary": pieces[at]["result"],
     }
     kept = {key: value for key, value in metadata.items() if key not in COUNTERS and key not in ("retry_changes", "retry_handled_through")}
     return {**kept, "operator_history": [*(metadata.get("operator_history") or []), boundary], KEY: {**metadata[KEY], "pieces": pieces}}
@@ -162,20 +161,15 @@ ALL_ENDED_TEXT = (
 )
 
 
-def view(task: TaskRecord, history: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
-    """The objective and the steps a decision is made from: those of the current piece only, with what the earlier pieces gave. What the person added while
-    the work was running stays in view for every piece after it. A request that is one piece is shown as it is."""
+def view(task: TaskRecord) -> str:
+    """The objective a decision is made from: the current piece, its place in the request and the files that are there. The steps are the prompt's own
+    (operator.py): those of this piece in full, the ones before it in one line each, and what every ended piece gave."""
     pieces = pieces_of(task.metadata)
     if not pieces:
-        return task.objective, history
-    mine = since_last(history, CHECK_ENTRY_PIECE)
-    shown = [entry for entry in history[: len(history) - len(mine)] if entry.get("tool_name") == NOTE_ENTRY_NAME] + mine
+        return task.objective
     piece = current(task.metadata)
     if piece is None:
-        given = [
-            {"tool_name": "piece", "input": {"title": each["title"]}, "status": each["state"], "output_summary": each.get("result")} for each in pieces
-        ]
-        return f"{task.objective}\n\n{ALL_ENDED_TEXT}", given + shown
+        return f"{task.objective}\n\n{ALL_ENDED_TEXT}"
     number = pieces.index(piece) + 1
     lines = [
         str(piece["objective"]), "",
@@ -184,13 +178,12 @@ def view(task: TaskRecord, history: list[dict[str, Any]]) -> tuple[str, list[dic
         f"The whole request, for its details: {task.objective.strip()[:1200]}",
     ]
     if number > 1:
-        lines.append("The pieces before this one:")
-        lines += [f"{at}. {each['title']}: {'done' if each['state'] == DONE else 'NOT done'}. {str(each['result'])[:EARLIER_RESULT_CHARS]}"
-                  for at, each in enumerate(pieces[: number - 1], start=1)]
+        lines.append("The pieces before this one (what each gave is with the steps below): " + "; ".join(
+            f"{at}. {each['title']}: {'done' if each['state'] == DONE else 'NOT done'}" for at, each in enumerate(pieces[: number - 1], start=1)))
         if there := proof.made(task):
             lines += ["The files they made or moved, as they are now. Go on from these instead of making them again; when one of them is already what this piece asks for, "
                       "say so and finish:", there]
-    return "\n".join(lines), shown
+    return "\n".join(lines)
 
 
 def news(metadata: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:

@@ -23,7 +23,7 @@ from agent_control.orchestration.asking import (
     still_asking_after_the_work_is_done,
     users_own_words,
 )
-from agent_control.orchestration.auditor import AuditorService, AuditResult
+from agent_control.orchestration.auditor import RAW_OUTPUT_CHARS, AuditorService, AuditResult
 from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of
 from agent_control.orchestration.call_rewrites import (
     ALREADY_DONE_STATUS,
@@ -806,13 +806,13 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                     decision = started
                 else:
                     latest = await self._work_step(latest, history)
-                    asked_now, shown = work_order.view(latest, history)
+                    asked_now = work_order.view(latest)
                     situation = self._situation(latest)
                     with hosted_allowed(latest.metadata.get("cloud_allowed_profiles") or ()):
                         decision = await self.operator.decide(
                             asked_now,
                             self._catalog_context(latest.metadata),
-                            shown,
+                            history,
                             memory_context=memory_context, prefer_major=prefer_major,
                             # Only passed when there is something to say, so an Operator without the option is called exactly as before.
                             **({"situation": situation} if situation else {}),
@@ -915,7 +915,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # What a script can tell is wrong with the answer (answer_checks.py): the model is sent back with the reason, or the answer goes on.
             pushback = answer_checks.check_answer(answer_checks.Answer(
                 asked, history, final_answer, request_text, real_steps, step_id, tuple(unseen_addresses), tuple(unseen),
-                proof.misplaced(latest, asked.objective, readable), users_own_words(latest),
+                proof.misplaced(latest, asked.objective, readable) or proof.command_not_run(request_text, real_steps), users_own_words(latest),
             ))
             if pushback is not None:
                 history.append(pushback.entry)
@@ -952,11 +952,9 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                         and full_content_request_id == content_entry.get("request_id")
                         else content_entry.get("output_summary") or ""
                     )
-                    audit_evidence = operator_audit_evidence(done_here, content_entry, raw_output)
-                    if proof.changed_something(done_here) and (
-                        found := proof.facts(latest, asked.objective, readable)
-                    ):
-                        audit_evidence = f"{proof.HEADING}\n{found}\n\nThe steps:\n{audit_evidence}"
+                    found = proof.facts(latest, asked.objective, readable) if proof.changed_something(done_here) else ""
+                    first = f"{proof.HEADING}\n{found}\n\nThe steps:\n" if found else ""
+                    audit_evidence = first + operator_audit_evidence(done_here, content_entry, raw_output, RAW_OUTPUT_CHARS - len(first))
                     try:
                         with hosted_allowed(latest.metadata.get("cloud_allowed_profiles") or ()):
                             audit_result = await self.auditor.audit(
@@ -1314,10 +1312,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 **normalization,
             })
             if read_again and sum(
-                1 for item in history if isinstance(item, dict) and item.get("status") == ALREADY_DONE_STATUS
+                1 for item in this_attempt(history) if isinstance(item, dict) and item.get("status") == ALREADY_DONE_STATUS
                 and item.get("tool_name") == tool_name and item.get("input") == tool_input
             ) >= 2:
-                if not any(isinstance(item, dict) and item.get("tool_name") == CHECK_ENTRY_STUCK for item in history):
+                if not any(isinstance(item, dict) and item.get("tool_name") == CHECK_ENTRY_STUCK for item in this_attempt(history)):
                     # The model has been shown the result twice and still asks for it. Let it answer in its own words
                     # (held to answering when the strict schema is on) before the raw result is given to the user: a
                     # question the file does not answer ("what is the total?") got the whole file back as its answer.

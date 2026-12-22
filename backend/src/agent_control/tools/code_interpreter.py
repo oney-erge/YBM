@@ -1521,7 +1521,9 @@ def _summary(returncode: int, stdout: str, stderr: str, created: list[str], inst
         text = stdout.strip()
         return f"{prefix} {text[:500]}" if text else prefix
     text = (stderr or stdout).strip()
-    return f"Python failed with exit code {returncode}." + (f" {_failure_text(text, installable)}" if text else "")
+    # The last line of a traceback says why. It comes first here, because the start of an error is what every short form of it keeps.
+    why = f": {text.splitlines()[-1].strip()[:200]}" if "Traceback" in text else "."
+    return f"Python failed with exit code {returncode}{why}" + (f" {_failure_text(text, installable)}" if text else "")
 
 
 _MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'|Missing optional dependency '([\w.-]+)'")

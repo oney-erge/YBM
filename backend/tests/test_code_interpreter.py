@@ -810,8 +810,9 @@ def test_a_long_traceback_keeps_the_line_that_says_why() -> None:
     frames = "".join(f'  File "site-packages/pandas/mod{n}.py", line {n}, in helper\n    call()\n' for n in range(30))
     stderr = f"Traceback (most recent call last):\n{frames}ImportError: Missing optional dependency 'openpyxl'.\n"
     summary = _summary(1, "", stderr, [])
+    assert summary.startswith("Python failed with exit code 1: ImportError: Missing optional dependency 'openpyxl'.")  # what every short form of it keeps
     assert "Missing optional dependency 'openpyxl'" in summary
-    assert len(summary) < 800
+    assert len(summary) < 950
 
 
 def test_a_short_failure_and_a_success_are_unchanged() -> None:

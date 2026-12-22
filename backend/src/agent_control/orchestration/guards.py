@@ -55,7 +55,7 @@ class GuardStage:
             return None
         history.append({
             "tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in",
-            "error": "\n".join([f"Carry on. {used} steps so far; these already worked, do not repeat them:", *retry.done_lines(history)]),
+            "error": f"Carry on. {used} steps so far.",
         })
         updated = self.repositories.tasks.update_metadata(task.id, {
             **task.metadata, "operator_history": history, "check_ins": done + 1,

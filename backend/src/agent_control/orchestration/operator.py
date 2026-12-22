@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from agent_control.llm.providers import LLMProvider
 from agent_control.orchestration import retry
-from agent_control.orchestration.check_entries import CHECK_ENTRY_CHECK_IN
+from agent_control.orchestration.check_entries import CHECK_ENTRY_APPROACH, CHECK_ENTRY_CHECK_IN, CHECK_ENTRY_PIECE, since_last, this_attempt
 from agent_control.prompts import prompt_text, render_prompt
 from agent_control.schemas import OperatorAction, OperatorDecision
 from agent_control.task_inbox import NOTE_ENTRY_NAME
@@ -28,7 +28,8 @@ CUT_OFF = (
 )
 _FINISHED_IN_WORDS = frozenset({OperatorAction.DONE, OperatorAction.ASK_USER, OperatorAction.BLOCKED})  # words that stop early are still words
 
-_MAX_HISTORY_ENTRIES = 12  # bound the prompt; older entries are summarized away
+_MAX_HISTORY_ENTRIES = 12  # bound the prompt; an older entry is one line
+_MAX_EARLIER_PROMPT_CHARS = 3_200  # those lines, beside the entries shown in full
 _MAX_HISTORY_PROMPT_CHARS = 9_500
 _MIN_HISTORY_PROMPT_CHARS = 5_000
 _MAX_HISTORY_FIELD_CHARS = 1_000
@@ -257,27 +258,19 @@ def _neutralize_embedded_fence_markers(text: str) -> str:
 def _format_history(history: list[dict], room: int = _MAX_HISTORY_PROMPT_CHARS) -> str:
     if not history:
         return "(none yet - this is the first step)"
-    failed_before, history = retry.compact_before_approach(history)
-    recent = history[-_MAX_HISTORY_ENTRIES:]
-    # What a check-in wrote down stays in view when its entry, or the room for it, is gone, or a long task does its first steps again.
-    note = next((str(e.get("error")) for e in reversed(history) if e.get("tool_name") == CHECK_ENTRY_CHECK_IN), "")
+    # In full: the last steps of the piece, and of the way of doing it, that is being worked on. A fresh attempt shown the failed transcript repeats it.
+    recent = this_attempt(history)[-_MAX_HISTORY_ENTRIES:]
+    latest = min(len(str(recent[-1].get("output_summary") or "")), _MAX_LATEST_RESULT_CHARS) if recent else 0
+    while len(recent) > 1 and sum(map(_least_chars, recent)) + max(0, latest - _MAX_HISTORY_FIELD_CHARS) > room:
+        recent = recent[1:]
+    carried = _earlier(history[: len(history) - len(recent)])
     long = _room_for_results(recent, room)
     lines = []
-    if failed_before:
-        # A change of approach (orchestration/retry.py): what came before it is a short list, not the transcript a model would copy.
-        lines.append("[Before the change of approach below, these were tried and did not work:\n" + "\n".join(failed_before[-8:]) + "]")
-    if len(history) > len(recent):
-        lines.append(f"[{len(history) - len(recent)} earlier step(s) omitted]")
     for index, entry in enumerate(recent, start=1):
         tool_name = entry.get("tool_name", "?")
         status = entry.get("status", "?")
         if tool_name == NOTE_ENTRY_NAME:
-            # What the person added while the work was running (task_inbox.attach_note). Shown as a tool step called "_user_note" it was
-            # read as one more result and left out of the answer (live 11/14: "the Word one, not the PDF" and the answer listed both).
-            lines.append(
-                f"{index}. THE PERSON ADDED, while you were working: \"{_history_field(entry.get('output_summary') or '')}\"\n"
-                "   That changes what they want. Your answer has to reflect it."
-            )
+            lines.append(f"{index}. {_note(entry)}")
             continue
         if tool_name == CHECK_ENTRY_CHECK_IN:
             continue
@@ -306,12 +299,40 @@ def _format_history(history: list[dict], room: int = _MAX_HISTORY_PROMPT_CHARS) 
                 line += f"\n   output: {output_field}"
         lines.append(line)
     formatted = "\n".join(lines)
-    carried = f"{note}\n" if note else ""
-    room -= len(carried)
     if len(formatted) <= room:
         return carried + formatted
     prefix = "[earlier history detail truncated to fit the operator prompt]\n"
     return carried + prefix + formatted[-(room - len(prefix)) :]
+
+
+def _note(entry: dict) -> str:
+    # What the person added while the work was running (task_inbox.attach_note). Shown as a tool step called "_user_note" it was
+    # read as one more result and left out of the answer (live 11/14: "the Word one, not the PDF" and the answer listed both).
+    return (
+        f"THE PERSON ADDED, while you were working: \"{_history_field(entry.get('output_summary') or '')}\"\n"
+        "   That changes what they want. Your answer has to reflect it."
+    )
+
+
+def _earlier(before: list[dict]) -> str:
+    """What came before the steps shown in full: every step in one line with what it gave, and in full what the ended pieces gave, what the person added and
+    the change of approach that is being followed."""
+    lines = retry.earlier_lines(before, _MAX_EARLIER_PROMPT_CHARS)
+    if lines and any(entry.get("content_trust") == "untrusted_external" for entry in before):
+        lines = [_UNTRUSTED_OPEN, *(_neutralize_embedded_fence_markers(line) for line in lines), _UNTRUSTED_CLOSE]
+    if lines:
+        lines.insert(0, "Earlier steps, one line each. What worked is done, do not do it again:")
+    pieces = [entry for entry in before if entry.get("tool_name") == CHECK_ENTRY_PIECE]
+    for entry in pieces:
+        lines.append(f"{entry.get('error')} What it gave: {_history_field(entry.get('output_summary') or 'nothing', _MAX_EARLIER_PROMPT_CHARS // len(pieces))}")
+    lines += [_note(entry) for entry in before if entry.get("tool_name") == NOTE_ENTRY_NAME]
+    here = since_last(before, CHECK_ENTRY_PIECE)
+    lines += [str(entry.get("error")) for entry in here if entry.get("tool_name") == CHECK_ENTRY_APPROACH][-1:]
+    return "\n".join([*lines, ""]) if lines else ""
+
+
+def _least_chars(entry: dict) -> int:
+    return sum(min(len(str(entry.get(key) or "")), _MAX_HISTORY_FIELD_CHARS) + 50 for key in ("input", "error", "output_summary"))
 
 
 def _room_for_results(recent: list[dict], room: int) -> dict[int, int]:
@@ -319,7 +340,7 @@ def _room_for_results(recent: list[dict], room: int) -> dict[int, int]:
 
     A result cut one step after it was read was finished from memory: the 9B read twelve receipts, moved them, and wrote the table with "PIK..." and an amount
     of another shop in the row that had been cut (live 12/22)."""
-    left = room - sum(min(len(str(e.get(key) or "")), _MAX_HISTORY_FIELD_CHARS) + 40 for e in recent for key in ("input", "error", "output_summary"))
+    left = room - sum(map(_least_chars, recent))
     shown: dict[int, int] = {}
     for entry in reversed(recent):
         size = len(str(entry.get("output_summary") or ""))

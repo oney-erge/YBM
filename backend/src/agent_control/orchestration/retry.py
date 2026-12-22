@@ -21,7 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from agent_control.orchestration import ladder
-from agent_control.orchestration.check_entries import CHECK_ENTRY_APPROACH, CHECK_ENTRY_NAMES, DID_NOT_WORK
+from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES, DID_NOT_WORK
 
 #: How many times the kind of approach may be changed before the task ends with what was tried (the blocker report).
 MAX_CHANGES = 3
@@ -102,21 +102,63 @@ def stuck(history: list[dict[str, Any]]) -> str | None:
     return None
 
 
+#: The one line of a step that is not shown in full: at most, and at least while there is room for it.
+LINE_CHARS, SHORT_LINE_CHARS = 320, 130
+
+
+def step_line(step: dict[str, Any], width: int = 0) -> str:
+    """One step in one line: what was called and how it ended. With a width also what it was called with and the start of what it gave."""
+    tool_input = step.get("input") if isinstance(step.get("input"), dict) else {}
+    operation = str(tool_input.get("operation") or "")
+    called = f"{step.get('tool_name')}{(' ' + operation) if operation else ''}"
+    if width:
+        values = [value for key, value in tool_input.items() if key != "operation" and value not in (None, "", [], {}, False)]
+        given = ", ".join(_short(value) for value in sorted(values, key=lambda value: len(str(value))))  # a name or a path before the text of a file
+        called += f" ({given[: width // 2]})" if given else ""
+    if _bad(step):
+        return f"- {called}: failed: " + " ".join(str(step.get("error") or "").split())[:110]
+    if ladder.found_nothing(step):
+        return f"- {called}: found nothing"
+    gave = " ".join(str(step.get("output_summary") or "").split())
+    if not width or not gave:
+        return f"- {called}: worked"
+    room = max(40, width - len(called) - 4)
+    return f"- {called}: {gave if len(gave) <= room else gave[:room] + '...'}"
+
+
+def _short(value: Any) -> str:
+    """A value of a call, short enough to tell two calls apart: of a long path or address its end, of a text its start."""
+    if isinstance(value, list | dict):
+        value = json.dumps(value, ensure_ascii=False, default=str)
+    text = " ".join(str(value).split())
+    if len(text) <= 60:
+        return text
+    return f"...{text[-45:]}" if " " not in text and ("/" in text or "\\" in text) else f"{text[:57]}..."
+
+
 def tried_lines(history: list[dict[str, Any]]) -> list[str]:
-    """One short line for each step, for the diagnosis and for the fresh attempt: what was called and how it ended."""
-    lines = []
-    for step in work_steps(history):
-        tool_input = step.get("input")
-        operation = str(tool_input.get("operation") or "") if isinstance(tool_input, dict) else ""
-        called = f"{step.get('tool_name')}{(' ' + operation) if operation else ''}"
-        if _bad(step):
-            outcome = "failed: " + " ".join(str(step.get("error") or "").split())[:110]
-        elif ladder.found_nothing(step):
-            outcome = "found nothing"
-        else:
-            outcome = "worked"
-        lines.append(f"- {called}: {outcome}")
-    return lines
+    """One short line for each step, for the diagnosis and for the note that begins another way: what was called and how it ended."""
+    return [step_line(step) for step in work_steps(history)]
+
+
+def earlier_lines(steps: list[dict[str, Any]], room: int) -> list[str]:
+    """The steps that are not shown in full, each in one line with what it gave, as many as the room takes (the latest ones when it does not take all).
+
+    Left out instead, what they found was gone: the 9B followed a trail of 24 notes with one word on each, saw the last twelve, and wrote eleven words
+    (live 12/22). A read that was answered from the record says nothing new and has no line."""
+    steps = [step for step in work_steps(steps) if step.get("status") != "already_done"]
+    if not steps:
+        return []
+    width = min(LINE_CHARS, max(SHORT_LINE_CHARS, room // len(steps))) - 5
+    kept: list[str] = []
+    for step in reversed(steps):
+        line = step_line(step, width)
+        room -= len(line) + 1
+        if room < 0:
+            break
+        kept.append(line)
+    left_out = len(steps) - len(kept)
+    return ([f"({left_out} steps before these are not shown)"] if left_out else []) + kept[::-1]
 
 
 def _call(step: dict[str, Any]) -> str:
@@ -131,12 +173,6 @@ def got_somewhere(history: list[dict[str, Any]], since: int) -> bool:
     """Whether, from entry `since` on, a call worked and found something that had not worked before. Repeating earlier calls is not."""
     before = {_call(step) for step in work_steps(history[:since]) if _worked(step)}
     return any(_worked(step) and _call(step) not in before for step in work_steps(history[since:]))
-
-
-def done_lines(history: list[dict[str, Any]], limit: int = 14) -> list[str]:
-    """The latest calls that worked, one short line each, so a long task does not do them again."""
-    calls = list(dict.fromkeys(_call(step) for step in work_steps(history) if _worked(step)))
-    return [f"- {call[:110]}" for call in calls[-limit:]]
 
 
 # --- choosing ---------------------------------------------------------------------------------------------------------------------------
@@ -222,13 +258,3 @@ def approach_text(kind: str, diagnosis: Diagnosis | None, facts: Facts, tried: l
             "Do not ask the person about this. If a different approach is truly not possible, say plainly what you tried, why it failed and what would unblock it (action done)."
         )
     return "\n".join(lines)
-
-
-def compact_before_approach(history: list[dict[str, Any]]) -> tuple[list[str], list[dict[str, Any]]]:
-    """For the prompt: what came before the latest change of approach as short lines, and the entries from that change on in full.
-
-    A fresh attempt starts from the request and a list of what failed, not from the failed transcript: a model shown its own failing calls repeats them."""
-    boundary = max((i for i, e in enumerate(history) if isinstance(e, dict) and e.get("tool_name") == CHECK_ENTRY_APPROACH), default=-1)
-    if boundary < 0:
-        return [], history
-    return tried_lines(history[:boundary]), history[boundary:]

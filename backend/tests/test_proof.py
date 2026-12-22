@@ -159,3 +159,56 @@ def test_what_does_not_fit_is_named_and_never_left_out(tmp_path):
     assert "page_11.html: 9 lines" in found  # the newest one is opened
     assert len(found) <= proof.MADE_CHARS + 600
     assert proof.made(TaskRecord(objective="x")) == ""
+
+
+SHOP = 'My shop answers at http://127.0.0.1:1/api. Write connector.py for it, so that `python connector.py list` prints the name of every item, one a line.'
+
+
+def _code(operation, status="succeeded", **tool_input):
+    return {"tool_name": "code.interpreter", "input": {"operation": operation, **tool_input}, "status": status, "output_summary": "ok"}
+
+
+def test_the_command_the_request_gives_has_to_be_run_after_the_program_was_last_written():
+    """Live 12/22: connector.py was only imported and its list() called; the command itself printed nothing, and the task said it was done."""
+    write = _code("write_file", path="C:/run/connector.py", content="def list(): ...")
+    imported = _code("run_python", code="import connector\nconnector.list()")
+    command = _code("run_command", command="python connector.py list")
+    said = proof.command_not_run(SHOP, [write, imported])
+    assert "`python connector.py list`" in said and "was not run since connector.py was last written" in said
+    assert proof.command_not_run(SHOP, [write, command]) == ""
+    assert proof.command_not_run(SHOP, [write, _code("run_command", status="failed", command="python connector.py list")]) == ""  # it was run: what it says is for the Auditor
+    assert proof.command_not_run(SHOP, [write, _code("run_command", command="python connector.py")]) != ""  # without its argument it is another command
+    assert proof.command_not_run(SHOP, [write, command, write]) != ""  # written again since
+    in_code = _code("run_python", code="import subprocess, sys\nprint(subprocess.run([sys.executable, 'connector.py', 'list'], capture_output=True, text=True).stdout)")
+    assert proof.command_not_run(SHOP, [write, in_code]) == ""
+
+
+def test_a_word_in_capitals_is_a_value_and_every_command_is_looked_at():
+    request = "Make todo.py: 'python todo.py add TEXT' adds one and \"python todo.py list\" shows them. Don't use a database, it's too much for todo.py."
+    write = _code("write_file", path="todo.py", content="x")
+    add, listed = _code("run_command", command="python todo.py add 'Buy milk'"), _code("run_command", command="python todo.py list")
+    assert "`python todo.py add TEXT`" in proof.command_not_run(request, [write, listed])
+    assert "`python todo.py list`" in proof.command_not_run(request, [write, add])
+    assert proof.command_not_run(request, [write, add, listed]) == ""
+
+
+def test_a_program_the_task_did_not_write_or_a_request_without_a_command_asks_for_nothing():
+    assert proof.command_not_run(SHOP, [_code("run_python", code="print(1)")]) == ""
+    write = _code("write_file", path="connector.py", content="x")
+    assert proof.command_not_run("Write connector.py, it's for the shop, and don't forget the header", [write]) == ""
+    assert proof.command_not_run('Write "connector.py" and "notes.txt"', [write]) == ""
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_sent_back_to_run_the_command_it_was_given(tmp_path):
+    from agent_control.schemas import TaskStatus
+    from helpers import make_repos
+    from test_work_order import _done, _Provider, _Seen, _worker
+
+    repos, audit = make_repos(tmp_path)
+    worker = _worker(repos, audit, _Seen([_done("connector.py lists the items.")], _Provider()))
+    task = repos.tasks.create(SHOP, metadata={
+        "operator_loop": True, "operator_history": [_code("write_file", path="connector.py", content="x")], "work": {"pieces": [], "told": 0},
+    })
+    task = await worker.process_task(repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.RUNNING).id)
+    assert task.status == TaskStatus.RUNNING and "Run exactly that command" in task.metadata["operator_history"][-1]["error"]
