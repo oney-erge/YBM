@@ -59,6 +59,7 @@ def configuration(model: str, base_url: str, world: World, job: Job) -> dict[str
     config["channels"]["telegram"].update(enabled=True, allowed_user_ids=[OWNER], allowed_chat_ids=[OWNER])
     adapters = config["adapters"]
     adapters["computer_use"].update(enabled=True, allowed_roots=[str(world.files)], require_session_approval=False, step_delay_seconds=0)
+    adapters.setdefault("desktop", {}).update(control_enabled=job.screen, screenshot_enabled=job.screen)
     adapters["code_interpreter"].update(
         workspace_root=str(world.runs), allow_commands=True, require_approval_for_untrusted_run_python=False, python_executable=sys.executable,
     )

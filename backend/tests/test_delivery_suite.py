@@ -125,3 +125,24 @@ def test_the_internet_and_other_agents_are_off_whatever_the_shipped_file_names(t
         world.close()
     assert not any(getattr(adapters, name).enabled for name in ("web_search", "browser", "coding_agent", "coding_assistant"))
     assert adapters.http_request.allowed_hosts == ["127.0.0.1"] and not adapters.http_request.allow_public_reads
+
+
+@pytest.mark.parametrize("name", list(delivery.JOBS))
+def test_every_job_has_the_tools_it_needs(name: str, tmp_path) -> None:
+    """The first runs measured the three jobs on the screen with the screen tool switched off: no engine could have done them."""
+    from agent_control.config import AppSettings
+    from agent_control.tools.registry import build_tool_registry
+    from helpers import make_repos
+
+    job, world = delivery.JOBS[name], delivery.World(tmp_path, "dev", 1)
+    try:
+        config = delivery.configuration("m", "http://127.0.0.1:1", world, job)
+        repos, audit = make_repos(tmp_path)
+        settings = AppSettings(_env_file=None, **{part: config[part] for part in ("capabilities", "adapters")})
+        registry = build_tool_registry(settings, "http://127.0.0.1:8765", repositories=repos, task_repository=repos.tasks, artifact_repository=repos.artifacts, audit_logger=audit)
+        usable = {definition.name for definition in registry.definitions if definition.enabled}
+    finally:
+        world.close()
+    assert {"filesystem.manage", "document.manage", "code.interpreter", "workspace.manage", "http.request", "artifact.deliver"} <= usable
+    assert ("computer.use" in usable) == job.screen
+    assert not usable & {"coding.agent", "coding_assistant", "vscode.copilot_terminal", "web.search", "browser.open", "browser.control"}
