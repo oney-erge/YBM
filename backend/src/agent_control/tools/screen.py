@@ -181,6 +181,22 @@ def to_pixels(action: dict[str, Any], observation: dict[str, Any]) -> dict[str, 
     return result
 
 
+def name_under(action: dict[str, Any], observation: dict[str, Any]) -> str:
+    """The name of what a click would land on: the element it names, else the smallest one under the point it gives. "" when unknown."""
+    element = _find_element(action, observation, strict=False)
+    if element is None and action.get("x") is not None and action.get("y") is not None:
+        try:
+            x, y = _from_scale(action["x"], action["y"], observation)
+        except ValueError:
+            return ""
+        under = [
+            item for item in observation.get("ui_tree") or []
+            if (box := item.get("rectangle")) and box["left"] <= x <= box["right"] and box["top"] <= y <= box["bottom"]
+        ]
+        element = min(under, key=lambda item: (item["rectangle"]["right"] - item["rectangle"]["left"]) * (item["rectangle"]["bottom"] - item["rectangle"]["top"]), default=None)
+    return str((element or {}).get("name") or "")
+
+
 def describe(action: dict[str, Any], observation: dict[str, Any] | None = None) -> str:
     """One line for the record of what was done, in the model's own units."""
     kind = str(action.get("type") or action.get("action") or "wait")

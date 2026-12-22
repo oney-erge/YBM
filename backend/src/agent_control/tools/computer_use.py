@@ -5,12 +5,14 @@ import json
 import logging
 from pathlib import Path
 import re
+import time
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Protocol
 
 from agent_control.config import ComputerUseAdapterConfig
 from agent_control.llm.providers import LLMProvider
+from agent_control.orchestration.autonomy import payment_in
 from agent_control.prompts import prompt_text, render_prompt
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest, ToolCallResult, ToolResultStatus
 from agent_control.tools import screen
@@ -32,6 +34,9 @@ from agent_control.tools.spec import (
 
 
 logger = logging.getLogger(__name__)
+
+#: A goal stops itself before the worker's clock for one step (limits.task_budget_seconds, 600) would end the whole task.
+RUN_GOAL_SECONDS = 480.0
 
 
 class ComputerBackend(Protocol):
@@ -58,6 +63,14 @@ class ComputerUseAdapter:
         self.backend = backend or screen.WindowsScreen()
         self.should_continue = should_continue or (lambda task_id: True)
         self._seen: dict[str, dict[str, Any]] = {}  # task id -> the last observation, so an element number given to `act` means what it meant when shown
+
+    def lands_on(self, request: ToolCallRequest) -> str:
+        """The name of what an `act` call would click, from the last look. Policy reads it before the call runs, so that pressing
+        "Place your order" by its number, or by its place, is judged like pressing it by its name."""
+        action, observation = request.input.get("action"), self._seen.get(request.task_id or "")
+        if request.input.get("operation") != "act" or not isinstance(action, dict) or not observation:
+            return ""
+        return screen.name_under(action, observation) if str(action.get("type") or action.get("action")) in _CLICKS else ""
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
         if not self.config.enabled:
@@ -96,7 +109,11 @@ class ComputerUseAdapter:
         if not action:
             raise ValueError("action is required for computer-use act")
         before = self._seen.get(request.task_id) or await self._look(request.task_id, True)
-        result = await asyncio.to_thread(self.backend.execute_action, screen.to_pixels(action, before), self.config)
+        pixels = screen.to_pixels(action, before)
+        name, reason = _spends(action, before)
+        if reason and request.input.get("lands_on") != name:  # found only now, so no approval has covered it
+            raise RuntimeError(f"not clicked: '{name}' spends money ({reason}); ask again with operation act so that it can be approved")
+        result = await asyncio.to_thread(self.backend.execute_action, pixels, self.config)
         observation = await self._look(request.task_id, True)
         change = screen.changed(before.get("screenshot_path"), observation.get("screenshot_path"))
         summary = f"{result.get('summary') or 'Action completed.'} After it, {change}."
@@ -121,7 +138,10 @@ class ComputerUseAdapter:
         def stop(summary: str, *, completed: bool = False) -> dict[str, Any]:
             return _output(screen.view(observation), actions_taken, screenshots, summary, completed=completed)
 
-        for _ in range(max_steps):
+        deadline = time.monotonic() + RUN_GOAL_SECONDS
+        for step in range(max_steps):
+            if step and time.monotonic() > deadline:
+                return stop(f"I stopped after {step} step(s) because this call's time is up; ask again to go on. Last seen: {seen}")
             previous = observation.get("screenshot_path")
             observation = await self._look(request.task_id, include_ui_tree)
             screenshots.extend(_screenshots(observation))
@@ -146,6 +166,9 @@ class ComputerUseAdapter:
             except ValueError as exc:
                 record.refused(screen.describe(action, observation), str(exc))
                 continue
+            name, reason = _spends(action, observation)
+            if reason:  # money waits for the owner at every level, and a goal's clicks are not approved one by one
+                return stop(f"I stopped before clicking '{name}': {reason}. Spending money needs your yes; ask for that one click (operation act).")
             if not self.should_continue(request.task_id):
                 return stop("Stopped before the next computer-use action.")
             if _moved(left_at, self._cursor()):
@@ -268,6 +291,17 @@ class _Record:
 
     def _add(self, line: str) -> None:
         self._lines.append(line)
+
+
+_CLICKS = ("click", "double_click")
+
+
+def _spends(action: dict[str, Any], observation: dict[str, Any]) -> tuple[str, str | None]:
+    """What a click would land on, and why that spends money (None when it does not)."""
+    if str(action.get("type") or action.get("action")) not in _CLICKS:
+        return "", None
+    name = screen.name_under(action, observation)
+    return name, payment_in("computer.use", {"operation": "act", "target": name}) if name else None
 
 
 def _moved(left_at: dict[str, int] | None, now: dict[str, int] | None) -> bool:
