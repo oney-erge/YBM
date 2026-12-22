@@ -181,6 +181,10 @@ def test_the_command_the_request_gives_has_to_be_run_after_the_program_was_last_
     assert proof.command_not_run(SHOP, [write, command, write]) != ""  # written again since
     in_code = _code("run_python", code="import subprocess, sys\nprint(subprocess.run([sys.executable, 'connector.py', 'list'], capture_output=True, text=True).stdout)")
     assert proof.command_not_run(SHOP, [write, in_code]) == ""
+    several = {"tool_name": "workspace.manage", "status": "succeeded", "input": {"operation": "write_files", "files": [{"path": "README.md"}, {"path": "src/connector.py"}]}}
+    assert "was not run since connector.py" in proof.command_not_run(SHOP, [several])  # written with the other file tool, among others
+    moved = {"tool_name": "filesystem.manage", "status": "succeeded", "input": {"operation": "apply_manifest", "manifest": [{"source": "C:/run/a.py", "destination": "C:/shop/connector.py"}]}}
+    assert "was not run since connector.py" in proof.command_not_run(SHOP, [moved])
 
 
 def test_a_word_in_capitals_is_a_value_and_every_command_is_looked_at():

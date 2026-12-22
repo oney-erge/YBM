@@ -92,6 +92,8 @@ class FilesystemManageAdapter:
                 output = self._apply_manifest(request)
             else:
                 return failed_result(request, f"unsupported filesystem operation: {operation}")
+        except KeyError as exc:
+            return failed_result(request, f"filesystem operation failed: {operation} needs {exc}")
         except Exception as exc:
             return failed_result(request, f"filesystem operation failed: {exc}")
 
@@ -527,7 +529,8 @@ class FilesystemManageAdapter:
             # check as an apparent escape.
             source = self._manifest_path(root, str(item["source"]))
             destination = self._manifest_path(root, str(item["destination"]))
-            if root not in source.parents and root != source:
+            ours = any(place in source.parents for place in self._also_allowed)  # made in the task's own folder and taken to where it belongs
+            if root not in source.parents and root != source and not ours:
                 raise ValueError(f"source is outside requested root: {source}")
             if root not in destination.parents and root != destination:
                 raise ValueError(f"destination is outside requested root: {destination}")
@@ -1240,6 +1243,6 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             # The inbox (files the user sent to the bot) is usable without anyone adding it to a list; it is not named in the
             # catalog text or in a refusal, because the path is in the message that carries the file.
             settings.adapters.computer_use.allowed_roots,
-            also_allowed=[settings.channels.telegram.inbox_dir],
+            also_allowed=[settings.channels.telegram.inbox_dir, settings.adapters.workspace.root_dir],  # read and moved from, never searched
             provider=deps.provider,  # type: ignore[arg-type]
         )

@@ -437,7 +437,7 @@ adapters:
     copilot_no_ask_user: true
   code_interpreter:
     enabled: true
-    workspace_root: ".agent_control/code_interpreter"
+    workspace_root: ".agent_control/workspaces"
     timeout_seconds: 60
     max_code_chars: 20000
     max_output_chars: 12000

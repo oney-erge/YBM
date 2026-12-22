@@ -528,7 +528,8 @@ class CodeInterpreterRemoteBackendConfig(StrictBaseModel):
 
 class CodeInterpreterAdapterConfig(StrictBaseModel):
     enabled: bool = True
-    workspace_root: str = ".agent_control/code_interpreter"
+    # The same as adapters.workspace.root_dir: a task has one folder, whichever tool writes in it.
+    workspace_root: str = ".agent_control/workspaces"
     timeout_seconds: int = Field(default=60, ge=1, le=900)
     max_code_chars: int = Field(default=20000, ge=100, le=200000)
     max_output_chars: int = Field(default=12000, ge=100, le=100000)
@@ -543,6 +544,12 @@ class CodeInterpreterAdapterConfig(StrictBaseModel):
     # delete (os.remove, shutil.rmtree, Path.unlink, a shell `rm`), so a script that does is refused too, however the approval and
     # import settings are set. Turn this on only to let scripts delete; they are then judged critical risk and need approval.
     allow_file_deletion: bool = False
+    @field_validator("workspace_root")
+    @classmethod
+    def the_folder_it_had_for_itself_is_the_shared_one(cls, value: str) -> str:
+        """Settings written before the folders were one name the old default; a folder the owner chose is kept."""
+        return ".agent_control/workspaces" if value.replace("\\", "/").rstrip("/") == ".agent_control/code_interpreter" else value
+
     blocked_imports: list[str] = Field(
         default_factory=lambda: [
             "ctypes",

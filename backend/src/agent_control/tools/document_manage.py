@@ -26,6 +26,7 @@ from agent_control.storage.repositories import ArtifactRepository
 from agent_control.tools import ask_each, http_request
 from agent_control.tools.contracts import DocumentManageInput, DocumentManageOutput
 from agent_control.tools.office_text import office_text
+from agent_control.tools.path_utils import workspace_dir_for_task
 from agent_control.tools.spec import (
     UNTRUSTED_EXTERNAL,
     Adapters,
@@ -422,8 +423,10 @@ class DocumentManageAdapter:
         return str(result.output.get("text") or "")
 
     def _resolve_input_path(self, request: ToolCallRequest) -> Path:
-        artifact_id = request.input.get("artifact_id")
-        if artifact_id:
+        artifact_id, named = request.input.get("artifact_id"), str(request.input.get("path") or "")
+        if _is_address(named):
+            raise ValueError(f"this operation reads a file on this computer, not a web page. Read {named} with http.request, or give it to ask_each in source_paths")
+        if artifact_id and not (named and self._safe_path(named).is_file()):  # the file that is there wins over an id that was made up beside it
             artifact = self.artifacts.get(str(artifact_id))
             if artifact is None or not artifact.uri:
                 raise ValueError(f"artifact not found or has no file: {artifact_id}")
@@ -451,8 +454,7 @@ class DocumentManageAdapter:
         return _dedupe(self._task_folder(request) / f"{default_stem}{suffix}")
 
     def _task_folder(self, request: ToolCallRequest) -> Path:
-        root = next((item for item in self.allowed_roots if ".agent_control" in str(item)), None) or self.allowed_roots[0]
-        folder = root / f"task_{request.task_id}"
+        folder = workspace_dir_for_task(self.allowed_roots[0], request.task_id)
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 
@@ -972,8 +974,8 @@ def _page_reader(settings: AppSettings, adapters: Adapters) -> Any:
 
 def _document_roots(settings: AppSettings) -> list[str]:
     return [
+        settings.adapters.workspace.root_dir,  # first: a document that goes nowhere else is written in the task's folder there
         settings.storage.artifact_dir,
-        settings.adapters.workspace.root_dir,
         *settings.adapters.computer_use.allowed_roots,
         settings.channels.telegram.inbox_dir,  # photos and files the user sent to the bot
     ]

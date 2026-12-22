@@ -26,7 +26,7 @@ from agent_control.tools.contracts import (
     WorkspaceWriteFilesOutput,
 )
 from agent_control.tools.page_check import describe, fetch_page, inspect_html, unmet_items
-from agent_control.tools.path_utils import safe_path_segment
+from agent_control.tools.path_utils import ELSEWHERE, workspace_dir_for_task
 from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result
 
 
@@ -232,14 +232,6 @@ class LocalWorkspaceAdapter:
 LocalWorkspaceWebAppAdapter = LocalWorkspaceAdapter
 
 
-def workspace_dir_for_task(root_dir: str, task_id: str) -> Path:
-    root = Path(root_dir).expanduser().resolve()
-    workspace = (root / safe_path_segment(task_id, fallback="task")).resolve()
-    if root != workspace and root not in workspace.parents:
-        raise ValueError("workspace path escaped configured root")
-    return workspace
-
-
 def _default_operation(tool_name: str) -> str:
     if tool_name == "workspace.web_app":
         return "web_app_preview"
@@ -257,7 +249,7 @@ def _safe_child_path(workspace_dir: Path, relative_path: str) -> Path:
     else:
         target = (workspace_dir / raw).resolve()
     if workspace_dir != target and workspace_dir not in target.parents:
-        raise ValueError(f"file path escaped workspace: {relative_path}")
+        raise ValueError(f"file path escaped workspace: {relative_path}. {ELSEWHERE}")
     return target
 
 

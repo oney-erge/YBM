@@ -78,6 +78,23 @@ async def test_a_model_that_keeps_re_reading_is_answered_from_the_first_read(tmp
 
 
 @pytest.mark.asyncio
+async def test_what_was_read_is_not_the_answer_after_an_answer_was_turned_down(tmp_path) -> None:
+    """Live 12/22: the Auditor said the table was missing, the model read the file twice more, and "members.csv is a document with 220 byte(s)" ended the task as done."""
+    from agent_control.orchestration.check_entries import CHECK_ENTRY_AUDIT
+
+    repos, audit = make_repos(tmp_path)
+    refused = {"tool_name": CHECK_ENTRY_AUDIT, "input": None, "status": "audit_gap", "error": "INSUFFICIENT: the table is missing"}
+    task = repos.tasks.create("What is in a.txt", metadata={"operator_loop": True, "operator_history": [_entry(), refused]})
+    repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.RUNNING)
+    executor = _executor_with_adapter(_settings(), audit, repos, StaticToolAdapter({"summary": "x"}), tool_name="filesystem.manage")
+    worker = TaskWorker(repos, audit, executor=executor, operator=QueueOperator([_read_call()] * 6), operator_max_steps=8)
+    result = task
+    for _ in range(5):
+        result = await worker.process_task(result.id)
+    assert result.status != TaskStatus.COMPLETED and "synthesized_answer" not in result.metadata
+
+
+@pytest.mark.asyncio
 async def test_a_model_that_keeps_re_reading_is_offered_its_own_answer_first(tmp_path) -> None:
     """Live: "What is the total on the receipt?" (it has none) got the whole file back, because the model re-read it."""
     repos, audit = make_repos(tmp_path)

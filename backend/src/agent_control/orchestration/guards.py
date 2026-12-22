@@ -10,11 +10,16 @@ from agent_control.orchestration.asking import users_own_words
 from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of
 from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_APPROACH,
+    CHECK_ENTRY_AUDIT,
     CHECK_ENTRY_CHECK_IN,
+    CHECK_ENTRY_FULFILLMENT,
     CHECK_ENTRY_NAMES,
+    CHECK_ENTRY_NUMBER,
+    CHECK_ENTRY_PIECE,
     CHECK_ENTRY_STRATEGY,
     CHECK_ENTRY_STUCK,
     DID_NOT_WORK,
+    since_last,
     this_attempt,
 )
 from agent_control.orchestration.finishing import operator_transition_error_message
@@ -378,6 +383,9 @@ class GuardStage:
 
         Only for a request that needs nothing more (no file to write, nothing to send); otherwise the caller stops it.
         """
+        turned_down = {CHECK_ENTRY_FULFILLMENT, CHECK_ENTRY_AUDIT, CHECK_ENTRY_NUMBER}
+        if any(isinstance(item, dict) and item.get("tool_name") in turned_down for item in since_last(history, CHECK_ENTRY_PIECE)):
+            return None  # an answer was already found wanting: what was read is not it either (live 12/22: "members.csv is a document with 220 byte(s)" ended the task as done)
         candidate = work_order.as_asked(task.model_copy(update={"metadata": {**task.metadata, "operator_history": history}}))
         validation = validate_fulfillment(candidate)
         if validation.expected and not validation.ok:

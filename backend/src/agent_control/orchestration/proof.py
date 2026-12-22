@@ -144,7 +144,9 @@ def command_not_run(request: str, steps: list[dict[str, Any]]) -> str:
         for step in steps:
             tool_input = step.get("input") if isinstance(step.get("input"), dict) else {}
             operation = str(tool_input.get("operation") or "")
-            if operation.startswith(("write", "edit")) and step.get("status") == "succeeded" and str(tool_input.get("path") or "").endswith(name):
+            files = [tool_input, *(tool_input.get("files") or []), *(tool_input.get("manifest") or [])]
+            targets = [str(file.get("path") or file.get("destination") or "") for file in files if isinstance(file, dict)]
+            if operation.startswith(("write", "edit", "apply")) and step.get("status") == "succeeded" and any(target.endswith(name) for target in targets):
                 written, ran = True, False
             elif operation.startswith(("run", "start")) and name in str(tool_input) and all(word in str(tool_input) for word in fixed):
                 ran = True

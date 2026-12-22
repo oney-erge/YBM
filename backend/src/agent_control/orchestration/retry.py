@@ -103,7 +103,7 @@ def stuck(history: list[dict[str, Any]]) -> str | None:
 
 
 #: The one line of a step that is not shown in full: at most, and at least while there is room for it.
-LINE_CHARS, SHORT_LINE_CHARS = 320, 130
+LINE_CHARS, SHORT_LINE_CHARS = 320, 240
 
 
 def step_line(step: dict[str, Any], width: int = 0) -> str:
@@ -119,7 +119,10 @@ def step_line(step: dict[str, Any], width: int = 0) -> str:
         return f"- {called}: failed: " + " ".join(str(step.get("error") or "").split())[:110]
     if ladder.found_nothing(step):
         return f"- {called}: found nothing"
-    gave = " ".join(str(step.get("output_summary") or "").split())
+    gave = str(step.get("output_summary") or "")
+    for value in tool_input.values():  # what stands in the call is not said twice
+        gave = gave.replace(value, "", 1) if isinstance(value, str) and len(value) > 20 else gave
+    gave = " ".join(gave.split())
     if not width or not gave:
         return f"- {called}: worked"
     room = max(40, width - len(called) - 4)
@@ -127,13 +130,14 @@ def step_line(step: dict[str, Any], width: int = 0) -> str:
 
 
 def _short(value: Any) -> str:
-    """A value of a call, short enough to tell two calls apart: of a long path or address its end, of a text its start."""
+    """A value of a call, short enough to tell two calls apart: of a long path or address its last two parts, of a text its start."""
     if isinstance(value, list | dict):
         value = json.dumps(value, ensure_ascii=False, default=str)
     text = " ".join(str(value).split())
     if len(text) <= 60:
         return text
-    return f"...{text[-45:]}" if " " not in text and ("/" in text or "\\" in text) else f"{text[:57]}..."
+    parts = text.replace("\\", "/").split("/")
+    return ".../" + "/".join(parts[-2:])[-56:] if len(parts) > 2 and len(parts[0]) < 9 else f"{text[:57]}..."
 
 
 def tried_lines(history: list[dict[str, Any]]) -> list[str]:

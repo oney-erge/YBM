@@ -49,6 +49,7 @@ Return ONLY JSON: {"pieces": [{"title": "...", "objective": "..."}]}
 
 Rules:
 - A piece is something with a result of its own: files sorted, a table written, a program that runs, a question answered.
+- Reading or collecting is NOT a piece: it belongs to the piece that uses what was read. "Read the files and write a table" is one thing.
 - When the request is one thing, or many of the same small thing (read all these files and make one list), return {"pieces": []}.
 - title: three to six words.
 - objective: one complete instruction with the exact folders, file names, addresses, columns and formats from the request. Add nothing that was not asked for.

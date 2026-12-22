@@ -39,7 +39,7 @@ NOT_FOUND_ERROR = re.compile(
 )
 _LOCKED = re.compile(r"access is denied|winerror 5|permissionerror|permission denied", re.IGNORECASE)
 _EMPTY_RESULT = re.compile(r"^(?:No file matching|Found 0 )", re.IGNORECASE)
-_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+_DRIVE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]")  # not the end of "http:/"
 
 #: (tool, operation) pairs that look something up, so that coming back empty from several of them means the way of looking is wrong.
 LOOKUPS = frozenset({

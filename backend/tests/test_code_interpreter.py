@@ -916,3 +916,79 @@ async def test_the_lists_of_modules_hold_until_the_owner_lets_programs_run_comma
     assert closed.status.value == "failed" and "import" in str(closed.error_message)
     opened = await CodeInterpreterAdapter(CodeInterpreterAdapterConfig(**listed, allow_commands=True)).execute(_request(tmp_path, "run_python", code=code))
     assert opened.status.value == "succeeded" and "ran" in str(opened.output)
+
+
+# --- one folder for a task, and a run that says what it showed (delivery suite, 12/22) -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_file_tool_the_workspace_and_the_code_runner_share_the_folder_of_the_task(tmp_path) -> None:
+    from agent_control.config import WorkspaceAdapterConfig
+    from agent_control.tools.document_manage import DocumentManageAdapter
+    from agent_control.tools.filesystem_manage import FilesystemManageAdapter
+    from agent_control.tools.local_workspace import LocalWorkspaceAdapter
+    from helpers import make_repos
+
+    repos, _audit = make_repos(tmp_path)
+    task, shared, home = repos.tasks.create("make a tool"), tmp_path / "workspaces", tmp_path / "home"
+    home.mkdir()
+
+    async def call(adapter, tool, capability, **payload):
+        result = await adapter.execute(ToolCallRequest(task_id=task.id, tool_name=tool, capability=capability, input=payload))
+        assert result.status == ToolResultStatus.SUCCEEDED, result.error_message
+        return result
+
+    written = [{"path": "greet.py", "content": "print('hello')\n"}]
+    await call(LocalWorkspaceAdapter(WorkspaceAdapterConfig(root_dir=str(shared))), "workspace.manage", Capability.FILESYSTEM_WRITE, operation="write_files", files=written)
+    code = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(shared), allow_commands=True))
+    ran = await call(code, "code.interpreter", Capability.TERMINAL_RUN, operation="run_command", command="python greet.py")
+    assert "hello" in str(ran.output)
+    documents = DocumentManageAdapter(repos.artifacts, allowed_roots=[str(shared), str(home)])
+    made = await call(documents, "document.manage", Capability.FILESYSTEM_WRITE, operation="create_document", title="Notes", content="one line")
+    folder = next(path for path in shared.iterdir() if (path / "greet.py").is_file())
+    assert [path.parent for path in shared.rglob("*.docx")] == [folder], made.output  # beside the program, not in a folder of its own
+    files = FilesystemManageAdapter([str(home)], also_allowed=[str(shared)])
+    moves = [{"source": str(folder / "greet.py"), "destination": str(home / "greet.py")}]
+    await call(files, "filesystem.manage", Capability.FILESYSTEM_WRITE, operation="apply_manifest", root=str(home), manifest=moves, dry_run=False)
+    assert (home / "greet.py").is_file()
+    outside = tmp_path / "private.txt"
+    outside.write_text("x", encoding="utf-8")
+    refused = await files.execute(ToolCallRequest(task_id=task.id, tool_name="filesystem.manage", capability=Capability.FILESYSTEM_WRITE, input={
+        "operation": "apply_manifest", "root": str(home), "manifest": [{"source": str(outside), "destination": str(home / "private.txt")}]}))
+    assert refused.status == ToolResultStatus.FAILED and "outside allowed roots" in str(refused.error_message)
+
+
+def test_settings_that_name_the_old_folder_get_the_shared_one_and_a_chosen_folder_is_kept() -> None:
+    assert CodeInterpreterAdapterConfig(workspace_root=".agent_control/code_interpreter").workspace_root == CodeInterpreterAdapterConfig().workspace_root == ".agent_control/workspaces"
+    assert CodeInterpreterAdapterConfig(workspace_root=".agent_control\\code_interpreter\\").workspace_root == ".agent_control/workspaces"
+    assert CodeInterpreterAdapterConfig(workspace_root="D:/runs").workspace_root == "D:/runs"
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_shows_nothing_says_so_and_what_it_gave_comes_first(tmp_path) -> None:
+    """Live 12/22: a program whose main part never ran ended with "Return code: 0", and that was taken for a working program."""
+    adapter = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(tmp_path / "code")))
+
+    async def shown(code: str) -> str:
+        return str((await adapter.execute(_request(tmp_path, "run_python", code=code))).output["terminal_output"][0]["content"])
+
+    assert "It printed nothing and made no file" in await shown("def main():\n    print('hi')\n")
+    printed = await shown("print('hi')\n")
+    assert "printed nothing" not in printed and printed.index("hi") < printed.index("Return code: 0") < printed.index("Workspace:")
+    assert "printed nothing" not in await shown("open('made.txt', 'w').write('x')\n")
+
+
+def test_data_of_another_shape_is_answered_with_looking_at_the_data_first() -> None:
+    from agent_control.tools.code_interpreter import _summary
+
+    for why in ("TypeError: list indices must be integers or slices, not str", "KeyError: 'items'", "AttributeError: 'list' object has no attribute 'get'", "IndexError: list index out of range"):
+        assert "first run a program that only prints the data" in _summary(1, "", f"Traceback (most recent call last):\n{why}\n", []), why
+    for why in ("AttributeError: module 'csv' has no attribute 'read'", "ValueError: bad value", "TypeError: main() takes 0 positional arguments but 1 was given"):
+        assert "prints the data" not in _summary(1, "", f"Traceback (most recent call last):\n{why}\n", []), why
+
+
+@pytest.mark.asyncio
+async def test_a_place_outside_the_folder_of_the_task_is_answered_with_the_tool_that_writes_there(tmp_path) -> None:
+    adapter = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(tmp_path / "code"), allow_commands=True))
+    refused = await adapter.execute(_request(tmp_path, "write_file", path="../../elsewhere.py", content="print(1)\n"))
+    assert refused.status.value == "failed" and "filesystem.manage write_text_file" in str(refused.error_message)

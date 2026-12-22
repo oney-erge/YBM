@@ -1,12 +1,29 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 
 def safe_path_segment(value: str, *, fallback: str) -> str:
     """Sanitize a model/user-derived value before using it as one path part."""
     cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("._")
     return cleaned or fallback
+
+
+#: Said when a call names a place outside the task's folder: which tool writes there.
+ELSEWHERE = "This tool writes only in the task's own folder; a file in a folder of the person is written with filesystem.manage write_text_file."
+
+
+def workspace_dir_for_task(root_dir: str | Path, task_id: str) -> Path:
+    """The one folder of a task: what workspace.manage writes, what code.interpreter writes and runs, and the documents that go nowhere else are all here.
+
+    Each tool had a folder of its own, and a small model went back and forth between them: it wrote a program with one, could not find it with the next, and
+    copied it to a third (live 12/22, a 20 line program: 18 steps and not delivered)."""
+    root = Path(root_dir).expanduser().resolve()
+    workspace = (root / safe_path_segment(task_id, fallback="task")).resolve()
+    if root != workspace and root not in workspace.parents:
+        raise ValueError("workspace path escaped configured root")
+    return workspace
 
 
 # Windows marks a OneDrive "Files On-Demand" file that has not been downloaded with these attributes.

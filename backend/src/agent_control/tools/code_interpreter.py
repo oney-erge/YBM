@@ -51,7 +51,7 @@ from agent_control.tools.contracts import (
     CodeInterpreterRunPythonInput,
     CodeInterpreterSolveOnceInput,
 )
-from agent_control.tools.path_utils import safe_path_segment
+from agent_control.tools.path_utils import ELSEWHERE, workspace_dir_for_task
 from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result
 
 
@@ -937,7 +937,7 @@ class CodeInterpreterAdapter:
         if request.input.get("workspace_dir"):
             workspace = Path(str(request.input["workspace_dir"])).expanduser().resolve()
         else:
-            workspace = root / f"task_{safe_path_segment(request.task_id, fallback='task')}"
+            workspace = workspace_dir_for_task(root, request.task_id)
         if root != workspace and root not in workspace.parents:
             raise ValueError(f"workspace is outside configured code interpreter root: {workspace}")
         return workspace
@@ -1423,7 +1423,7 @@ async def _best_effort_docker_rm(docker: str, container_name: str) -> None:
 def _safe_child_path(workspace: Path, relative_path: str) -> Path:
     # Block obviously-malicious traversal even when an absolute path is given.
     if ".." in Path(relative_path).parts:
-        raise ValueError(f"script path escaped workspace: {relative_path}")
+        raise ValueError(f"script path escaped workspace: {relative_path}. {ELSEWHERE}")
     # Accept either a relative path or an absolute path that already points
     # INTO the workspace (e.g. the LLM emitted "{{workspace_dir}}/script.py"
     # which the executor substituted into an absolute path).
@@ -1433,10 +1433,10 @@ def _safe_child_path(workspace: Path, relative_path: str) -> Path:
     else:
         cleaned = relative_path.replace("\\", "/").strip().lstrip("/")
         if not cleaned:
-            raise ValueError(f"script path escaped workspace: {relative_path}")
+            raise ValueError(f"script path escaped workspace: {relative_path}. {ELSEWHERE}")
         target = (workspace / cleaned).resolve()
     if workspace != target and workspace not in target.parents:
-        raise ValueError(f"script path escaped workspace: {relative_path}")
+        raise ValueError(f"script path escaped workspace: {relative_path}. {ELSEWHERE}")
     return target
 
 
@@ -1560,7 +1560,16 @@ def _failure_text(text: str, installable: frozenset[str] = frozenset()) -> str:
                 f" [The package {module!r} is not installed here. Use the standard library. For text in "
                 "a Word, Excel or PowerPoint file call document.manage extract_text, then calculate from that text.]"
             )
+    elif _is_about_the_data(text.splitlines()[-1] if text else ""):
+        shown += (
+            " [The data does not have the shape this program expects. Do not guess again: first run a program that only prints the data, its type and its first 500 "
+            "characters, then write the program for what is there.]"
+        )
     return shown
+
+
+def _is_about_the_data(why: str) -> bool:
+    return why.startswith(("KeyError", "IndexError")) or "indices must be" in why or ("object has no attribute" in why and "module" not in why)
 
 
 # Bounds for the file-content previews added to created/modified files below.
@@ -1621,19 +1630,29 @@ def _page_of(target: Path, name: str, first: int) -> tuple[str, str]:
     return page, f"{name}, lines {start + 1}-{end} of {len(lines)}{more}:\n{page}"
 
 
+def _shows_nothing(operation: str, output: dict[str, Any]) -> bool:
+    """A run that ended well, said nothing and left nothing. "Return code: 0" was read as proof that the program works (live 12/22: its main part never ran)."""
+    ran = operation in {"run_python", "generate_and_run", "run_script"} and output.get("returncode") == 0
+    own = {Path(str(output.get("script_path") or "script.py")).name, "script.py"}
+    made = [path for key in ("files_created", "files_modified") for path in output.get(key) or [] if Path(str(path)).name not in own and "__pycache__" not in str(path)]
+    return ran and not made and not str(output.get("stdout") or "").strip() and not str(output.get("stderr") or "").strip()
+
+
 def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
+    # What it gave comes first and where it ran last: the short form of a step keeps the start.
     lines = [f"Code interpreter operation completed: {operation}"]
-    lines.append(f"Workspace: {output.get('workspace_dir')}")
-    if output.get("backend"):
-        sandbox = "sandboxed" if output.get("sandboxed") else "not sandboxed"
-        lines.append(f"Backend: {output.get('backend')} ({sandbox})")
-    if output.get("script_path"):
-        lines.append(f"Script: {output['script_path']}")
-    lines.append(f"Return code: {output.get('returncode')}")
     if operation in BUILD_OPERATIONS:
         # What was done, in words: the name of a started program, needed to ask about it or stop it, is only here.
         lines.append(str(output.get("summary") or ""))
         output = {**output, "stdout": ""}
+    if output.get("stdout"):
+        lines.append("Stdout:")
+        lines.append(str(output["stdout"])[:2000])
+    if output.get("stderr"):
+        lines.append("Stderr:")
+        lines.append(str(output["stderr"])[:2000])
+    if _shows_nothing(operation, output):
+        lines.append("It printed nothing and made no file, so this run does not show that anything works.")
     if output.get("files_created"):
         lines.append("Created files:")
         lines.extend(f"- {path}" for path in output["files_created"])
@@ -1646,12 +1665,13 @@ def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     for preview in output.get("file_previews") or []:
         lines.append(f"Content of {preview['path']}:")
         lines.append(str(preview["content"]))
-    if output.get("stdout"):
-        lines.append("Stdout:")
-        lines.append(str(output["stdout"])[:2000])
-    if output.get("stderr"):
-        lines.append("Stderr:")
-        lines.append(str(output["stderr"])[:2000])
+    lines.append(f"Return code: {output.get('returncode')}")
+    lines.append(f"Workspace: {output.get('workspace_dir')}")
+    if output.get("backend"):
+        sandbox = "sandboxed" if output.get("sandboxed") else "not sandboxed"
+        lines.append(f"Backend: {output.get('backend')} ({sandbox})")
+    if output.get("script_path"):
+        lines.append(f"Script: {output['script_path']}")
     return {
         "instance_id": "local-worker",
         "terminal_id": "code-interpreter",

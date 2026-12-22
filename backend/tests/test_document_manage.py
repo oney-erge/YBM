@@ -333,3 +333,18 @@ async def test_the_text_of_a_word_document_can_be_a_list_of_lines_and_a_document
     assert "Gear" in text and "\u2022 Tent" in text and "Pack the night before." in text
     empty, *_ = await _make(tmp_path, operation="create_document", title="Only a title")
     assert empty.status.value == "failed" and "needs the text of the document" in (empty.error_message or "")
+
+
+@pytest.mark.asyncio
+async def test_the_file_that_is_named_wins_over_an_id_that_was_made_up_beside_it(tmp_path) -> None:
+    (tmp_path / "members.csv").write_text("name,since\nAda,2020\n", encoding="utf-8")
+    read, *_ = await _make(tmp_path, operation="extract_text", path=str(tmp_path / "members.csv"), artifact_id="artifact_1")
+    assert "Ada,2020" in str(read.output), read.error_message
+    missing, *_ = await _make(tmp_path, operation="extract_text", path=str(tmp_path / "gone.csv"), artifact_id="artifact_1")
+    assert "artifact not found" in str(missing.error_message)
+
+
+@pytest.mark.asyncio
+async def test_a_web_address_given_to_a_file_operation_is_answered_with_what_reads_pages(tmp_path) -> None:
+    read, *_ = await _make(tmp_path, operation="extract_text", path="http://127.0.0.1:5000/prices")
+    assert "http.request" in str(read.error_message) and "ask_each" in str(read.error_message)
