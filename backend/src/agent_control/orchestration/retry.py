@@ -104,6 +104,7 @@ def stuck(history: list[dict[str, Any]]) -> str | None:
 
 #: The one line of a step that is not shown in full: at most, and at least while there is room for it.
 LINE_CHARS, SHORT_LINE_CHARS = 320, 240
+CUT = "... [cut]"
 
 
 def step_line(step: dict[str, Any], width: int = 0) -> str:
@@ -126,7 +127,7 @@ def step_line(step: dict[str, Any], width: int = 0) -> str:
     if not width or not gave:
         return f"- {called}: worked"
     room = max(40, width - len(called) - 4)
-    return f"- {called}: {gave if len(gave) <= room else gave[:room] + '...'}"
+    return f"- {called}: {gave if len(gave) <= room else gave[:room] + CUT}"
 
 
 def _short(value: Any) -> str:
@@ -153,7 +154,7 @@ def earlier_lines(steps: list[dict[str, Any]], room: int) -> list[str]:
     steps = [step for step in work_steps(steps) if step.get("status") != "already_done"]
     if not steps:
         return []
-    width = min(LINE_CHARS, max(SHORT_LINE_CHARS, room // len(steps))) - 5
+    width = min(LINE_CHARS, max(SHORT_LINE_CHARS, room // len(steps))) - len(CUT) - 1
     kept: list[str] = []
     for step in reversed(steps):
         line = step_line(step, width)

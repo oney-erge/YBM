@@ -348,3 +348,25 @@ async def test_the_file_that_is_named_wins_over_an_id_that_was_made_up_beside_it
 async def test_a_web_address_given_to_a_file_operation_is_answered_with_what_reads_pages(tmp_path) -> None:
     read, *_ = await _make(tmp_path, operation="extract_text", path="http://127.0.0.1:5000/prices")
     assert "http.request" in str(read.error_message) and "ask_each" in str(read.error_message)
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_should_be_a_table_or_a_text_file_is_not_made_as_a_word_file(tmp_path) -> None:
+    """Live 12/22: "guests.csv" with create_document became guests.csv.docx, ten of them in one task."""
+    for given in ({"title": "guests.csv"}, {"title": "Guests", "output_name": str(tmp_path / "guests.csv")}, {"title": "Guests", "output_name": "guests.xlsx"}):
+        made, *_ = await _make(tmp_path, operation="create_document", content="name,people\n", **given)
+        assert "create_spreadsheet" in str(made.error_message), given
+    text, *_ = await _make(tmp_path, operation="create_document", content="Hello", title="notes", output_name="notes.txt")
+    assert "write_text_file" in str(text.error_message)
+    fine, *_ = await _make(tmp_path, operation="create_document", content="Hello", title="Plan 1.2")
+    assert fine.error_message is None and not list(tmp_path.rglob("*.csv*"))
+
+
+@pytest.mark.asyncio
+async def test_a_folder_given_where_a_document_belongs_is_answered_with_what_reads_folders(tmp_path) -> None:
+    (tmp_path / "letters").mkdir()
+    (tmp_path / "letters" / "barker.txt").write_text("x", encoding="utf-8")
+    folder, *_ = await _make(tmp_path, operation="extract_text", path=str(tmp_path / "letters"))
+    assert "is a folder" in str(folder.error_message) and "ask_each" in str(folder.error_message)
+    missing, *_ = await _make(tmp_path, operation="extract_text", path=str(tmp_path / "letters" / "barkr.txt"))
+    assert "1 file: barker.txt" in str(missing.error_message)

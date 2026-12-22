@@ -26,7 +26,7 @@ from agent_control.storage.repositories import ArtifactRepository
 from agent_control.tools import ask_each, http_request
 from agent_control.tools.contracts import DocumentManageInput, DocumentManageOutput
 from agent_control.tools.office_text import office_text
-from agent_control.tools.path_utils import workspace_dir_for_task
+from agent_control.tools.path_utils import names_in, workspace_dir_for_task
 from agent_control.tools.spec import (
     UNTRUSTED_EXTERNAL,
     Adapters,
@@ -158,6 +158,9 @@ class DocumentManageAdapter:
     def _create_document(self, request: ToolCallRequest) -> dict[str, Any]:
         """A Word document from a title and lines of text, with no package to install: a .docx is a zip of a few XML files."""
         title = str(request.input.get("title") or request.input.get("objective") or "Document").strip()
+        ending = Path(str(request.input.get("output_name") or title)).suffix.casefold()
+        if ending in _OTHER_KINDS:  # "guests.csv" was made as guests.csv.docx, ten times in one task (live 12/22)
+            raise ValueError(f"create_document makes a Word file (.docx), not a {ending} file. {_OTHER_KINDS[ending]}")
         lines = [str(line) for line in (request.input.get("lines") or [])]
         content = str(request.input.get("content") or request.input.get("instructions") or "\n".join(lines)).strip()
         if not content:
@@ -435,8 +438,11 @@ class DocumentManageAdapter:
         if not path:
             raise ValueError("path or artifact_id is required")
         resolved = self._safe_path(str(path))
-        if not resolved.exists() or not resolved.is_file():
-            raise ValueError(f"document file does not exist: {resolved}")
+        if resolved.is_dir():
+            raise ValueError(f"{resolved} is a folder. ask_each reads every file in it (source_paths is the folder), filesystem.manage inspect_folder lists them")
+        if not resolved.is_file():
+            inside = any(root == resolved.parent or root in resolved.parent.parents for root in self.allowed_roots)
+            raise ValueError(f"document file does not exist: {resolved}" + (names_in(resolved.parent, resolved.name) if inside else ""))
         return resolved
 
     def _output_path(self, request: ToolCallRequest, requested: Any, *, default_stem: str, suffix: str) -> Path:
@@ -463,6 +469,11 @@ class DocumentManageAdapter:
         if self.allowed_roots and not any(root == path or root in path.parents for root in self.allowed_roots):
             raise ValueError(f"path is outside configured document roots: {path}")
         return path
+
+
+_TABLE = "Write a table with create_spreadsheet (rows, the first with the names of the columns), or let ask_each read the files and write it."
+_TEXT = "Write a text file with filesystem.manage write_text_file."
+_OTHER_KINDS = {**dict.fromkeys((".csv", ".xlsx", ".tsv"), _TABLE), **dict.fromkeys((".txt", ".md", ".json", ".html", ".py"), _TEXT)}
 
 
 def _is_address(item: str) -> bool:

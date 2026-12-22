@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import re
 from pathlib import Path
 
@@ -51,3 +52,21 @@ ONLINE_ONLY_MESSAGE = (
     "{name} is stored only in the cloud (OneDrive) and has not been downloaded to this computer, so it cannot be read. "
     "In File Explorer, right-click it and choose \"Always keep on this device\", then ask again."
 )
+
+
+def names_in(folder: Path, wanted: str, *, folders: bool = False) -> str:
+    """What is there instead of a name that is not, for the error: the closest names first. Told only "does not exist", a small model tries the next name it can think
+    of (live 12/22: fourteen surnames, one after another, for a folder of twenty letters)."""
+    try:
+        names = sorted(item.name for item in folder.iterdir() if item.is_dir() == folders and not item.name.startswith("."))
+    except OSError:
+        return ""
+    if not names:
+        return ""
+    close = difflib.get_close_matches(wanted, names, n=3, cutoff=0.6)
+    shown = [*close, *[name for name in names if name not in close]]
+    listed: list[str] = []
+    while shown and sum(map(len, listed)) + len(shown[0]) < 360 and len(listed) < 24:
+        listed.append(shown.pop(0))
+    kind = "folder" if folders else "file"
+    return f". In {folder} there {'is' if len(names) == 1 else 'are'} {len(names)} {kind}{'' if len(names) == 1 else 's'}: {', '.join(listed)}{', ...' if shown else ''}"

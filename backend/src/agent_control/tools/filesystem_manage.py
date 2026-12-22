@@ -30,6 +30,7 @@ from agent_control.tools.contracts import (
     FilesystemWriteTextFileInput,
 )
 from agent_control.human_text import describe_manifest
+from agent_control.tools.path_utils import names_in
 from agent_control.tools.spec import (
     Adapters,
     Definitions,
@@ -109,7 +110,7 @@ class FilesystemManageAdapter:
     def _inspect_folder(self, request: ToolCallRequest) -> dict[str, Any]:
         root = self._safe_path(str(request.input["root"]))
         if not root.exists() or not root.is_dir():
-            raise ValueError(f"folder does not exist: {root}")
+            raise self._not_there(root, "folder")
         max_depth = int(request.input.get("max_depth") or 2)
         max_entries = int(request.input.get("max_entries") or 200)
         entries = []
@@ -290,7 +291,7 @@ class FilesystemManageAdapter:
             # "file does not exist" for a folder that is there sent the model off to say the folder was missing (frozen suite, v_parts_reports, 11/18).
             raise ValueError(f"{path} is a folder, not a file. To see the files in it, call inspect_folder with this path as the root, then read_file on one of them.")
         if not path.exists() or not path.is_file():
-            raise ValueError(f"file does not exist: {path}")
+            raise self._not_there(path, "file")
         max_chars = int(request.input.get("max_chars") or 12000)
         text = _extract_supported_text(path, max_chars=max_chars, keep_lines=True)
         if not text:
@@ -368,7 +369,7 @@ class FilesystemManageAdapter:
     async def _describe_folder(self, request: ToolCallRequest) -> dict[str, Any]:
         root = self._safe_path(str(request.input["root"]))
         if not root.exists() or not root.is_dir():
-            raise ValueError(f"folder does not exist: {root}")
+            raise self._not_there(root, "folder")
         recursive = bool(request.input.get("recursive", False))
         include_ocr = bool(request.input.get("include_ocr", True))
         max_files = int(request.input.get("max_files") or 50)
@@ -439,7 +440,7 @@ class FilesystemManageAdapter:
     def _organize_plan(self, request: ToolCallRequest) -> dict[str, Any]:
         root = self._safe_path(str(request.input["root"]))
         if not root.exists() or not root.is_dir():
-            raise ValueError(f"folder does not exist: {root}")
+            raise self._not_there(root, "folder")
         strategy = str(request.input.get("strategy") or "by_type")
         recursive = bool(request.input.get("recursive", False))
         max_files = int(request.input.get("max_files") or 1000)
@@ -472,7 +473,7 @@ class FilesystemManageAdapter:
     def _rename_plan(self, request: ToolCallRequest) -> dict[str, Any]:
         root = self._safe_path(str(request.input["root"]))
         if not root.exists() or not root.is_dir():
-            raise ValueError(f"folder does not exist: {root}")
+            raise self._not_there(root, "folder")
         recursive = bool(request.input.get("recursive", False))
         max_files = int(request.input.get("max_files") or 1000)
         manifest = []
@@ -539,7 +540,7 @@ class FilesystemManageAdapter:
             if dry_run:
                 continue
             if not source.exists() or not source.is_file():
-                raise ValueError(f"source file does not exist: {source}")
+                raise self._not_there(source, "source file")
             if destination.is_dir():
                 # A folder as the destination means "into that folder", and the file keeps its name. It used to count as a
                 # name collision: moving three files to "." renamed them trash_2, trash_3, trash_4 outside the folder.
@@ -601,6 +602,11 @@ class FilesystemManageAdapter:
         if not candidate.is_absolute():
             candidate = root / candidate
         return self._safe_path(str(candidate))
+
+    def _not_there(self, path: Path, what: str) -> ValueError:
+        folder = path.parent
+        seen = any(root == folder or root in folder.parents for root in (*self.allowed_roots, *self._also_allowed))  # what is beside an allowed folder is not told
+        return ValueError(f"{what} does not exist: {path}" + (names_in(folder, path.name, folders=what == "folder") if seen else ""))
 
     def resolve_allowed(self, value: str) -> Path:
         """A path as this tool would use it, or a ValueError when it is outside the folders it may touch (for tools that read what it may read)."""

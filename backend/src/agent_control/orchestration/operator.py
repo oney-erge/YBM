@@ -328,7 +328,8 @@ def _earlier(before: list[dict], room: int) -> str:
     if lines and any(entry.get("content_trust") == "untrusted_external" for entry in before):
         lines = [_UNTRUSTED_OPEN, *(_neutralize_embedded_fence_markers(line) for line in lines), _UNTRUSTED_CLOSE]
     if lines:
-        lines.insert(0, "Earlier steps, one line each. What worked is done, do not do it again:")
+        cut = " A line that ends in [cut] gave more: the same call shows all of it." if any(line.endswith(retry.CUT) for line in lines) else ""
+        lines.insert(0, f"Earlier steps, one line each. What worked is done, do not do it again.{cut}")
     for entry in pieces:
         lines.append(f"{entry.get('error')} What it gave: {_history_field(entry.get('output_summary') or 'nothing', max(400, for_pieces // len(pieces)))}")
     lines += [_note(entry) for entry in before if entry.get("tool_name") == NOTE_ENTRY_NAME]
