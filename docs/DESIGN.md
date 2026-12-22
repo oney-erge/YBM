@@ -224,7 +224,7 @@ loop (PLAN.md section 4.3). **Measured.** Unit tests (`test_check_ins.py`). Not 
 command, or start a server and look at what it serves, so it could not make an app without a coding agent. **Home.** "What it can do": `code.interpreter` (the run's
 folder and its approval already live there), with `tools/programs.py` for what keeps running. **What it adds.** With `adapters.code_interpreter.allow_commands` (off by
 default): `write_file`, `edit_file`, `read_file`, `run_command`, `start_program`, `program_output`, `stop_program`; a command and a start ask first like running code
-does, and Full access or away mode do not answer for that. Commands get no secrets from the environment or `.env`, and so do the scripts `run_python` runs, which
+does, and Full access or away mode do not answer for that (the autonomous level does, as for running code). Commands get no secrets from the environment or `.env`, and so do the scripts `run_python` runs, which
 inherited all of them before. A push, an install and a delete are refused on the command's text unless their own settings allow them; this is a second line, not a
 sandbox. A card shows the command itself; allowing file writes for a task does not allow commands. A command past its time or cancelled is stopped with everything it started. At most three programs run at once; each is seen only by the task that started it, and all are stopped when that task is cancelled or the worker stops. The steps are a starter skill (`skills/starter/build-a-program.md`).
 **What it replaces and deletes.** Nothing. **Measured.** Unit tests (`test_programs.py`). Not run with a model: whether a 9B builds a working app with these is not
