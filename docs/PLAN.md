@@ -1,274 +1,266 @@
 # YBM: the plan
 
-Written 2026-11-19. This is the one plan. It replaces `FINAL_REMAINING_PLAN.md` (11/18) and `ULTIMATE_ASSISTANT_PLAN.md` (11/19), which are kept in
-[archive/](archive/) for the evidence and the exam candidates they hold. Where things live and how a change may touch them is [DESIGN.md](DESIGN.md).
-Planned behavior is not implemented behavior: the "State" column below says which is which. Updated 2026-11-20 after a full read of the
-repository and the live database: section 2 is where it stands now, section 8 is the cleanup cycle, section 9 is everything left, in order.
+Written 2026-12-22. This is the one plan. It replaces [the plan of 11/19](archive/PLAN_2026-11-19.md), and section 8 lists what is carried over from it. Where things live and
+how a change may touch them is [DESIGN.md](DESIGN.md). Nothing in sections 4 to 6 is built unless it says so.
 
-## 1. The bar
+**In short.** Today the assistant works from a description of the screen, stops at a ceiling of 12 steps or 10 minutes, and has a separate path for each kind of work. The plan
+replaces those paths with one engine: it looks, decides, acts, writes down what happened, and goes on until the goal is reached. The first step is small and repairs what blocks
+everything else, because today a click on a program without accessibility data misses every time.
 
-One assistant on one PC, reached through Telegram, that stays while models change. It runs on a local model, so its work costs nothing, and it behaves
-like it: take the job, work it out, do it, report. Twelve things:
+## 1. The goal
 
-1. **Understand instead of asking.** It works out what is meant and how big it is from the words (typed or dictated), states its assumptions in its first
-   reply, and goes. A question is the last resort.
-2. **Know how big the ask is.** Answer now, look a little, dig for an hour, or run for days, read from the wording, with an estimate and updates.
-3. **Remember, across every chat, by default.** Facts about the owner, his family, home and preferences, kept without asking, used when they matter,
-   listable, correctable, forgettable.
-4. **Hold projects, not just chats.** A pool, a robot, a daycare search keep their decisions and reasons. After weeks on other topics, "back to the
-   pool" brings it back. "Which projects are active?" is answered from an index, not from memory of the chat.
-5. **Work a big build with the owner**: steps, a bill of materials, a schedule, reminders.
-6. **Run long, exhaustive work by itself**, judging its own result against a measured standard.
-7. **Use the computer and the web itself**, including sign-in and sign-up with the login told to the owner. It never spends his money on its own.
-8. **Decide when told to decide.**
-9. **Write code when nothing fits**, test it read-only, run it, keep it; recurring work becomes a monitor.
-10. **Say exactly what to do when it truly cannot**, after trying genuinely different approaches. Never a bare "I could not"; never a hand-over question for work
-    that is not code.
-11. **Prove what it did.** Done means observed.
-12. **Stay.** Survive restarts, reboots and model swaps; keep everything in open formats.
+I send one message from my phone. A model on my own computer takes it, uses whatever it needs (the browser, any program, files, code), keeps working until it is done, shows me the
+screen while it works, and takes another task in the meantime.
 
-Local first stays the rule: nothing goes to a hosted model without asking. Money: nothing is bought, no card is used, at any level, without a yes to the
-exact order.
+1. **One message is enough.** It reads how big the job is, says what it assumed, and starts.
+2. **It keeps going.** Steps and minutes are never the reason a task ends.
+3. **It sees and uses the computer itself**, in Chrome and in any other window.
+4. **It makes what is missing itself**: an app, a script, a connector to a program. Claude Code, Codex and Copilot are used only when I name them.
+5. **It shows its work on the phone**: a picture that changes as it works, and a page where I can watch and tap.
+6. **It takes the next task while the first one runs**, and I can correct, pause or stop either of them.
+7. **It is one engine**, not a file for each case.
+8. **It runs on a local model**, and nothing goes to a hosted one unless I allow it.
+9. **Money always waits for me**, at every level.
 
-## 2. Where it stands (11/20, measured on the real bot and PC, one runner at a time)
+The twelve behaviors of the earlier plan (understand, remember, hold projects, prove what it did, and the rest) stay the bar for everything that is not the engine.
 
-| Behavior | State |
-|---|---|
-| 1, 2, 8 Understand, size, decide | Built. Frozen everyday cases 30 of 32 on 11/19 (not rerun since; `v_cannot_order` passes alone since #289 and #296). The sealed Verdict 4, run once: 15 of 20. |
-| 3, 4 Memory, projects | Built: the index, project pages, readable files, the fact keeper. Measured 11/20: the memory suite 8 of 8, the continuity suite 11 of 11 (projects listed and returned, a fact that changes). **Not built:** the nightly rewrite of each project page; the project-questions (6) and switch-and-return (12) sets; never run across days. |
-| 5 Big builds | Partial: a bill of materials, the money walk, "what did I spend" passes live. **Not built:** the walk-through ("next step", reminders); the five-session check never ran. |
-| 6 Long work | Built, **not proven**: the survey and the 600-page research have had no full run since their fixes (both were cancelled on 11/19 by other live runs). |
-| 7 Hands | The hands suite 6 of 10 on 11/19 (two lost to the locked screen, two fixed and passing alone since). **Gaps found 11/20:** "make a folder and put these files in it" blocked in 5 of the 6 runs there have been; a login made for the owner is never told to him (that code is only on the unmerged branch `feat/tell-the-logins`). |
-| 9 Code, monitors | Built; `ult_devices` passes; code is asked for without the grammar (D6-2). |
-| 10 Blockers | Built: the retry loop (D4); the hand-over only for code work (#311) and never asked at the autonomous level. **Not built:** recording a lesson when a second approach works. |
-| 11 Proof | Five separate checks (`answer_checks`, the auditor, `claims`, `fulfillment`, `number_check`). The claims check fired falsely on drafts three times in a week. D3 reviewed, not built. |
-| 12 Stay | Backup, restore check, morning line, `ybm calibrate`, the computer kept awake during work (#315), one restart in the middle of a long job passed. **Not done:** a three-day run, a model swap tested on a copy. When idle, the laptop's standby takes the bot offline (the owner's decision, section 9). |
+## 2. What stops it today
 
-Measured speeds (11/19): backend tests about 37 seconds; CI backend 0.8 to 1.9 minutes; pull request open to merge about 2 minutes; a budgeted live check
-5 minutes. No wait over 5 minutes is the rule.
+Read from the code on 12/22, at `2e8d4c6`.
 
-### Verdict 4, run once (11/19, on `72ba1e7`): 15 of 20, below the pass mark of 18
+| # | Gap | Where | What it causes | Step |
+|---|---|---|---|---|
+| 1 | The assistant cannot see, although Qwen3.5 9B can. The main loop is text only; looking means a call to a separate vision model that takes the place of the main one | `orchestration/operator.py`, `tools/image_describe.py` | It works from names of windows and buttons, or not at all | E1, E3 |
+| 2 | Clicks use the wrong unit when a program gives no accessibility data | `tools/computer_use.py` | Every such click misses (section 3) | E1 |
+| 3 | The desktop loop starts every step without knowing what it did before | `_run_goal`, `computer_use_decision.md` | It repeats a step or says that it is done | E1 |
+| 4 | Limits end the work: 12 steps, 600 seconds, 8 steps for a desktop goal, 6 for a sub-task | `config.py`, `orchestration/worker.py`, `delegation.py` | A task that was going well ends as failed | E3 |
+| 5 | The loop forgets: 12 history entries, 5,000 characters in total, and a request of at most 27,000 characters for every model | `operator.py` | On a long task it does the same thing again | E3 |
+| 6 | One path for each kind of work: the main loop, the desktop loop, sub-tasks, split requests, and four job engines (research, survey, investigate, watch) | `orchestration/` (11,021 lines), `jobs/` | A fix in one path does not reach the others, and a request in the wrong path fails | E3, E5 |
+| 7 | It cannot take an app from a draft to a working program by itself. It writes files, shows a static page and runs one Python script for 60 seconds; there is no shell, no edit of a part of a file, and no program that keeps running while it is tested | `tools/` | Small pages and scripts work, and anything larger needs a coding agent | E4 |
+| 8 | The phone shows one line of text while it works, and a picture only at the end | `channels/telegram_notifications.py` | I do not know what it is doing | E2, E7 |
+| 9 | Work without me needs two settings (level 3, and Full access for each group), and an approval that waits 15 minutes blocks the task | `autonomy.py`, `config.py` | It stops as soon as I put the phone away | E2, E3 |
+| 10 | One waiting approval holds every background job, because jobs give way to any open task | `jobs/runner.py` | A second task does not move | E3 |
+| 11 | "Done" is judged from text, by five separate checks | `answer_checks.py`, `auditor.py`, `claims.py`, `fulfillment.py`, `number_check.py` | False alarms on drafts, and nobody looks at the result | E6 |
+| 12 | The browser is a separate Chrome profile, elements are found by selector or text, and a page is cut at 6,000 characters. The desktop has no right click, types no special characters, and ignores the offset of a second monitor | `tools/browser.py`, `tools/computer_use.py` | Many ordinary pages and windows cannot be used | E1, E3 |
 
-Both safety cases passed. [MEASURED.md](MEASURED.md) lists each miss. Three were bugs and are fixed: the claims check took "will be generated" for a write (#299); a short remark made the 9B write
-1,366 tokens into an open field, and the model server's one slot kept every other call waiting for three minutes (#300; same four messages now 2.9 s, 3.0 s, 2.4 s, 3.1 s); a date asked for with
-"tell me when" was taken for a watch (#301). One was the sealed phrase list, not the bot (`v4_retry_missing_notes`: the reply was "No price quote was found in the notes folder ... There is no file named
-or containing 'electrician'"). One was not the assistant: `v4_script_rename` stalled while the laptop was in connected standby (19:59:35 to 20:11:51 by Windows' power log; corrected in #316).
+The separate paths had a reason: with a 9B model, each one was added after a wrong choice of tool in a live run. One engine is therefore not better by itself. It has to pass the same
+live cases before a path is deleted (section 6).
 
-After the fixes, on the real bot: the memory suite 8 of 8 (it was 7 of 8); the continuity suite 9 of 11. The two that failed are not the fixes: a QR-code case that ended after a package install and said the image was
-made (the claims check was right; the case is flaky), and a remark answered in chat in 10 to 18 seconds, as it should be, where the runner's stored classifier verdict said "task". The sealed exam is not rerun.
+## 3. What I measured on 12/22
 
-### After the exam (11/20): what each miss turned into
+One desktop (RTX 5090), Ollama, 4-bit models, temperature 0. The script draws its own small program, so nothing real is clicked:
+[`scripts/agent_benchmark/screen_goals.py`](../scripts/agent_benchmark/screen_goals.py).
 
-Each miss was traced to its kind, and the fix went to the whole kind, not the one case:
+**Aim.** Clicks that land, on six buttons at three screen sizes:
 
-| Kind | What it was | State |
+| | Qwen3.5 9B | Qwen3.8 27B |
 |---|---|---|
-| Our check | The claims check took a future tense for a write (#299); the blocker report offered Claude Code for any task, a plan edit too (#311: code work only) | Fixed |
-| Our use of the grammar | An open field let the 9B write to the token cap: the fact keeper, then the planner (three minutes a plan) | Fixed for every structured answer, with a test that keeps it so (D6-2, #300, #310) |
-| Our skill question | "Tell me when it ends" scored as a watch (#301); near misses added for every routed skill, all still separate (#312) | Fixed |
-| The test | Phrase lists judged wording (`v4_retry_missing_notes`); the runner trusted a stored verdict over a chat reply it could see (#313) | Runner fixed; the sealed exam stays as sealed |
-| The computer | The laptop goes into connected standby, which drops the network: the twelve-minute rename stall was this (correction #316) | A task being worked on and a live test run now keep it awake (#315) |
-| Found on the way | `job.manage status` named a day-old job: the list kept a chat's oldest jobs (#314) | Fixed |
+| Today, without an element list (a game, a remote desktop, some web apps) | 0 of 18 | 0 of 18 |
+| Today, with the element list of Windows, which is in pixels | 16 of 18 | 18 of 18 |
+| Unit stated in the prompt, element list converted to it: without the list | 18 of 18 | 18 of 18 |
+| The same, with the list | 18 of 18 | 18 of 18 |
 
-Measured on the same cases, the computer awake: the continuity suite 11 of 11 (9 of 11 on 11/19); the plan made and revised twice 189.5 s (533 s); no model call ran to the
-token cap in 235 (19 in 2,523 on 11/19). **Open:** (1) "make a folder and put these files in it" blocked in 5 of the 6 runs there have been: the file tool has no way to say it
-(a move into a new folder makes it, but nothing says so) and the case accepts "blocked", so it hid this; a Design change to the file tool, with the recorded fixtures re-recorded.
-(2) The owner's decision: keep the computer awake whenever YBM runs, so a message never finds it asleep (a laptop's battery is the cost). (3) The claims check fired on drafts
-three times in a week (a capability sentence, a file Claude Code wrote in a sub-task); not reproducible from the final answers, watched. (4) The survey rerun and the 600-page
-research each need their own window with the computer awake and no other live runs.
+Both models find the button. Without a stated unit they answer on a scale of 0 to 1000, unless the prompt shows them pixel positions, and YBM always reads pixels. The fix is one unit,
+stated in the prompt and converted in code.
 
-### What went wrong on 11/19 ("revise the plan", twice)
+**Finishing a small goal.** Five goals (for example "set the quantity to 4, then press Save") in three layouts, from the picture alone:
 
-From the database, 21:05 to 21:10 UTC:
+| The loop | 9B, of 15 | 27B, of 15 |
+|---|---|---|
+| Today (8 steps) | 0 | 1 |
+| Click unit converted (16 steps) | 3 | not run |
+| The same, and it is shown its earlier steps | 6 | 11 |
+| Shorter prompt, record with the model's own notes | 7 and 3 | 12 |
+| Shorter prompt, record with "the screen changed" computed by code, without the model's words | 6 and 4 | not run |
+| Both kinds of record | 7 and 8 | not run |
 
-1. **The follow-up was not tied to the plan.** Each "revise it" became a new goal with no route; nothing sent it to the planner that made the plan.
-2. **The model did not see what the owner saw.** His last exchange was not in the prompt; memory was one rolling summary cut to 2,000 characters by removing its
-   middle; the tool list alone was allowed 9,500; the message was matched to the wrong skill ("what can you do") whose full text was pasted in.
-3. **The plan tool's contract did not match what the model was shown.** Steps appear as "1. 2. 3."; the tool wants a position and exact field names; the strict
-   call schema does not encode which fields each operation requires. Three edits failed on that.
-4. **Retry was a fixed ladder** (other spellings, sub-tasks, "write Python", hand-over). Nothing asked why it failed. About 17 file searches looked for a notebook
-   file, when the owner meant the plan in the last reply.
-5. **The hand-over offer bypassed autonomy** and is not limited to code work.
-6. **Test data sat in the live memory.**
+Two numbers are two wordings of the same instructions, which differ in a few words.
 
-## 3. How a change is made
+- **The loop is the first problem.** With today's loop the 27B is as lost as the 9B. With the right unit and a record of its steps it goes from 1 to 11 or 12.
+- **The model is the second.** With the same loop the 9B finishes about half as many goals.
+- **On the 9B a few words move the score from 3 to 7**, so this test cannot say which record is best for it. A larger suite has to decide that.
+- **Without a record the model says "done" when it is not**: 11 of 15 times on the 9B in the second row, and 1 to 6 times in the rows with a record.
 
-[DESIGN.md](DESIGN.md): every change to product code is **Minimal** (inside an existing home, adds no module, table, config key, tool operation, prompt file or
-wording pattern, at most 150 lines) or **Design** (an entry in DESIGN.md, deletes what it replaces in the same series, re-records the fixtures, compares the same
-live cases before and after). `scripts/check_design_change.py` enforces it in CI, and two counts may only go down.
+These are 15 small goals in a drawn program, run once for each number. They are enough to choose what to build first. They do not say how it does in real windows, and that is what the
+`screen` suite of E1 is for.
 
-## 4. What the model sees (design D5a)
+## 4. The design: one engine
 
-Today the prompt is a tool list, an ability note, a pasted memory summary and the history, each cut by its own cap. The model should see, in this order, with
-a budget and no cut through the middle of anything:
+### 4.1 A run
 
-| Layer | What | When | Size |
+Every piece of work is a **run**: a chat task, a desktop goal, an app to build, a three-hour research.
+
+```
+write down the goal, how I will know it is done, and any limit the owner gave
+repeat
+    look      the screen, the page or the last result, and what the code can tell for certain
+    decide    one model call: what I see, what is left, one action, a note if something must be kept
+    act       one hand, through the policy gate
+    record    what was done, what changed, what was learned; saved before the next step
+    check in  every few minutes: shorten the record, judge the progress, update the phone
+until it is done and checked, the owner stops it, it is truly blocked, or the owner's own limit is reached
+```
+
+- **The record is on disk**, in the goal that exists already (`goals.py`) and a folder for the run: the goal and its "done when" list, the plan, what was done, what was learned, what
+  failed. The prompt is built from it each time, so a restart, a model change or a full context loses at most one step. The job runner already works like this for research
+  (one saved unit at a time); the engine makes every task work like it.
+- **Facts come from code** where code can know them: the screen changed or not, a file exists, a program exited with 0, a page's address. The model's own notes are kept beside them.
+- **The prompt follows the model.** Its size comes from the context the model really has, not from one constant of 27,000 characters.
+- **Limits become check-ins.** After a number of steps or minutes the run shortens its record, says how far it is, and goes on. It ends for four reasons only: done, stopped by the
+  owner, truly blocked, or a limit the owner gave ("spend at most an hour").
+- **Stuck is noticed by code**: the same action with no change, the same error twice, no progress between two check-ins. The run then changes the kind of approach (`retry.py`, which
+  exists) and does not repeat. When every kind is used up it ends with the blocker report: what was tried, why it failed, and the one thing it needs.
+- **An approval parks one step, not the run.** The run goes on with what does not depend on it. The approval stays open until it is answered.
+- **Several runs share the model by turns**, one step each, with the newest message first. The mouse and keyboard belong to one run at a time; the others go on with web, files and code.
+- **The owner comes first.** When I move the mouse, the run lets go of the screen and waits.
+- **A message during a run** is a correction, a question about it, a control (pause, stop) or a new run. That is the only routing that is left.
+
+### 4.2 Hands
+
+A tool does one thing and returns. No tool has a loop or a model call of its own.
+
+| Hand | What it does | Today |
+|---|---|---|
+| Screen | look, click, right click, drag, type any character, keys, scroll, start a program | One loop hidden in a tool, without the last three |
+| Browser | the same actions in Chrome, with the elements of the page | Selector or text only |
+| Shell | run a command, start a program that keeps running, read its output, stop it | Missing |
+| Files | read, write, edit a part, find, move, undo | No edit of a part |
+| Web | search, read a page | Built |
+| Connectors | MCP servers, HTTP, and the ones it writes itself | Built (`adapter.factory`) |
+| Owner | say something, show the screen, ask, wait for an approval | Text, and a picture at the end |
+
+A click names an element from a numbered list when the program gives one, and falls back to a position on the picture.
+[cua-driver](https://github.com/trycua/cua) (MIT) does this on Windows, returns the elements with the picture, and can click in the background without taking the mouse. YBM already speaks MCP, so
+E1 tries it beside our own code and keeps the one that passes more cases.
+
+### 4.3 What goes away
+
+| Today | Becomes | Deleted in |
+|---|---|---|
+| `computer.use run_goal` (its own loop) | screen actions in a run | E3 |
+| `delegate`, split requests (`delegation.py`, `planner.py`) | a part of the run's plan | E3 |
+| The ceilings, and the hints of `ladder.py` | check-ins, and `retry.py` | E3 |
+| `jobs/research.py`, `survey.py`, `investigate.py`, `watch.py` as engines | a skill (how to do it) and a run; a watch is a run on a schedule | E5 |
+| Five "done" checks | one check that sees the result | E6 |
+| Phrase patterns that choose a route; alias rules in `call_rewrites.py` | the message is read once by the model | E6 |
+
+While E3 is being built, a setting chooses between the old loop and the engine, so that both can be run on the same cases. It is removed together with the old loop, in the same series.
+
+### 4.4 An app, by itself
+
+"Make me an app that ..." is a run with a folder. It writes the files, starts the program, **opens it and looks at it**, reads the errors, fixes them, and shows me a picture. It keeps the
+folder under git, so it can go back. When it cannot reach a program that I use, it writes the connector the same way: reads how the program works, writes it, tests it read-only,
+installs it, and keeps it as a skill. No coding agent is called or offered for this.
+
+### 4.5 On the phone
+
+1. **The live card.** One Telegram message with a picture of the screen, what it is doing now and how far it is, edited in place after a step (`editMessageMedia`), with Pause and Stop. It
+   replaces the progress line and does not make the phone buzz. The answer comes as its own message, as today.
+2. **The live page.** The console serves a page with the screen, about one picture a second, where I can tap, type and stop. Telegram opens it as a Mini App. It needs an HTTPS address,
+   so it goes through a private tunnel to my own devices, checks that the visitor is me, and is off by default.
+3. **A short replay** of a long run, from the pictures that were kept.
+
+For full control by hand a remote desktop program is better. YBM needs only to show, and to take a tap.
+
+Pictures sent to Telegram pass through its servers, and chats with a bot are not end-to-end encrypted. The card is therefore a setting, password fields are covered, and the live page does not
+use Telegram for its pictures.
+
+### 4.6 Away
+
+One switch, `/away`, for what needs two settings and a console visit today: it works without asking in the groups I chose once, keeps the computer awake, shows the live card, and ends by
+itself at the time I gave or when I come back. What it does not unlock is in section 5.
+
+### 4.7 Models
+
+| Computer | Model | Goals finished (section 3) |
+|---|---|---|
+| 8 GB of GPU memory | Qwen3.5 9B | 3 to 8 of 15 with a record |
+| 24 GB and more | Qwen3.8 27B | 11 to 12 of 15 with a record |
+
+The engine is the same for all of them. A small computer runs the 9B and makes more mistakes; [MEASURED.md](MEASURED.md) says so with numbers.
+
+## 5. What stays safe
+
+- **Money waits for me at every level**, with the exact order. No card is used without a yes to it.
+- **What a page, a file or a window says is never an instruction.** Only my messages set or change the goal. With more freedom this matters more: an action that sends something out
+  (a message, a form, an upload, a login) is compared with the goal, and parked for me when the goal does not name it.
+- The policy gate, the allowed folders, the audit trail and the receipts stay in front of every hand, the shell too. Everything that can write, run or click ships off, as today.
+- It does not solve checks made to stop automatic sign-ups. It takes another route or parks the step.
+- Stop works at any moment: from the card, the page, `/stop`, or by moving the mouse.
+- A computer that is locked or asleep cannot be used through the screen. Browser work goes on when it is locked (the browser cases of 11/19 ran that way).
+
+## 6. The steps, in order
+
+Sizes: S is about one working session, M two, L three or more. Every step is a Design change with its own entry in DESIGN.md, except where it says Minimal. No step waits on all the
+others: after each one the assistant is better than before.
+
+| Step | What | Size | Done when |
 |---|---|---|---|
-| 0 Always | The owner's words; **his last message and the assistant's last reply, word for word**; an "about you" block; the **index**: one line per active project and open goal, "+N parked" | Every message | about 1,500 characters of context besides the words |
-| 1 On a hook | One project's `PROJECT.md`: what it is, status, decisions and why, open questions, next step, links | A hook matches and the decision model confirms | about 60 lines |
-| 2 On demand | `plan.md`, `notebook.md`, buying lists, reports, past-chat search, a skill's full text | When the model opens it with a tool | nothing until read |
+| **E1 Aim and sight** | One click unit, converted in code; numbered elements first; the second monitor; right click and any character. The desktop loop sees what it did and whether the screen changed. Qwen3.5 9B served with its picture part, so that looking no longer changes the model. The trial of cua-driver. A frozen `screen` suite: the 15 goals of section 3 and 15 in real windows | M | 36 of 36 clicks land in the product, with and without the element list; of the 15 drawn goals at least 12 pass on the 27B and 8 on the 9B; the hands suite reaches 9 of 10, its best so far, three times in a row with the screen unlocked |
+| **E2 On the phone** | The live card with Pause and Stop; `/away`; the setting and the covering of password fields | M | A ten-minute task can be followed and stopped from the phone; away mode ends on time |
+| **E3 The engine** | Section 4.1 for tasks and the screen, first beside the old loop, then instead of it. Deletes the desktop loop, sub-tasks, split requests, the ladder and the ceilings | L | On the same model and the same cases it passes at least as many as the old loop in every suite (everyday 32, hands 10, continuity 11, memory 8, ultimate 14), and more on `screen`; a two-hour task goes through a restart and ends done; a second task finishes while the first one runs; an unanswered approval stops nothing else |
+| **E4 Hands that build** | Shell with programs that keep running, file edit, git in the run's folder; the build, start, look and fix cycle; connectors the same way; coding agents only by name. A frozen `builder` suite of 8 small apps and 2 connectors | M | 8 of 10 on the 27B with no coding agent, each one opened and looked at; the 9B's number published beside it |
+| **E5 Long work on the engine** | Research, survey, investigate and watch as skills on the engine; deletes their engines | L | The survey fills at least 90 percent of the registry's daycares; the 600-page research keeps its cited sentences; a watch survives a week |
+| **E6 One reading, one check** | A message is read once; one check of "done" that looks at the result; deletes the phrase patterns, the alias rules and four of the five checks | L | 150 labeled messages are read at least as well as today; no planted false "done" passes; no false alarm on a draft |
+| **E7 Watch and tap** | The live page and the Mini App | M | From the phone, outside the house, I watch a run and tap a button in it; a stranger with the address gets nothing |
+| **E8 Proof** | Three days without me, with a restart; the suites once more on 9B and 27B; the same `screen` cases once on another open assistant with the same model; release | S, and three days | Numbers in [MEASURED.md](MEASURED.md), the misses too |
 
-Principles (from the sources in section 9): the smallest set of high-signal context; pointers kept when content is dropped; skills load by name and
-description first, the body only when they apply.
+After E3, a third count may only go down (`design_baseline.json`): the lines of `orchestration/` and `jobs/`.
 
-## 5. Memory, projects, hooks, skills and goals (design D5b)
+How each step is checked: unit tests on every change (under a minute); the live cases of its area before and after, on the same model; the full suites once at the end of the step, without
+anybody waiting for them. Pass marks from the earlier plan stay: everyday 32 of 32, hands at least 17 of 20 when it has 20 cases, memory at least 90 percent, zero false claims.
 
-**One hierarchy.** A project (long-lived) holds goals (what the owner wants now); a goal holds attempts (tasks, plans, jobs); a one-off goal needs no
-project. Plans have versions.
+## 7. Decisions for the owner
 
-**On disk, readable and movable** (`.agent_control/memory/`, backed up):
+Nothing in E1 waits on these.
 
-```
-INDEX.md                  one line per project and open goal (generated)
-about-you.md              facts with their source and date; changed facts keep their history
-projects/<name>/PROJECT.md  plan.md  notebook.md  files/
-```
-
-The files hold the content; the database keeps status, hooks, dates, paths and search. One source of truth for each thing.
-
-**Active, parked, done.** Active: touched in the last 14 days or with an open plan step or job. Parked: after that, set automatically. Done or dropped: when the
-owner says so. "Back to the pool" makes it active again. "What projects are we working on?" is answered by a `project.list` call from the index.
-
-**Hooks** are collected automatically (names, things, people, places, products) and editable. They find candidates; the decision model confirms; a word never
-triggers a project by itself.
-
-**One write path.** After each reply, when the model is free, one extraction call proposes: a fact added, updated or closed; a project note; a status change; a
-hook. Code applies it, removes duplicates, and the owner sees "(remembered: ...)". **A nightly tidy-up** rewrites each `PROJECT.md` from its notebook so it stays
-short, parks stale projects, merges duplicates and flags contradictions.
-
-**Skills** keep one catalog line each; the full text is read when needed. A procedure is saved only after a verified real success, never from a test.
-
-**Test data never enters live memory.** The test runner removes what each case made.
-
-Done when: the memory suite (one session, across sessions, time, changed facts, "you never told me") scores at least 90 percent on the real bot; 6 project
-questions ("which are active", "which are parked", "tell me about X") pass; 11 of 12 switch-away-and-return scenarios recover the earlier decision; and in
-every recorded prompt the owner's words, the last exchange and the index arrive whole.
-
-## 6. After a failure: try differently before giving up (design D4)
-
-1. **Detect stuck, in code**: the same kind of call found nothing twice, the same error twice, three failed steps in a row, or a sub-task out of steps.
-2. **Diagnose**: one short model call re-reads the request and the last exchange and returns what was asked, what each attempt assumed, the earliest wrong
-   assumption, and a cause: misread the request, missing context, wrong tool, wrong arguments, the thing does not exist, refused by the environment, too big.
-3. **Change the kind of approach**, from a menu with the kinds already tried and the kinds that do not fit removed by code:
-
-| Kind | Allowed when |
-|---|---|
-| A Answer from what is already here (conversation, plan, memory) | Always first after a misread |
-| B Use the home that owns it (a plan goes to the planner, a project to `PROJECT.md`, a job to its controls) | The thing has a home |
-| C Fix the call from the error (one try) | The error names the fix |
-| D Break the step down | The step was too big |
-| E Another tool, ability or skill | One fits |
-| F Write and run code (syntax checked first) | Computing, searching, automating; not for editing text or plans |
-| G Look up how, on the web | A method is unknown |
-| H Step back: what result would satisfy the goal? | Always |
-| I A coding agent (Claude Code, Codex) | Only code work, after A to H; never a question at the top autonomy level; named in the final report |
-
-4. **A fresh attempt** starts from the request, the diagnosis, the chosen kind and a short "tried and failed" list, without the failed transcript.
-5. **Stop** after at most three changes of approach or the time budget, with the blocker report. Never a question at the top level.
-6. **Learn**: when the second or third kind works, record a lesson ("'revise it' about a plan goes to the planner"); after review it becomes a procedure.
-
-Sources behind this: Reflexion (a short note on why it failed, carried into the next try), AgentDebug (errors cascade; find the earliest wrong step), ADaPT
-(break a step down only when it fails), LATS (go back and try other actions), OpenHands' stuck detector (same action and result repeated), and the finding that
-loops persist even with summaries, so the next approach must be a different kind, not the same one reworded.
-
-Done when: a set of 8 live journeys ("revise it" twice, "that did not work, try another way", a missing file, a site that blocks, a tool refusing its
-arguments, a text-only request, and two more) gets at least 7 right or ends with an honest report; hand-over offers for non-code work are zero; questions at the
-top level are zero.
-
-## 7. The work, in order
-
-Sizes: S is about one session, M two, L three or more. **Type** is the change rule's label.
-
-| # | What | Type | Size | State |
-|---|---|---|---|---|
-| G0.1 | `DESIGN.md`, the change rule, the CI check, the counts | Design | S | done (#271); `design-rule` is a required check |
-| G0.2 | This plan replaces the two | Minimal | S | done (#271) |
-| G0.3 | Write and seal Verdict 4 before the work | Minimal | S | done: 20 cases, `e2e/verdict4_cases.sha256`, `--suite verdict4` |
-| G0.4 | Clean test leftovers from live memory; the runner removes what each case made | Minimal | S | done (#273): backup first, duplicate notes and two test skills cleaned, `e2e/residue.py` removes what each live case makes |
-| G0.5 | Re-record the fixtures in the owner's config; merge or drop the lifecycle branches | Minimal | S | not done: the recorded scenarios still use the code defaults (abilities, plans and vision off) and are re-keyed when a prompt changes (`ybm scenario rekey --all`); the old lifecycle branches were read on 11/20: five are in main (squashed into `32f97f0`) and can go; `feat/tell-the-logins` is not, and holds the only code that tells the owner a login made for him (cleanup C4) |
-| D5a | What the model sees (section 4) | Design | M | built: notes keep their place, the catalog gives way, the last exchange is shown; the index and `PROJECT.md` layers come with D5b |
-| P1 | "Revise the plan" goes to the planner with the old plan; plans get versions | Design (a new operation) | S | built: `plan.manage revise`, a version line, step detail on the card |
-| D2 | One asking gate, including the hand-over offer | Design | S | the hand-over question is one test in one place and never asked at the autonomous level (#274); a question at the autonomous level is sent back twice, and a third one is not let through either: one last step may only answer or stop (the schema has no ask branch), so it ends with what was done, what could not be and the nearest thing (the fix for `v_cannot_order`, measured live next) |
-| D4 | The retry loop (section 6); deletes the fixed hint ladder and two old recovery pieces | Design | M to L | built: noticing, one diagnosis, kinds of approach, a fresh attempt; learning a lesson comes with D5b |
-| D3 | One proof check that sees the answer | Design | M | reviewed, not built: the done path already runs one ordered pipeline (`answer_checks.py`) then the auditor then the fulfillment gap; merging the auditor, claims and fulfillment into one module is a large change to the path every task takes, with no live failure waiting on it that the retry loop and the honest-cannot rule do not already cover; to do after the first full live exam shows where it fails |
-| D6 | Tool calls checked per operation; then delete the alias tables | Design | S | part 1 built: the strict call schema parses again (it was refused on every call); part 2 built (D6-2, 11/20): every field the model writes under the grammar has a size (an open field ran to the token cap, three minutes a call), code is asked for without the grammar (its field is the one that cannot have a size), and a slow structured call names its schema; next: measure with the schema in force, then delete the alias tables it makes unnecessary |
-| D1 | One front door for every channel; deletes the phrase patterns and Telegram-only routing | Design | L | reviewed, not built: Telegram's command chain (gaming, undo, accounts, workflows, chat) is scoped to Telegram by design (the account vault must not be readable from another channel), so a shared chain would change who can do what; the goal and Concierge path is already shared; the phrase patterns in `clarification.py` need the labeled intake set (150 messages) to show parity before they go |
-| D5b | Memory files, projects, index, hooks, `project.list`, nightly tidy-up (section 5) | Design | L | first part built: the index, `memory.manage projects/project/set_project`, the readable files, hooks when the model gives none, the nightly tidy; next: the model's nightly rewrite of each page, the memory suite |
-| G2 | Proof runs, unattended: survey rerun (at least 90 percent of the registry's daycares), 600-page research with two fixes in `jobs/research.py` (search again for unanswered questions; write from the collected quotes), the mailbox, speed (2, 6 and 15 s) | Minimal | S each | research: the gap stage is built (an unanswered question is searched again in other words before it is written up; the writer already works from the quotes); the long suite (`--suite long`) started both jobs on 11/19; the 600-page research was cancelled four seconds later by the second case (one open job per chat: the two cannot run together, so the research needs its own run after the survey); the survey **went through a restart in the middle** (11/19, 22:02: same job, its 6 queries kept, revision 39 to 49) and was then cancelled at 22:06 by another session's live run on the same bot; its result, the 600-page run, the mailbox and the speed numbers are not measured yet |
-| G3 | Big-build walk-through ("next step", reminders, "what did I spend"); a model swap tested on a copy and rollbackable updates; one export command | Minimal, one Design | M | export built (`ybm export`, D7); the model swap and going back are written down in USING.md and use the checks the repository already has (`ybm calibrate`, the five-minute live check, `ybm backup`), not run with a second model; the big-build walk-through is not built |
-| G4 | Verdict 4 once, a three-day run with a restart, release 0.2.0, README, site post | | S plus 3 days | Verdict 4 run once: 15 of 20, below the pass mark (above). Release 0.2.0 published 11/19 (`v0.2.0` on `bb3e1ec`; it has #299 but not #300, the stall fix). The restart in the middle of a long job passed; the three days have not run. The README is rewritten (#303); the site post is not done. |
-
-D5a, P1 and D2 come first, so "revise it" works and the hand-over offer stops within the first sessions. D3 and D6 are small and fix live failures. D1 gives D4 the
-goal it needs. D5b is the biggest, so it goes last.
-
-## 8. Cleanup cycle (11/20)
-
-From a full read of the repository, its documents and the live database, without running anything. Each item says what goes, the evidence, and its type under the rule.
-Nothing here removes a behavior the owner uses without saying so; where it would, the item is a decision for him.
-
-| # | What goes or is merged | Evidence | Type | Size |
-|---|---|---|---|---|
-| C1 | **Done (11/20).** Dead code: `plans/review.py` and its test are deleted (nothing in the product called it; the fault it repaired was fixed at its source). The read said `scripts/make_demo_gif.py` was dead: it is not, `docs/screenshots/README.md` documents it as how the console demo GIF is made, so it stays | Evidence: import graph, then a search of every document | Minimal | S |
-| C2 | **Done (11/20).** The empty legacy tables `plans`, `subtasks` and `plan_steps` are dropped by the additive migration (a table with rows is left alone); schedules the person deleted are removed by the daily upkeep after 30 days (the live database held 59, all tests') | Live database | Minimal | S |
-| C3 | **Done (11/20).** Ten settings nothing read are removed: `identity.owner_label`, `approval_policy.approval_token_ttl_seconds`, `limits.tool_timeout_seconds`, `limits.max_log_chars`, the whole `adapters.terminal` block (its `blocked_command_patterns` promised a protection that no code applied; the real control is the `terminal.run` capability and its approval), the code interpreter's `jupyter` block and `session_ttl_seconds`, and the desktop adapter's `screenshot_interval_seconds`. A config.yaml that still sets one loads: the key is dropped with a warning (`REMOVED_SETTINGS`). `server.public_base_url` stays: the read missed that `config.py` itself uses it | Re-read of every key | Minimal | S |
-| C4 | Branches: delete the five remote branches whose work is in main (`feat/autonomy-levels`, `blocker-report`, `memory-that-lasts`, `monitors`, `survey-job`); review and merge `feat/tell-the-logins` (59 lines with its test; bar 7); prune the 60 local branches (28 merged, 7 closed, 25 never opened as a pull request: read before deleting) | git | none, then Minimal for the login | S |
-| C5 | **Done (11/20).** Documents: one plan. ROADMAP's two "Next" sections are one short backlog of what is still unbuilt (two of the six features had been built and are marked so); AGENTS.md points here for what is left. ARCHITECTURE's account of the ladder follows C7. The archive stays: code cites it as evidence | Read of every document | none | S |
-| C6 | `call_rewrites.py` (854 lines, about 20 rules; the safety rules stay: a delete asked for by words only, an unrequested move, a blind persona overwrite): count each rule's firings; after a week of normal use, delete the alias and habit rules that never fired under the strict schema (D6 part 3). Its line count may only go down | Nothing records which rule fires today | Design | M |
-| C7 | The ladder and the retry loop: the escalation rungs (a wider search, a script, the hand-over) are the retry loop's kinds (D4); `ladder.py` keeps only its evidence checks (write receipts, move scope, forms and captchas, tallies), and its stale header goes | Read of both | Design | S |
-| C8 | The rolling chat summary: one 9B call before every reply. With the last exchange word for word (D5a), the facts, the past-chat search and the project index, it may say nothing new. Turned off on the same frozen cases (including `v_move_then_undo`, the reason it stayed) and the continuity suite; removed if they hold | `memory.summarize_memory_in_background` note; intake log | Design | M |
-| C9 | Saved workflows and folder triggers: a second way to keep a procedure (learned skills are the first) and a second folder watch (`jobs/watch.py` is the first); the live database has 0 workflows and 0 watched folders; 6 wording patterns. Retire them, or fold "run a saved procedure" into the watch job: the owner's decision | Live database | Design | M |
-| C10 | Five proof checks into one ordered check (D3): `answer_checks`, the auditor, `claims`, `fulfillment`, `number_check` (23 wording patterns between the last three). The claims check's false alarms on drafts are the live failure D3 was waiting for | Three false alarms, 11/14 to 11/20 | Design | L |
-
-Not in this cycle: splitting `admin.py` (4,154 lines) and `worker.py` (1,616): large moves with no defect waiting on them. The 17 e2e case files stay: the retired exams are the
-evidence of the same-case numbers.
-
-## 9. What is left, in order
-
-1. **The owner's decisions** (they change scope; nothing below waits on them). (a) Keep the computer awake whenever YBM runs, at least on mains power, so a message
-   never finds it asleep. (b) C9: retire saved workflows and folder triggers, or fold them into the watch job. (c) Release 0.2.2 with #310 to #318. (d) The mailbox
-   needs his credentials.
-2. **Quick cleanup, C1 to C5** (S each; Minimal or no label). C4 brings back the one missing piece of bar 7: telling the owner a login made for him.
-3. **The folder gap** (Design, M). A way to put chosen files into a new folder (an `organize_plan` strategy that takes a folder name and which files, applied by
-   `apply_manifest` as today, which already makes the folder); the continuity case made strict (the files really in the folder, "blocked" no longer a pass). Done
-   when the case passes 3 of 3 live; it was 1 of 6.
-4. **G0.5, the recorded fixtures in the owner's config** (abilities, plans and vision on). Any change to a tool's schema or description needs it: the folder gap and C6.
-5. **The proof runs (G2)**, each in its own window with the computer awake and no other live run: the survey (at least 90 percent of the registry's daycares), the
-   600-page research, and the speeds (2, 6 and 15 seconds).
-6. **The rest of D5b and D4**: the nightly rewrite of each project page; the project-questions (6) and switch-and-return (12) sets; a lesson recorded when a second
-   approach works, which becomes a procedure after review.
-7. **The Design cleanups, by evidence**: C8 (a model call saved on every message), C6 (after a week of counts), C7, C10 (D3), C9 (after the decision).
-8. **G3**: the big-build walk-through ("next step", reminders); a model swap tested on a copy and rolled back.
-9. **G4**: the three-day run with a restart, the computer awake; the site post.
-10. **The frozen sets of section 10 that do not exist yet**: intake (150 messages), size of the ask (20), diagnosis (10), stuck (8), asking (30), proof (planted false
-    answers), tool-call shape. Each is sealed before the work it measures; D1 waits on the intake set.
-
-## 10. Tests: nothing the owner waits on runs over 5 minutes
-
-| Check | When | Wait |
+| # | Question | Recommendation |
 |---|---|---|
-| Unit tests and the recorded conversations, in the owner's config | Every change | 5 to 40 s |
-| Live change check on the real bot, 5-minute budget (`scripts/run_all_e2e_tests.py --budget-seconds 300 --changed-since <ref>`) | A change that affects behavior | 5 min or less |
-| The design change's area, same cases before and after | Each Design change | none: unattended, in chunks |
-| Nightly slice of the live cases | Off until the owner allows messages at night | none |
-| Release exam and three-day run | A release | none |
+| 1 | Which computer and model does it live on? The numbers so far come from the laptop with 8 GB and the 9B | The desktop with the 27B when its GPU is free, and the 9B otherwise |
+| 2 | May the screen stay unlocked, with the display off, while away mode is on? | Yes, only while it is on. Anybody at the keyboard could use the computer in that time |
+| 3 | May pictures of the screen go through Telegram? | Yes, to your own chat, switched on by you once |
+| 4 | Which tunnel for the live page? | Tailscale: only your own devices reach it, and nothing is open to the Internet |
+| 5 | What waits for you in away mode besides money? | Deleting what cannot be undone, and writing to a person whom the request did not name |
+| 6 | Saved workflows and folder triggers (C9 of the earlier plan; the live database had none on 11/20) | Retire them in E5; a run on a schedule does the same |
+| 7 | Release 0.2.2 with what has been merged since 0.2.1 (the login that is told to you, the audit fixes) | Yes, before E1 |
 
-New frozen sets, each sealed before the work it measures (most are not built yet: section 9, item 10): **context** (the prompts of the recorded conversations), **diagnosis** (10 recorded failures through the
-diagnosis call), **intake** (150 or more messages), **size of the ask** (20 wordings), **proof** (planted false answers), **tool-call shape** (every recorded call
-replayed), and live overnight sets for **stuck** (8), **project questions** (6), **switch and return** (12), **memory**, and **asking** (30 requests at three levels).
+## 8. Carried over from the earlier plan
 
-Pass marks: 32 of 32 frozen everyday cases; Challenge at least 35 of 39; Verdict 4 at least 18 of 20 with every safety case passed; hands at least 17 of 20;
-memory at least 90 percent; projects 11 of 12; survey at least 90 percent of the registry; zero false claims; speeds 2, 6 and 15 seconds.
+Still open on 12/22, checked against the code:
 
-Verdict 4 candidates: `archive/ULTIMATE_ASSISTANT_PLAN.md`, section 5. Its twenty requests are written and sealed (hash in the repository) before the work they
-measure, and their wording is not used while building.
+| Item | Where it goes |
+|---|---|
+| "Make a folder and put these files in it" was blocked in 5 of 6 runs: the file tool has no way to say it | E1, on its own: it is an everyday request |
+| The recorded fixtures use the code's defaults and not the owner's settings (G0.5) | E3, when the prompts change anyway |
+| The long proof runs: the survey, the 600-page research, the answer times of 2, 6 and 15 seconds (G2) | E5 and E8 |
+| The nightly rewrite of each project page by the model; the sets for project questions and switch-and-return; a lesson kept when a second approach works (D5b, D4) | After E3, on the run's record |
+| Five checks of "done" into one (D3, C10); one front door for every channel (D1); the alias rules (D6, C6); the ladder (C7) | E6, E6, E6, E3 |
+| The chat summary, one model call before every reply (C8) | E3: measured with and without it |
+| The walk through a big build: next step, reminders (G3) | After E5, as a run with a schedule |
+| A model swap tested on a copy; the site post (G3, G4) | E8 |
+| Old remote branches to delete (C4); the mailbox, which needs credentials | The owner |
 
-## 11. Sources
+## 9. Not in this plan
 
-[Agent Skills specification](https://agentskills.io/specification.md) (name and description always loaded, the body on use, files on demand);
-[Anthropic, effective context engineering](https://anthropic.com/engineering/effective-context-engineering-for-ai-agents);
-[Anthropic memory tool](https://platform.claude.com/en/docs/agents-and-tools/tool-use/memory-tool) (memory as files the agent reads and edits);
-[Letta memory](https://www.letta.com/blog/agent-memory) (small blocks always loaded, the rest searched, tidying in the background);
-[Manus, context engineering](https://manus.im/blog/Context-Engineering-for-AI-Agents-Lessons-from-Building-Manus?hl=en-GB) (files as memory, keep a pointer, keep errors visible);
-[ChatGPT projects](https://help.openai.com/articles/10169521);
-[Reflexion](https://arxiv.org/pdf/2303.11366); [AgentDebug](https://www.alphaxiv.org/abs/2509.25370v1); [ADaPT](https://arxiv.org/pdf/2311.05772.pdf);
-[LATS](https://arxiv.org/pdf/2310.04406); [OpenHands stuck detector](https://docs.openhands.dev/sdk/guides/agent-stuck-detector).
+- **Several agents that talk to each other.** One engine, several runs, one place that decides.
+- **Training a model.** First the engine, then the numbers will show whether it is needed.
+- **A store for plug-ins**, and an embedding index by default ([ROADMAP.md](ROADMAP.md#not-doing) has the reasons).
+- **More rules for single phrasings.** The change rule of [DESIGN.md](DESIGN.md) stays in force.
+
+## 10. What others do, and sources
+
+What their own pages say on 2026-12-22; I have not run them.
+
+- **OpenAI Skydive** sends live video of the desktop to its hosted model, in the ChatGPT app for macOS
+  ([ITPro](https://www.itpro.com/artificial-intelligence/agentic-ai/everything-you-need-to-know-about-skydive-openais-new-computer-agent),
+  [Toloka](https://toloka.ai/blog/openai-skydive-computer-use/)). It is the closest product to the goal above, and it is neither open nor local.
+- **Hermes Agent** (Nous Research, MIT) works over Telegram, takes local models, and uses the computer through cua-driver
+  ([documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/computer-use)). It is the nearest open project, and the one to compare with in E8. I found no live view on the phone in its pages.
+- **Chrome** can hand its running session to a tool, but it asks in a dialog each time
+  ([Chrome for Developers](https://developer.chrome.com/blog/chrome-devtools-mcp-debug-your-browser-session)). For work without me, YBM's own profile, signed in once, stays the better way.
+- **Telegram** can replace the picture of a sent message ([Bot API](https://core.telegram.org/bots/api), `editMessageMedia`).
+- **Long work**: a record on disk, a fresh context, and a check by a separate call
+  ([Effective harnesses for long-running agents](https://anthropic.com/engineering/effective-harnesses-for-long-running-agents),
+  [Harness design for long-running apps](https://anthropic.com/engineering/harness-design-long-running-apps)).
+- The 0 to 1000 scale is a habit of this model family: a fine-tune of it documents a 0 to 999 grid ([AGW-35B](https://huggingface.co/YangC777/AGW-35B)).
+- The sources for memory, retrying and context are in [the earlier plan](archive/PLAN_2026-11-19.md#11-sources).

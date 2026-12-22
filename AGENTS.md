@@ -37,6 +37,11 @@ there is [docs/PLAN.md](docs/PLAN.md). Planned behavior is not implemented behav
 - Long and exhaustive work runs by itself as a loop that judges its own result against a measured standard and does more
   until it is good enough or reaches its ceiling, with a time estimate up front and updates along the way.
 - It works a big build with the owner: steps, a bill of materials, what to buy, a schedule, check-ins.
+- It is one engine: it looks at the screen, decides, acts, writes down what happened, and goes on until the goal is reached. A new need is a skill or
+  a hand for that engine, never a second loop or a file for one case. Steps and minutes are check-ins, not the end of a task.
+- It shows its work on the phone, with a picture of the screen while it works, and it takes the next task while one is running.
+- It builds what is missing itself (an app, a script, a connector). A coding agent (Claude Code, Codex, Copilot) is used only when the owner names it, and is
+  never offered.
 - It uses the computer and the web itself: signs in, creates accounts when needed (choosing the username and password,
   storing them, writing a skill for the site, and telling the owner). It does not solve checks built to stop automated
   sign-ups; it takes another route.

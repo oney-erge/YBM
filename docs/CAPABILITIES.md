@@ -23,8 +23,9 @@ flowchart LR
     H -->|approved| X
 ```
 
-Only four capabilities ship enabled: `agent.core` (YBM's own built-in helpers), `telegram.receive`,
-`telegram.send` and `llm.generate`.
+Five capabilities ship enabled: `agent.core` (YBM's own built-in helpers), `telegram.receive`, `telegram.send`,
+`llm.generate`, and `dependencies.install`, which `ability.acquire` uses to fetch a curated add-on (a voice, speech
+recognition, ffmpeg, a vision model). The pip tool that shares that capability stays off (`adapters.dependencies`).
 **Everything else starts off** - including all filesystem, terminal, browser, desktop, and
 network access.
 
@@ -43,9 +44,10 @@ restarting. (Changing a channel's own token does; see [Known limits](ROADMAP.md#
 config that enables only `filesystem.write` keeps working: being allowed to change files implies
 being allowed to look at them.
 
-> "Full access" still does **not** bypass approvals that a tool declares for a specific
-> operation (installing an MCP server, promoting generated code, running generated Python).
-> Those are enforced by the runtime, not by the access mode. See [THREAT_MODEL.md](THREAT_MODEL.md).
+> "Full access" runs that group's calls without asking, critical ones such as desktop control included. It does **not**
+> bypass a payment, or an approval that a tool declares for a specific operation (installing an MCP server, promoting
+> generated code, running generated Python). At the Autonomous level the assistant grants the declared ones itself, on the
+> record; a payment always waits for you. See [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## Tools
 
@@ -72,19 +74,23 @@ approval policy. Adding a source folder to a project never grants that access.
 |---|---|---|
 | `filesystem.manage` | `filesystem.read` for looking, `filesystem.write` for changing | Inspect, search, describe, organize, and rename files inside allowed roots. Builds a manifest first, then applies only approved moves/copies. Rejects path escapes. The read operations (`inspect_folder`, `search`, `read_file`, `organize_plan`, and the other lookups) run under `filesystem.read`, so **Read-only** access genuinely lets it look without being able to change anything; moving, copying, renaming, writing and opening a file need `filesystem.write`. |
 | `workspace.manage` | `filesystem.write` | Per-task workspace under `.agent_control/workspaces/task_<id>`: prepare, write files, materialize a static app, serve it on localhost. |
-| `document.manage` | `filesystem.read` for reading, `filesystem.write` for creating | Inspect/extract documents and summarize PDFs (read), compare supplied documents into an evidence spreadsheet and report, or create and update PowerPoint files (write). The comparison preserves matching passages; it does not manufacture a score or recommendation. |
+| `document.manage` | `filesystem.read` for reading, `filesystem.write` for creating | Inspect/extract documents and summarize PDFs (read), compare supplied documents into an evidence spreadsheet and report, or create Word and Excel files and create and update PowerPoint files (write). The comparison preserves matching passages; it does not manufacture a score or recommendation. |
 | `adapter.factory` | `filesystem.write` | Scaffolds a reviewable adapter proposal when a needed tool doesn't exist. Never auto-loaded. |
 | `code.interpreter` | `terminal.run` | Run or generate-and-run Python. Local subprocess by default; optional Docker sandbox for untrusted code with network off and memory/CPU/pid limits. |
 | `coding.agent` | `terminal.run` | Session-backed Codex, Claude Code, and GitHub Copilot CLI runs with durable session files and restart-safe completion. |
 | `mcp.client` | `terminal.run` | Discover, health-check, and call configured external MCP servers. Can install a new stdio server config. |
 | `browser.open` | `browser.open` | Open URLs, search, summarize pages, inspect tabs, screenshot. |
 | `browser.control` | `browser.control` | Navigate, click, fill forms, close tabs. |
-| `computer.use` | `desktop.control` | Windows-only. `observe` returns a screenshot plus UI tree; `run_goal` runs a bounded mouse/keyboard loop. |
+| `computer.use` | `desktop.control` | Windows-only. `observe` returns a screenshot plus UI tree; `act` does one click, key or text entry; `run_goal` runs a bounded mouse/keyboard loop (8 steps by default). See the limits below. |
 | `vscode.copilot_terminal` | `vscode.write_files` | Queue a Copilot prompt into the VS Code terminal, with a local Copilot CLI fallback. |
 | `vscode.terminal_command` | `vscode.write_files` | Queue a shell command into the VS Code terminal. |
 | `http.request` | `network.http` | Call allowlisted HTTP APIs, injecting vault secrets at call time without logging them. |
 | `web.search` | `network.http` | Search the web and get title/URL/snippet results back as data; the Operator follows up with `http.request` to read a page. Results are treated as untrusted content. |
-| `dependencies.install` | `dependencies.install` | Install allowlisted Python packages into a per-task directory, never the system environment. Installing always asks for approval, whatever the access mode. |
+| `dependencies.install` | `dependencies.install` | Install allowlisted Python packages into a per-task directory, never the system environment. Installing asks for approval in every access mode; at the Autonomous level the assistant grants it itself, on the record. |
+| `ability.search`, `ability.acquire` | `agent.core`, `dependencies.install` | Find out what this machine can do, and fetch a curated add-on that a request needs (files checked against their hash, or a winget or Ollama download). Asks for anything of 500 MB or more and for anything that installs a program. |
+| `image.describe` | `agent.core` | Look at a picture with a vision model through LocalDeploy, after an approval. Off unless `vision.enabled`. |
+| `audio.transcribe` | `agent.core` | Turn an audio file into text. Needs speech recognition, which `ability.acquire` can fetch. |
+| `plan.manage` | `agent.core` | Draft, revise, show, start and update a plan whose steps have an owner. Off unless `plans.enabled`. |
 | `schedule.manage` | `schedule.manage` | Create, list, pause, resume, delete, and run recurring schedules. |
 | `job.manage` | `agent.core` | Start and control work that takes hours, after an approval: `start_research` (up to 1000 pages, a cited report), `start_investigation` (read-only checks of this computer and network to work out why something does not work), `start_survey` (find every one of something in a place, with a source for every value, until new searches stop finding anything new), `start_watch` (a folder, a web page, or a script the assistant wrote and tested, speaking only on a change); `status`, `pause`, `resume`, `stop`. Off unless `jobs.enabled`. |
 | `mail.manage` | `network.http` | The assistant's own mailbox: status, list, read, follow a confirmation link, draft, and send after approval. Off unless `mail.enabled`; the password is read from the vault. |
@@ -101,15 +107,16 @@ approval policy. Adding a source folder to a project never grants that access.
 
 | | Telegram | WhatsApp | Web chat |
 |---|---|---|---|
-| Default | on (needs token) | **off** | on |
+| Default | **off** (turn on, add a token) | **off** | on |
 | Setup | BotFather token + allowlist | QR link a number | none |
 | Text | ✅ | ✅ | ✅ |
 | Slash commands | ✅ | ❌ | ❌ |
-| Inline approve/reject buttons | ✅ | ❌ | ❌ |
+| Inline approve/reject buttons | ✅ | ❌ | ✅ |
 | Voice transcription | ✅ | ❌ | ✅ |
-| File / screenshot delivery | ✅ | ❌ | ❌ |
+| File / screenshot delivery | ✅ | ❌ | ✅ |
 
-Plain-text `approve`, `status`, and `remember that ...` work on every channel.
+Plain-text `approve`, `status`, and `remember that ...` work on every channel. Telegram's `/` menu offers `/status`, `/tasks`, `/stop`,
+`/undo`, `/passwords` (logins it made for you), `/screenshot` and, when plans are on, `/plan`.
 
 ## Not implemented
 
@@ -126,8 +133,12 @@ Plain-text `approve`, `status`, and `remember that ...` work on every channel.
 - `scripts\ybm.ps1` is Windows-only; other platforms use the `ybm` command.
 - `browser.*` sees only Chrome tabs on the configured DevTools debugging port (default `9222`).
   Ordinary Chrome windows launched without it are invisible to the adapter.
-- `computer.use run_goal` needs a local model endpoint that accepts OpenAI-compatible image
-  payloads. Without one, observation still works but action planning fails loudly.
+- `computer.use run_goal` works best with a model endpoint that accepts OpenAI-compatible image payloads. When a picture is
+  refused, it goes on from the window list and the accessibility tree alone.
+- **Clicks are reliable only where Windows describes the app.** With an accessibility tree the model takes the pixel position from
+  it. In a program without one (a game, a remote desktop, some web apps) Qwen3.5 answers on a 0 to 1000 scale, which is used as pixels,
+  so the click lands in the wrong place. Each step also starts without a record of the steps before it. Both are in the
+  first step of [the plan](PLAN.md#6-the-steps-in-order).
 - VS Code terminal stdout capture needs VS Code shell integration; without it the bridge records
   dispatch only.
 - WhatsApp's privacy-preserving **LID** addressing hides some senders' real numbers, and there's

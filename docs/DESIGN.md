@@ -1,7 +1,8 @@
 # How YBM is put together, and the rule for changing it
 
 Written 2026-11-19. This is the map every change is measured against. The plan for what to build is [PLAN.md](PLAN.md); this file says
-**where** each kind of thing lives and **how** a change is allowed to touch it. A home marked (not built) is a decision not to build it yet, with the reason in PLAN.md; everything else exists.
+**where** each kind of thing lives and **how** a change is allowed to touch it. A home marked (not built) is a decision not to build it yet, with the reason in [the earlier plan](archive/PLAN_2026-11-19.md) (D3); everything else exists.
+The item numbers in section 5 (D1 to D7, P1) are from that plan too.
 
 ## 1. Why this file exists
 
@@ -17,13 +18,16 @@ that stops new work from landing outside a home.
 | **Reading a message** (which goal, what it does to it, how big, what is assumed) | `channels/base.py` intake, then `llm/decision.py`, then the Concierge (`llm/classifier.py`), then `orchestration/goal_routing.py` | The phrase patterns in `clarification.py`; Telegram's own pre-routing of gaming, undo, accounts, workflows and chat commands (`channels/telegram.py`); `job_start.py` and `plans/stage.py` goal-guessing; request-fact patterns where tests show the Concierge matches them |
 | **What the model sees** | `orchestration/context.py`: the notes about this person and this moment, in an order of importance, with their own room | The conversation summary and the recent turns (`channels/memory.py`) and skill text pasted whole into the prompt (`abilities/context.py`), until D5b gives them a place |
 | **Asking the person** | `orchestration/autonomy.py` (the levels, the money rule, whether a hand-over may be asked) and the gate in `orchestration/worker.py`: at the autonomous level a question is sent back twice and a third becomes a last step that may only answer | `orchestration/initiative.py` (a sentence in the prompt), `orchestration/asking.py` as a separate path, the hand-over offer in `orchestration/guards.py`, repeated-question recovery in `worker.py` |
-| **Done, and true** | (not built as one module) the done path runs one ordered pipeline: `answer_checks.py`, then the auditor, then the fulfillment gap; merging them is a change to the path every task takes and waits for the first full live exam to show where it fails | `auditor.py`, `claims.py`, `fulfillment.py` keyword checks, `answer_checks.py`, `number_check.py`, `grounding.py`, `plans/review.py`, `page_check.py` |
+| **Done, and true** | (not built as one module) the done path runs one ordered pipeline: `answer_checks.py`, then the auditor, then the fulfillment gap; merging them is a change to the path every task takes and waits for the first full live exam to show where it fails | `auditor.py`, `claims.py`, `fulfillment.py` keyword checks, `answer_checks.py`, `number_check.py`, `grounding.py`, `page_check.py` |
 | **After a failure** | `orchestration/retry.py`: notice it is stuck, diagnose once, change the kind of approach, start the next attempt from a short list of what failed; then the blocker report | The evidence hints of `ladder.py` stay (they are facts about files and forms); `repeats.py` stop rules and the hand-over question for the levels that ask are still separate until D3 and D1 |
 | **Remembering** | `projects_memory.py` and the `memory.manage` tool, with a readable copy under `.agent_control/memory` (`INDEX.md`, `about-you.md`, one `PROJECT.md` per project); the database still holds the notes, hooks and search | The conversation summary, `channels/profile_facts.py`, `channels/memory_learning.py`, `preference_watch.py`, `persona_learning.py`, `projects_memory.py`, `tools/memory_manage.py` |
 | **Turning the model's call into a real call** | `tools/call_schema.py` with the tool's own contract in `tools/contracts.py`, checked per operation | `orchestration/call_rewrites.py` keeps only rules that carry policy; alias tables that only fix the shape of a call are deleted |
 | **Long work** | `jobs/` (one runner, one `Unit`, kinds: research, investigate, watch, survey, monitors) | Nothing: new long work is a new kind of job, not a new loop |
 | **What it can do** | `abilities/` (one index) and `skills/` (procedures) | Nothing: a new capability is a record in the index |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
+
+**Planned, not built:** [PLAN.md](PLAN.md#4-the-design-one-engine) puts the rows "After a failure", "Done, and true" and "Long work", and the loop inside `computer.use`, into one
+engine. Until its step E3 is merged the table above is the rule. From then on "a new kind of job" is no longer the way to add long work: it is a skill and a run.
 
 Objects that already exist are reused, not paralleled: **project** (long-lived), **goal** (one thing wanted now), **plan** (dated steps),
 **job** (background work), **memory fact**, **skill**. A project holds goals; a goal holds attempts (tasks, plans, jobs).

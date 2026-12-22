@@ -107,7 +107,8 @@ docker compose up -d
 docker compose exec ybm ybm admin-url
 ```
 
-`./run.sh docker` (or `.\run.ps1 docker`) does all of this and opens the console for you. Nothing
+`./run.sh docker` (or `.\run.ps1 docker`) builds the image from the checkout instead of pulling it, starts it and opens the console
+for you. Nothing
 needs configuring first: the container generates its admin token and vault key on first start and
 keeps them in the `ybm-state` volume, and `ybm admin-url` prints a link that opens the console
 already signed in. The first-run setup writes `config/config.yaml` on the host. To use a cloud
@@ -311,6 +312,12 @@ Use service scripts under `scripts/services/` directly only when debugging one p
 | `.agent_control/coding_sessions` | Coding-agent session state |
 | `.agent_control/adapters` | Generated adapter proposals, never auto-loaded |
 | `.agent_control/whatsapp_auth` | WhatsApp linked-device credentials |
+| `.agent_control/browser/chrome-profile` | The Chrome profile YBM uses, with the sign-ins made in it |
+| `.agent_control/secrets/vault.json` | Encrypted secrets and the logins it made |
+| `.agent_control/memory` | Readable copies of what it remembers and of each project |
+| `.agent_control/jobs`, `.agent_control/monitors` | Reports of long jobs, and the scripts its monitors run |
+| `.agent_control/skills`, `.agent_control/inbox` | Skills you add or it learns, and files you sent it |
+| `.agent_control/backups`, `.agent_control/exports` | Output of `ybm backup` and `ybm export` |
 
 All of these paths are private and ignored by Git. Use
 [DATABASE_INSPECTION.md](DATABASE_INSPECTION.md) to inspect or prune database state.

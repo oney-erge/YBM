@@ -48,6 +48,14 @@ erDiagram
 | `schedules` | Recurring job definitions |
 | `memory_facts` | Structured facts with category, confidence, provenance |
 | `task_signals` | Pause/cancel/resume signals |
+| `goals` | What a person wants, with each attempt (task or job) and what was declined |
+| `background_jobs` | Long jobs (research, survey, investigation, watch) and their saved state |
+| `project_plans`, `project_plan_steps` | Plans and their steps |
+| `projects`, `project_notes` | Projects and their notebooks |
+| `episodes` | What was said and answered, for searching past chats |
+| `workflows` | Completed tasks saved as reusable workflows |
+| `folder_watch_files` | Files a folder trigger has seen |
+| `coding_session_notifications` | Which coding-agent progress messages were sent |
 
 Start with `tasks`, `tool_invocations`, and `audit_events` - that trio explains almost any run.
 For a single task, `ybm trace-task <task_id>` is faster than reading tables by hand.

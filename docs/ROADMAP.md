@@ -2,8 +2,8 @@
 
 What is built, what is next, what is deliberately not on the list, and the limits that exist today.
 
-[PLAN.md](PLAN.md) is the one plan: what the assistant must do, where it stands, what failed on the real bot, and the work in order, from the memory that holds
-projects to retrying differently before it gives up. [DESIGN.md](DESIGN.md) says where each kind of thing lives and how a change may touch it. The earlier plans
+[PLAN.md](PLAN.md) is the one plan: what the assistant must do, what stops it today, and the work in order, from a click that lands to one engine that keeps working
+until the goal is reached. [DESIGN.md](DESIGN.md) says where each kind of thing lives and how a change may touch it. The earlier plans
 are in [archive/](archive/). The feature list below remains the broader backlog; proposed behavior in a plan is not yet an implemented capability.
 
 The spine every item serves:
@@ -63,7 +63,7 @@ And the three jobs that have to be excellent:
 
 ## Backlog: proposed, not built
 
-What is left to build, in order, is [PLAN.md](PLAN.md#9-what-is-left-in-order). This list is the broader backlog of features that make YBM useful every week: proposed, not
+What is left to build, in order, is [PLAN.md](PLAN.md#6-the-steps-in-order). This list is the broader backlog of features that make YBM useful every week: proposed, not
 implemented. Prioritize a complete user outcome and measure repeat use after a real task. The differentiator to validate is a local work system that keeps project
 instructions, produces reviewable deliverables, and repeats successful work with receipts.
 
@@ -75,14 +75,14 @@ instructions, produces reviewable deliverables, and repeats successful work with
 | 4 | **Explicit browser/file handoff:** act on exactly what the user selected. | Show the selected tab or file, capture its identity and context, detect stale selections, and confirm destinations before consequential actions. Generic browser control is not this workflow. |
 
 Built since this list was written (11/20): **recoverable file work**, where `/undo` and the console's Undo button restore a move, with the manifest kept; **reviewed project memory**,
-in part, where projects, their notes, hooks and readable files exist and are answered from an index ([PLAN.md](PLAN.md#5-memory-projects-hooks-skills-and-goals-design-d5b)); what is
+in part, where projects, their notes, hooks and readable files exist and are answered from an index ([the earlier plan, section 5](archive/PLAN_2026-11-19.md)); what is
 missing is asking before a correction is retained.
 
 Ship each vertical slice with a short guided example and a real-stack integration test. Track time to first usable artifact, verified completion, corrections per task, repeat
 workflow use, and retained weekly users. Do not use tool count or a scripted demo as evidence that users will prefer YBM.
 
 Proof, still open: **screenshots as evidence** (capture the screen before and after a consequential browser or desktop action and attach it to the receipt; today that work leaves
-no visual record), and **check the goal, do not infer it** (`fulfillment.py` still infers success from the wording; PLAN.md D3 is the change). Smaller and real: a WhatsApp card in
+no visual record), and **check the goal, do not infer it** (`fulfillment.py` still infers success from the wording; [PLAN.md](PLAN.md) E6 is the change). Smaller and real: a WhatsApp card in
 Settings (QR pairing and the allowlist), and a human clean-machine pass of the installers on Windows, macOS, and Linux.
 
 ## Not doing
@@ -90,8 +90,8 @@ Settings (QR pairing and the allowlist), and a human clean-machine pass of the i
 - **An embedding stack by default.** Start project retrieval with explicit corrections and provenance.
   Add semantic retrieval only when measured recall failures justify its dependency and resource cost.
 - **Multi-agent runtimes** (gateways, swarms, agent-to-agent). Feature competition; none of it makes the
-  three jobs better. `delegate` stays a bounded inner loop. Splitting one request into parts that run one after another, each in its
-  own bounded sub-loop (see Built), is not this: there is no second agent, no gateway, and one place that decides.
+  three jobs better. Splitting one request into parts that run one after another, each in its own bounded sub-loop (see Built), is not
+  this: there is no second agent, no gateway, and one place that decides. The plan folds those parts into the one engine (E3).
 - **A plugin marketplace.** If extensibility becomes a priority, the differentiated answer is the
   existing `adapter.factory`: "I do not know how to operate your application. I generated a connector.
   Here is exactly what it will access. Tests pass. Install it?" A hosted registry is a network-effects
@@ -141,13 +141,19 @@ Git history and [archive/](archive/), not here.
   Telegram voice note have not been transcribed end to end in the release environment.
 - WhatsApp's sidecar imports and health are checked, but live QR pairing and send/receive need a real
   account.
-- The credentialed live E2E suite (28 Telegram-driven cases under `e2e/`) is separate from deterministic
-  CI. It is not run in CI and no recent pass rate is recorded, so the deterministic scenario tier is the
-  trustworthy signal meanwhile.
+- The live suites under `e2e/` need a Telegram account and a model, so CI does not run them. Their last pass rates are from
+  19 and 20 November 2026 ([MEASURED.md](MEASURED.md)); the changes since then have only the deterministic suite behind them.
 
 ### Product limitations
 
 - Desktop observation/control and computer-use actions are Windows-only.
+- In a program that gives Windows no list of its elements, desktop clicks miss: Qwen3.5 answers on a scale of 0 to 1000 and the answer is used as pixels.
+  Measured on 2026-12-22: 0 of 18 land, and 18 of 18 when the prompt states the scale and the code converts it ([PLAN.md](PLAN.md#3-what-i-measured-on-1222), step E1).
+- A desktop goal keeps no record of its own earlier steps, so it can repeat one, or say that it is done when it is not (E1).
+- A task ends at 12 steps or 10 minutes, whichever comes first; only jobs (research, survey, investigation, watch) run longer (E3).
+- YBM can write files, show a static page and run one Python script for a minute. It has no shell, no way to edit a part of a file and no program that keeps running
+  while it is tested, so an app beyond that needs a coding agent today (E4).
+- One task that waits for an approval holds every background job until it is answered or expires (E3).
 - A receipt's "left the machine" line covers the browser and HTTP tools (`operation_egress`). Web search, MCP servers, coding agents,
   dependency installs and calls to a cloud model reach the network without appearing in it.
 - A bare "no" to an open yes/no question cancels the task, unless "no" is one of the offered answers or declines a pending offer.
