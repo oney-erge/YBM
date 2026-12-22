@@ -152,7 +152,8 @@ until it is done and checked, the owner stops it, it is truly blocked, or the ow
 
 ### 4.2 Hands
 
-A tool does one thing and returns. No tool has a loop or a model call of its own.
+A tool does one thing and returns. No tool has a loop of its own or decides what to do next. One has a model call: `document.manage` `ask_each` puts the same small
+question to every file or page of a request and lets code make the table, because no context holds twenty letters at once.
 
 | Hand | What it does | Today |
 |---|---|---|

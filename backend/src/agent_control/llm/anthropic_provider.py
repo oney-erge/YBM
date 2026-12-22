@@ -179,6 +179,7 @@ class AnthropicProvider:
         self.last_model = self.profile.model
         self.last_started_at = started_at
         self.last_latency_ms = (time.monotonic() - start) * 1000
+        self.last_finish_reason = "length" if getattr(message, "stop_reason", None) == "max_tokens" else getattr(message, "stop_reason", None)
         try:
             self.last_response_text = self._first_text(message)
         except ValueError:

@@ -262,6 +262,21 @@ no longer hold when `allow_commands` lets a program run commands anyway. **What 
 hand over to Claude Code with its question, buttons, metadata and budget; `ladder.exhausted`; the replacement of the model's own manifest and the move and offer checks in `call_rewrites.py`
 (19 lines fewer). `delegate` stays as a tool the model may call. **Measured.** Unit tests (`test_work_order.py`, `test_keeps_going.py`, `test_proof.py`). Live comparison: @@LIVE@@
 
+### E3.3. One question to each of many (2026-12-22)
+
+**What failed.** Seven of the jobs the 9B missed in the first run of the delivery suite were the same job: twelve receipts, twenty letters, eight meeting notes, fourteen member
+pages, five shops. It read them one after another until the first ones were gone, and wrote the table from memory: rows dropped, rows made up ("Shop A"), twice said to be done.
+A program cannot do it either, because the files say it in sentences. **Home.** "What it can do": `document.manage`, which already reads every kind of document, with the module
+`tools/ask_each.py`. **What it adds.** The operation `ask_each`: a folder, files, web pages, or the pages a web page links to; one question; the columns. Each file is put to the
+model alone, under a grammar with the names of the columns, and each row starts with the words it is taken from, which code looks for in the file (asked once more when they are
+not there, then said). Code sorts, adds up, writes the table (CSV or a workbook) and a second one with the file of each row, for a program that moves them. Answers are kept by the
+content of the file, so the same call goes on after a stop. A page is read through the adapter of `http.request`, with its host and redirect checks, and only where that tool needs
+no approval. The ladder points to it once, when a third file of one folder or page of one site has been opened. Beside it, from the same traces: the same error three times with a
+success between counts as stuck (`retry.py`; 130 steps of write, fail, write, fail); `launch_static` says when a program lies in the folder that it does not run (launched sixteen
+times); a JSON answer comes with its status and with its lists counted by code (26 said for 27), and without white space. **What it replaces and deletes.** Nothing. It is the one
+model call inside a hand, and bounded: one question, one file, rows of the columns asked for (PLAN.md section 4.2). **Measured.** Unit tests (`test_ask_each.py`). Live:
+@@EACH@@
+
 ### S1. What a third review broke (2026-12-22)
 
 **What failed.** A review that tried to break the rules of E1, E2, E4 and E7 got through: a purchase click could be approved from a card that showed only the model's own goal;

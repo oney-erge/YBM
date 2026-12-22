@@ -381,3 +381,29 @@ def test_what_is_kept_of_a_long_result_says_that_it_was_cut() -> None:
     assert kept_output("short") == "short" and kept_output("") is None and kept_output(None) is None
     kept = kept_output("x" * (KEPT_CHARS + 250))
     assert kept.startswith("x" * KEPT_CHARS) and "250 more characters are not shown" in kept
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_was_cut_off_at_the_token_cap_is_not_made() -> None:
+    """Live 12/22: a run-away program was closed by the JSON repair and run as if it were whole."""
+    cut = OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="code.interpreter", tool_input={"operation": "run_python", "code": "rows = [1, 1, 1"})
+    whole = OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="code.interpreter", tool_input={"operation": "run_python", "code": "print(1)"})
+
+    class Provider:
+        def __init__(self, decisions, reasons) -> None:
+            self.left, self.prompts = list(zip(decisions, reasons, strict=True)), []
+
+        async def generate_structured(self, system, user, output_model, **_kwargs):
+            self.prompts.append(user)
+            decision, self.last_finish_reason = self.left.pop(0)
+            return decision
+
+    provider = Provider([cut, whole], ["length", "stop"])
+    decision = await OperatorLoopService(provider).decide("count the rows", "", [])
+    assert decision is whole and "cut off" in provider.prompts[1] and "cut off" not in provider.prompts[0]
+
+    with pytest.raises(ValueError, match="cut off"):  # the caller then takes another way (reply_unreadable)
+        await OperatorLoopService(Provider([cut] * 3, ["length"] * 3)).decide("count the rows", "", [])
+
+    said = OperatorDecision(action=OperatorAction.DONE, final_answer="There are 12 rows, and")
+    assert await OperatorLoopService(Provider([said], ["length"])).decide("count the rows", "", []) is said

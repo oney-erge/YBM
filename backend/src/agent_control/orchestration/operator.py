@@ -15,11 +15,18 @@ from agent_control.llm.providers import LLMProvider
 from agent_control.orchestration import retry
 from agent_control.orchestration.check_entries import CHECK_ENTRY_CHECK_IN
 from agent_control.prompts import prompt_text, render_prompt
-from agent_control.schemas import OperatorDecision
+from agent_control.schemas import OperatorAction, OperatorDecision
 from agent_control.task_inbox import NOTE_ENTRY_NAME
 
 
 OPERATOR_SYSTEM_PROMPT = prompt_text("base/operator_system.md")
+
+#: Live 12/22: a program that repeated itself to the token cap was closed by the JSON repair and run, three times, each a "syntax error" of its own.
+CUT_OFF = (
+    "The reply was too long and was cut off, so the call in it is not whole and was not made. Reply again and much shorter. A long text or program does not fit in one "
+    "call: write its first part, then add the rest with further calls, or describe what the program must do (code.interpreter generate_and_run with an objective)."
+)
+_FINISHED_IN_WORDS = frozenset({OperatorAction.DONE, OperatorAction.ASK_USER, OperatorAction.BLOCKED})  # words that stop early are still words
 
 _MAX_HISTORY_ENTRIES = 12  # bound the prompt; older entries are summarized away
 _MAX_HISTORY_PROMPT_CHARS = 9_500
@@ -119,6 +126,8 @@ class OperatorLoopService:
                 self.last_started_at = getattr(provider, "last_started_at", None)
                 self.last_latency_ms = getattr(provider, "last_latency_ms", None)
                 self.last_fallback_used = getattr(provider, "last_fallback_used", False)
+                if getattr(provider, "last_finish_reason", None) == "length" and candidate.action not in _FINISHED_IN_WORDS:
+                    raise ValueError(CUT_OFF)
                 return candidate
             except (ValueError, ValidationError) as exc:
                 last_error = exc
