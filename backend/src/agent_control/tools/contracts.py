@@ -996,6 +996,7 @@ class CodeInterpreterEditFileInput(_RunFolderInput):
 class CodeInterpreterReadFileInput(_RunFolderInput):
     operation: Literal["read_file"] = "read_file"
     path: str = Field(min_length=1)
+    from_line: int = Field(default=1, ge=1)
 
 
 class CodeInterpreterRunCommandInput(_RunFolderInput):

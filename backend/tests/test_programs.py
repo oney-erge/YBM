@@ -112,3 +112,22 @@ def test_the_catalog_offers_the_build_operations_only_with_the_setting_and_asks_
     assert set(BUILD_OPERATIONS) <= set(on.operations) and "start_program" in on.description
     assert {"run_command", "start_program"} <= set(on.approval_required_operations)
     assert "write_file" not in on.approval_required_operations
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_the_name_of_a_program_and_reads_a_long_file_a_part_at_a_time(tmp_path) -> None:
+    adapter = _adapter(tmp_path)
+    await _step(adapter, "write_file", path="long.txt", content="".join(f"line {number}\n" for number in range(1, 401)))
+
+    first = await _step(adapter, "read_file", path="long.txt")
+    seen = first.output["terminal_output"][0]["content"]
+    assert "lines 1-" in seen and "of 400 (from_line " in seen and len(seen) < 2_000 and "line 1\n" in seen
+    later = await _step(adapter, "read_file", path="long.txt", from_line=390)
+    assert "lines 390-400 of 400:" in later.output["terminal_output"][0]["content"]
+
+    started = await _step(adapter, "start_program", command=f"{PYTHON} -c \"print('up')\"")
+    name = started.output["summary"].split()[1]
+    try:
+        assert f"Program {name} " in started.output["terminal_output"][0]["content"]
+    finally:
+        await _step(adapter, "stop_program", program=name)
