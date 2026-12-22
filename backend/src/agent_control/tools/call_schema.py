@@ -111,29 +111,37 @@ def _filled(field: dict[str, Any]) -> dict[str, Any]:
     return {least: 1, **kept} if least else kept
 
 
-def _tool_branches(definition: ToolDefinition) -> list[dict[str, Any]]:
-    """One branch per operation (or one for a tool that has none), each a complete ``call_tool`` decision."""
+def _tool_branches(definition: ToolDefinition, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    """One branch per operation (or one for a tool that has none), each a complete ``call_tool`` decision. What each takes goes into ``arguments`` once, under its name."""
     if definition.operation_schemas:
         pairs: list[tuple[str | None, Any]] = list(definition.operation_schemas.items())
     elif shared := getattr(definition.input_schema, "OPERATIONS", None):
         pairs = [(operation, definition.input_schema) for operation in definition.operations or shared if operation in shared]
     else:
         pairs = [(None, definition.input_schema)]
-    return [
-        {
+    branches = []
+    for operation, model in pairs:
+        name = f"{definition.name}.{operation}" if operation else definition.name
+        arguments[name] = _arguments_schema(model, operation)
+        branches.append({
             "type": "object",
             "properties": {
                 "action": {"const": OperatorAction.CALL_TOOL.value},
                 "reasoning": {"type": "string"},
                 "tool_name": {"const": definition.name},
-                "tool_input": _arguments_schema(model, operation),
+                "tool_input": {"$ref": f"#/$defs/{name}"},
                 "risk_level": _risk_levels(),
             },
             "required": ["action", "tool_name", "tool_input"],
             "additionalProperties": False,
-        }
-        for operation, model in pairs
-    ]
+        })
+    return branches
+
+
+def _one_of_several(branch: dict[str, Any]) -> dict[str, Any]:
+    """A call as one of several made at once: the same tool, operation and arguments as when it is made alone."""
+    fields = {name: branch["properties"][name] for name in ("tool_name", "tool_input", "risk_level")}
+    return {"type": "object", "properties": fields, "required": ["tool_name", "tool_input"], "additionalProperties": False}
 
 
 def _risk_levels() -> dict[str, Any]:
@@ -149,18 +157,18 @@ def operator_response_schema(
     """The schema the Operator's reply must satisfy.
 
     ``tool_names`` narrows the callable tools (default: every enabled tool) and ``actions`` narrows the kinds of reply
-    (default: all of OperatorAction), for the steps where only some may be taken. The shapes of
-    ``call_tools_parallel`` and ``delegate`` stay loose: a tool name from the list, any arguments.
+    (default: all of OperatorAction), for the steps where only some may be taken. Several calls at once are held to the
+    same arguments as one: while they were not, a small model used that reply for calls that were refused (12/22: five
+    ask_each calls in one task, every one with a field that does not exist or a text where a list belongs).
     """
     wanted = None if tool_names is None else set(tool_names)
     usable = [d for d in definitions if d.enabled and (wanted is None or d.name in wanted)]
     allowed = {action.value for action in OperatorAction} if actions is None else set(actions)
     names = sorted(d.name for d in usable)
 
-    branches: list[dict[str, Any]] = []
-    if OperatorAction.CALL_TOOL.value in allowed:
-        for definition in usable:
-            branches.extend(_tool_branches(definition))
+    arguments: dict[str, Any] = {}
+    calls = [branch for definition in usable for branch in _tool_branches(definition, arguments)]
+    branches: list[dict[str, Any]] = list(calls) if OperatorAction.CALL_TOOL.value in allowed else []
     if OperatorAction.CALL_TOOLS_PARALLEL.value in allowed and names:
         branches.append(
             {
@@ -171,11 +179,8 @@ def operator_response_schema(
                     "parallel_calls": {
                         "type": "array",
                         "minItems": 2,
-                        "items": {
-                            "type": "object",
-                            "properties": {"tool_name": {"enum": names}, "tool_input": {"type": "object"}},
-                            "required": ["tool_name"],
-                        },
+                        "maxItems": 8,
+                        "items": {"anyOf": [_one_of_several(call) for call in calls]},
                     },
                 },
                 "required": ["action", "parallel_calls"],
@@ -213,7 +218,7 @@ def operator_response_schema(
                 "additionalProperties": False,
             }
         )
-    return {"anyOf": branches}
+    return {"$defs": arguments, "anyOf": branches} if arguments else {"anyOf": branches}
 
 
 class CachedOperatorSchema:

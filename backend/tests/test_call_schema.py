@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from typing import get_args
 
@@ -42,6 +43,10 @@ def accepts(schema: dict, reply: dict) -> bool:
     return jsonschema.Draft202012Validator(schema).is_valid(reply)
 
 
+def arguments_of(schema: dict, branch: dict) -> dict:
+    return schema["$defs"][branch["properties"]["tool_input"]["$ref"].removeprefix("#/$defs/")]
+
+
 def call(tool: str, **arguments) -> dict:
     return {"action": "call_tool", "tool_name": tool, "tool_input": arguments}
 
@@ -56,7 +61,7 @@ def test_every_enabled_operation_has_exactly_one_branch(registry, schema) -> Non
         found = branches[definition.name]
         per_operation = definition.operation_schemas or getattr(definition.input_schema, "OPERATIONS", {})
         if per_operation:
-            operations = [b["properties"]["tool_input"]["properties"]["operation"]["const"] for b in found]
+            operations = [arguments_of(schema, b)["properties"]["operation"]["const"] for b in found]
             assert sorted(operations) == sorted(set(per_operation) & set(definition.operations or per_operation)), definition.name
         else:
             assert len(found) == 1, definition.name  # a tool whose operations are not described one by one is one branch
@@ -108,8 +113,9 @@ def test_the_tool_itself_refuses_a_call_without_what_the_operation_needs(registr
 
 
 def test_the_schema_stands_alone(schema) -> None:
-    text = json.dumps(schema)
-    assert "$ref" not in text and "$defs" not in text
+    # Every reference is to something the schema brings itself, and none stands inside another (a model's own definitions would point at the wrong document).
+    assert set(re.findall(r'"\$ref": "([^"]*)"', json.dumps(schema))) == {f"#/$defs/{name}" for name in schema["$defs"]}
+    assert "$ref" not in json.dumps(schema["$defs"])
 
 
 def test_each_branch_takes_exactly_the_fields_the_operations_model_has(registry, schema) -> None:
@@ -119,13 +125,13 @@ def test_each_branch_takes_exactly_the_fields_the_operations_model_has(registry,
         for operation, model in definition.operation_schemas.items():
             branch = next(
                 b for b in schema["anyOf"]
-                if b["properties"]["tool_name"].get("const") == definition.name
-                and b["properties"]["tool_input"].get("properties", {}).get("operation", {}).get("const") == operation
+                if b["properties"].get("tool_name", {}).get("const") == definition.name
+                and arguments_of(schema, b).get("properties", {}).get("operation", {}).get("const") == operation
             )
             if model.OPERATIONS:
                 continue  # held to its own lists, see the test above
             fields = set(model.model_json_schema().get("properties", {})) | {"operation"}
-            arguments = branch["properties"]["tool_input"]
+            arguments = arguments_of(schema, branch)
             assert set(arguments["properties"]) == fields, (definition.name, operation)
             assert set(model.model_json_schema().get("required", [])) <= set(arguments["required"])
             assert arguments["additionalProperties"] is False
@@ -139,6 +145,23 @@ def test_the_calls_that_failed_live_cannot_be_written(schema) -> None:
     assert not accepts(schema, call("filesystem.manage", operation="list_directory", path="C:/notes"))
     assert not accepts(schema, call("code.interpreter", operation="run_python", script="print(1)"))  # the field is `code`
     assert not accepts(schema, call("done", final_answer="The total is 611."))  # a finish is not a tool
+
+
+def test_several_calls_at_once_are_held_to_the_same_arguments_as_one(schema) -> None:
+    """Live 12/22 ("letters"): every ask_each of the task was one of several calls, where any arguments were allowed, and every one was refused."""
+    def several(*calls: dict) -> dict:
+        return {"action": "call_tools_parallel", "parallel_calls": [{"tool_name": one["tool_name"], "tool_input": one["tool_input"]} for one in calls]}
+
+    look = call("filesystem.manage", operation="inspect_folder", root="C:/letters")
+    ask = call("document.manage", operation="ask_each", source_paths=["C:/letters"], question="Who, and how many?", columns=["name", "people"])
+    assert accepts(schema, several(look, ask))
+    for wrong in (
+        {**ask["tool_input"], "source_paths": "C:/letters"}, {**ask["tool_input"], "question": {"columns": ["name"], "rules": ["Count them."]}},
+        {**ask["tool_input"], "rules": ["Count them."]}, {"operation": "ask_each", "source_paths": ["C:/letters"], "columns": ["name"]},
+    ):
+        assert not accepts(schema, several(look, {"tool_name": "document.manage", "tool_input": wrong})), wrong
+    assert not accepts(schema, several(look))
+    assert not accepts(schema, several(*[look] * 9))  # eight names it has not read are guesses
 
 
 def test_correct_calls_are_accepted(schema) -> None:
