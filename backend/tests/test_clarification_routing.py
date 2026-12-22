@@ -149,14 +149,9 @@ async def test_shadow_mode_never_uses_model_opinion_to_route(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_declining_handoff_and_an_offered_no_are_answers_not_cancellation(tmp_path):
+async def test_an_offered_no_is_an_answer_and_not_a_cancellation(tmp_path):
     repos, audit = make_repos(tmp_path)
-    conversation, task = _waiting(repos)
-    task = repos.tasks.update_metadata(task.id, {**task.metadata, "claude_code_offer": {"state": "pending",
-                                                                                         "question": "Which casting library?"}},
-                                       TaskStatus.CLARIFYING)
-    answer = await route_clarifying_reply(repos, audit, _message("No, you do it"), conversation, None)
-    assert "resuming" in answer.text and repos.tasks.get(task.id).metadata["clarification_answer"] == "No, you do it"
+    conversation = repos.conversations.get_or_create(ChannelType.TELEGRAM, "42")
     second = repos.tasks.create("Choose a setting", conversation_id=conversation,
                                 metadata={"clarifying_question": "Enable it?", "clarifying_options": ["Yes", "No"]})
     repos.tasks.update_status(second.id, TaskStatus.CLARIFYING)

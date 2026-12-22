@@ -23,7 +23,7 @@ from agent_control.schemas import (
     TaskStatus,
 )
 from agent_control.tools.registry import build_tool_registry
-from helpers import make_repos
+from helpers import NO_OTHER_WAY, make_repos
 
 
 class _Defn:
@@ -222,7 +222,7 @@ async def test_when_everything_is_on_a_block_gets_no_access_hint(tmp_path) -> No
         adapters={"x": StaticToolAdapter({})}, tool_definitions={},
     )
     worker = TaskWorker(repos, audit, executor=executor, operator=_Operator([OperatorDecision(action=OperatorAction.BLOCKED)]))
-    task = repos.tasks.create("impossible")
+    task = repos.tasks.create("impossible", metadata=NO_OTHER_WAY)
 
     result = await worker.process_task(task.id)
 

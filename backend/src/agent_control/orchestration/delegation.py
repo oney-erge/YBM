@@ -26,6 +26,7 @@ from agent_control.orchestration.task_record import (
     effective_operator_risk,
     is_background_external_tool_result,
     normalization_history_fields,
+    kept_output,
     tool_output_text,
 )
 from agent_control.schemas import (
@@ -199,7 +200,7 @@ class DelegationStage:
             entry = {
                 "tool_name": tool_name, "input": tool_input,
                 "status": result.status.value,
-                "output_summary": output_text[:2000] if output_text else None,
+                "output_summary": kept_output(output_text),
                 "error": result.error_message,
                 "parallel": True, "origin": batch_origin,
                 "request_id": result.request_id,
@@ -475,7 +476,7 @@ class DelegationStage:
             sub_history.append({
                 "tool_name": tool_name, "input": tool_input,
                 "status": result.status.value,
-                "output_summary": output_text[:2000] if output_text else None,
+                "output_summary": kept_output(output_text),
                 "error": result.error_message,
                 "step_id": sub_step_id,
                 **normalization,

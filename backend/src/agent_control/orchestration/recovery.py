@@ -2,7 +2,10 @@
 is asked, and how orphaned tasks are reconciled on start."""
 from __future__ import annotations
 
+import os
+import platform
 from typing import Any
+from uuid import uuid4
 
 from agent_control.schemas import (
     AuditEventType,
@@ -19,6 +22,31 @@ from agent_control.storage.audit import AuditLogger
 from agent_control.storage.repositories import (
     Repositories,
 )
+from agent_control.supervisor import pid_alive
+
+#: The workers of this process, and whether each is still running.
+_HERE: dict[str, bool] = {}
+
+
+def new_worker_id() -> str:
+    """A worker's name in the claims it makes. It says which process on which computer made it, so that the next start can tell a dead owner from a slow one."""
+    worker_id = f"worker-{platform.node() or 'here'}-{os.getpid()}-{uuid4().hex[:12]}"
+    _HERE[worker_id] = True
+    return worker_id
+
+
+def worker_left(worker_id: str) -> None:
+    _HERE[worker_id] = False
+
+
+def worker_is_gone(worker_id: str) -> bool:
+    """Whether the worker that made a claim cannot be running any more. False when that cannot be told: the claim then ends by itself, as it always did."""
+    host, _, rest = worker_id.removeprefix("worker-").rpartition("-")[0].rpartition("-")
+    if not rest.isdigit() or host != (platform.node() or "here"):
+        return False
+    if int(rest) == os.getpid():
+        return not _HERE.get(worker_id, False)
+    return not pid_alive(int(rest))
 
 
 def in_flight_is_ambiguous(in_flight: dict[str, Any]) -> bool:
@@ -150,9 +178,11 @@ def reconcile_orphaned_tasks(
     """Reconcile unclaimed or expired active tasks from their saved evidence.
 
     Unexpired claims are left alone and eligibility is rechecked in the write
-    transaction. Expiry alone does not establish that the old owner stopped.
+    transaction. Expiry alone does not establish that the old owner stopped. A claim whose owner is known to have stopped (`worker_is_gone`) ends now: after a
+    restart the work goes on at once instead of when the claim would have run out, twelve minutes later.
     """
 
+    repositories.tasks.end_claims_of([owner for owner in repositories.tasks.claim_owners() if worker_is_gone(owner)])
     total = 0
     cursor = 0
     while True:

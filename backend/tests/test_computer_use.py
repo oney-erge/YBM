@@ -221,3 +221,15 @@ def test_computer_use_summary_cleanup_handles_fenced_json() -> None:
         _clean_summary_text('```json\n{"status":"complete","description":"Desktop is visible."}\n```')
         == "Desktop is visible."
     )
+
+
+def test_an_element_number_is_offered_only_when_there_is_a_list_of_elements() -> None:
+    """GPU slot 2 (12/22): with no list the prompt still showed {"element": 3}, and the 9B answered an element number 18 times of 18."""
+    from agent_control.prompts import render_prompt
+    from agent_control.tools.computer_use import _CLICK_A_POINT, _CLICK_AN_ELEMENT
+
+    def prompt(click):
+        return render_prompt("tasks/computer_use_decision.md", objective="o", click=click, history="", notes="", observation="{}")
+
+    assert '"element"' in prompt(_CLICK_AN_ELEMENT) and '"element"' not in prompt(_CLICK_A_POINT)
+    assert '"x"' in prompt(_CLICK_A_POINT) and "0 to 1000" in prompt(_CLICK_A_POINT)

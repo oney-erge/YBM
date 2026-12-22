@@ -280,7 +280,7 @@ def test_format_history_caps_large_tool_payloads_but_keeps_paths() -> None:
 
     formatted = _format_history(history)
 
-    assert len(formatted) <= 5_000
+    assert len(formatted) <= 9_500
     assert "C:/output/linkedin-brief.md" in formatted
     assert "<20000 chars>" in formatted
 
@@ -360,3 +360,24 @@ async def test_decide_prefer_major_false_by_default_uses_default_provider() -> N
 
     assert len(provider.prompts) == 1
     assert major_provider.prompts == []
+
+
+def test_the_room_of_a_long_result_is_given_up_before_the_catalog_is_cut() -> None:
+    """A long result has more room than it used to (a table of 40 rows fits), and it is the first to give it back when the request would be too long."""
+    long = [{"tool_name": "filesystem.manage", "input": {"operation": "read_file"}, "status": "succeeded", "output_summary": "row " * 1400}]
+    roomy = OperatorLoopService._prompt("o", "catalog line\n" * 20, long, "")
+    assert roomy.count("row ") > 1300
+    tools = "".join(f"tool.number_{n}: does a thing that is described at some length here\n" for n in range(400))
+    long = long * 3
+    assert len(OPERATOR_SYSTEM_PROMPT) + len(roomy) < _MAX_OPERATOR_REQUEST_CHARS
+    roomy = OperatorLoopService._prompt("o", "catalog line\n" * 20, long, "")
+    tight = OperatorLoopService._prompt("do this " * 1200, tools, long, "talk " * 3000, "a note about this person\n" * 120)
+    assert len(OPERATOR_SYSTEM_PROMPT) + len(tight) <= _MAX_OPERATOR_REQUEST_CHARS and tight.count("row ") < roomy.count("row ")
+
+
+def test_what_is_kept_of_a_long_result_says_that_it_was_cut() -> None:
+    from agent_control.orchestration.task_record import KEPT_CHARS, kept_output
+
+    assert kept_output("short") == "short" and kept_output("") is None and kept_output(None) is None
+    kept = kept_output("x" * (KEPT_CHARS + 250))
+    assert kept.startswith("x" * KEPT_CHARS) and "250 more characters are not shown" in kept

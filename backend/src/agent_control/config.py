@@ -350,9 +350,9 @@ class OperatorConfig(StrictBaseModel):
     # because it was measured: on the local Qwen3.5-9B over the 60-case held-out suite, calls the tool refused fell from 52 of
     # 266 steps to 5 of 150 and made-up tool names from 30 to 0.
     constrain_calls: bool = True
-    # A long request, or one that names several places, is first split into parts by one short model call; each part runs in
-    # its own sub-loop and the answer is written from what every part returned (orchestration/planner.py). A short single-line
-    # request is never sent to the planner.
+    # A long request, or one that names several places, is first written down as pieces by one short model call. The pieces are done
+    # one after the other, each told in the chat when it ends, and the answer is written from what every piece gave
+    # (orchestration/work_order.py). A short single-line request is one piece and costs no call.
     plan_parts: bool = True
     # A final answer that is a bare value ("13655") or a tool's own wording ("Wrote text file ...") is said as a sentence or two by
     # one short model call (orchestration/voice.py); the rewrite is refused if it adds any number the answer did not have.

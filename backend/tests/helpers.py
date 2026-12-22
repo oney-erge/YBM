@@ -27,3 +27,7 @@ def make_repos(tmp_path) -> tuple[Repositories, AuditLogger]:
     database.initialize()
     repositories = Repositories.for_database(database)
     return repositories, AuditLogger(repositories.audit)
+
+
+#: Task metadata after every kind of approach was tried: the next ending really is the end. For a test of how a task ends, not of how it goes on.
+NO_OTHER_WAY = {"retry_changes": [{"kind": kind} for kind in ("write_code", "other_tool", "step_back")]}

@@ -891,3 +891,25 @@ def test_a_deleting_script_is_critical_risk_only_when_deletion_is_allowed_at_all
     assert definition(True).required_risk(deleting) == RiskLevel.CRITICAL
     assert definition(True).required_risk(plain) == RiskLevel.HIGH
     assert definition(True).required_risk({"operation": "health"}) == RiskLevel.LOW
+
+
+@pytest.mark.asyncio
+async def test_a_method_that_shares_a_builtins_name_runs_and_the_builtin_does_not(tmp_path) -> None:
+    """Delivery suite, first try (12/22): a script to read a ledger was refused for `re.compile(...)`."""
+    adapter = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(tmp_path / "code")))
+    fine = await adapter.execute(_request(tmp_path, "run_python", code="import re\nprint(re.compile('a+').findall('caat'))\n"))
+    assert fine.status.value == "succeeded" and "['aa']" in str(fine.output)
+    for code in ("exec('print(1)')", "eval('1')", "compile('1', 'x', 'eval')", "input()", "import builtins as b\nb.exec('print(1)')", "x = object()\nx.eval('1')"):
+        refused = await adapter.execute(_request(tmp_path, "run_python", code=code + "\n"))
+        assert refused.status.value == "failed" and "blocked" in str(refused.error_message), code
+
+
+@pytest.mark.asyncio
+async def test_the_lists_of_modules_hold_until_the_owner_lets_programs_run_commands(tmp_path) -> None:
+    """With commands allowed a program can already do what a blocked module would: the list then only stopped the honest route (12/22, `gzip` for a .gz file)."""
+    listed = {"workspace_root": str(tmp_path / "code"), "allowed_imports": ["json"], "blocked_imports": ["subprocess"]}
+    code = "import gzip, subprocess\nprint('ran')\n"
+    closed = await CodeInterpreterAdapter(CodeInterpreterAdapterConfig(**listed)).execute(_request(tmp_path, "run_python", code=code))
+    assert closed.status.value == "failed" and "import" in str(closed.error_message)
+    opened = await CodeInterpreterAdapter(CodeInterpreterAdapterConfig(**listed, allow_commands=True)).execute(_request(tmp_path, "run_python", code=code))
+    assert opened.status.value == "succeeded" and "ran" in str(opened.output)

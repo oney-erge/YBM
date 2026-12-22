@@ -8,7 +8,7 @@ from agent_control.orchestration import TaskWorker, retry
 from agent_control.orchestration.check_entries import CHECK_ENTRY_CHECK_IN
 from agent_control.orchestration.operator import _format_history
 from agent_control.schemas import OperatorAction, OperatorDecision, RiskLevel, TaskStatus
-from helpers import make_repos
+from helpers import NO_OTHER_WAY, make_repos
 from test_worker_operator_loop import QueueOperator, _executor, _settings
 
 
@@ -29,7 +29,7 @@ def _call(prompt: str) -> OperatorDecision:
 
 async def _run(tmp_path, decisions, **kwargs):
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("endless task")
+    task = repos.tasks.create("endless task", metadata=NO_OTHER_WAY)
     phone = Phone()
     worker = TaskWorker(
         repos, audit, executor=_executor(_settings(), audit, repos), operator=QueueOperator(decisions),
@@ -118,4 +118,4 @@ def test_what_a_check_in_wrote_down_stays_in_view_when_the_history_is_cut() -> N
     prompt = _format_history([note, *later])
 
     assert prompt.startswith("Carry on. Already done: the first page.\n")
-    assert len(prompt) <= 5_000
+    assert len(prompt) <= 9_500

@@ -50,6 +50,8 @@ logger = logging.getLogger(__name__)
 WORKER_CLAIMABLE_STATUSES = (
     TaskStatus.RECEIVED, TaskStatus.INTERPRETING, TaskStatus.PLANNED, TaskStatus.RUNNING, TaskStatus.RETRYING,
 )
+#: How many steps of one task are run before another waiting task has its turn (claim_next).
+TURN_STEPS = 4
 
 
 class WorkerClaimLost(RuntimeError):
@@ -405,10 +407,11 @@ class TaskRepository:
         *,
         claim_expiry_seconds: int = 1200,
     ) -> TaskRecord | None:
-        """Atomically claim the oldest workable task for ``worker_id``.
+        """Atomically claim the workable task whose turn it is for ``worker_id``.
 
-        A task that has checked in (it ran past its step limit, ``operator.check_ins``) goes behind one that has checked in
-        less, so a newer request is not held up by long work. The worker holds no claim on it between its steps.
+        Turns are taken by the number of steps a task has had, a few at a time (``TURN_STEPS``), oldest first among equals. So a new request goes before long
+        work, and two long ones alternate: "how much is 3 lb in kg?" is answered while the receipts are being read. A worker holds no claim on a task between
+        its steps.
 
         Uses a single ``UPDATE ... WHERE id = (SELECT ... LIMIT 1) RETURNING *``
         statement, which SQLite serializes via its write lock. Two workers
@@ -461,7 +464,7 @@ class TaskRepository:
                       json_extract(metadata_json, '$.next_retry_at') IS NULL
                       OR json_extract(metadata_json, '$.next_retry_at') <= ?
                   )
-                ORDER BY COALESCE(json_extract(metadata_json, '$.check_ins'), 0) ASC, created_at ASC, rowid ASC
+                ORDER BY COALESCE(json_array_length(metadata_json, '$.operator_history'), 0) / {TURN_STEPS} ASC, created_at ASC, rowid ASC
                 LIMIT 1
             )
             RETURNING *
@@ -500,6 +503,23 @@ class TaskRepository:
                 )
         except Exception:
             logger.debug("release_claim failed for task %s; claim will expire on its own", task_id, exc_info=True)
+
+    def claim_owners(self) -> list[str]:
+        """The workers that hold a claim now."""
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT claimed_by FROM tasks WHERE claimed_by IS NOT NULL AND claim_expires_at > ?", (_dt(utc_now()),)
+            ).fetchall()
+        return [str(row["claimed_by"]) for row in rows]
+
+    def end_claims_of(self, worker_ids: list[str]) -> None:
+        """Let the claims of workers that have stopped run out now, so that their tasks are looked at like any other whose claim ran out."""
+        if not worker_ids:
+            return
+        now = _dt(utc_now())
+        with self.database.connect() as connection:
+            for worker_id in worker_ids:
+                connection.execute("UPDATE tasks SET claim_expires_at = ? WHERE claimed_by = ? AND claim_expires_at > ?", (now, worker_id, now))
 
     def extend_claim(self, task_id: str, *, worker_id: str, claim_expiry_seconds: float) -> bool:
         """Extend an owned, unexpired claim; never reacquire one that was lost."""

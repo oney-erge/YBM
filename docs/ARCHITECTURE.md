@@ -151,13 +151,31 @@ validates its own input.
 **When a task is stuck or out of steps.** A call that returns the same result three times, a read the model keeps repeating, and the
 step budget running out with nothing left to repair each end the same way: once, a check entry tells the model to answer with what it
 has or ask one question (with `operator.constrain_calls` its next reply can only finish, ask or stop), and a tool call after that is
-not run. What it answers goes through the usual audit and fulfillment checks; a model that refuses the offer ends the task as before
-(blocked, or finished with the result it already read).
+not run. What it answers goes through the usual audit and fulfillment checks; a model that refuses the offer has used up this way of
+doing it.
 
-When the user declines an offered Claude Code handoff, the same goal and its evidence are kept. The worker records the refusal before
-checking an exhausted step budget, gives the local Operator three additional ordinary tool slots beyond its previous normal budget
-or work, and asks it to try a different feasible approach. Existing targeted fulfillment-repair allowances remain separate. Normal policy, approval, duplicate-effect and no-progress
-checks still apply. This is a limited continuation, not a guarantee that an alternative exists or that the model will find one.
+**The one gate before a task ends.** Every ending goes through `_transition_operator` in `orchestration/guards.py`, whoever decided it: the model said it was blocked, the
+steps ran out, two audits or two fulfillment checks turned the answer down, a call kept repeating, one step passed `limits.task_budget_seconds`, the model's reply could not
+be read, or its answer says that it was not done (one yes/no question, asked only when a step had failed or none was taken). There the task gets another way instead: a kind of approach that was not
+tried, writing a program first, with a new step budget and a new chance to answer. After three changes it ends with the blocker report. Four things are not tried by
+another road: an approval that was refused, a hosted model that was declined, a call the policy denied, and access that is switched off.
+
+**A request in pieces.** `orchestration/work_order.py` asks the model once, before the first step, for the pieces of a request that is long or names several places
+(`operator.plan_parts`, on by default; at most eight). Each piece is then the request: the prompt, the checks, the step budget and the ways to try are its own, and what other pieces did is not
+shown. When a piece ends, its result is written down and sent to the chat; one that could not be done after every way is written down as such, and the next begins. The last
+step writes the answer from what the pieces gave; if no answer can be written, the record itself is delivered. A restart goes on with the piece it was on.
+
+**Proof.** When the work of a task changed files or ran a program, `orchestration/proof.py` looks at the computer again before the Auditor judges: rows and first lines of
+the files it changed or the request names, what is in a named folder, a named file that is not there, and whether a page it started answers. It opens only what the task
+changed and what the file tool may read. The Auditor reads these facts above the steps. Turned down twice on such work, the task takes another way instead of delivering
+the answer as unconfirmed.
+
+**Turns.** The worker holds a task for one step. `claim_next` gives the next step to the task that has had the fewest steps, counted in fours, oldest first, so a new short
+request is answered while a long one runs, and two long ones alternate. Steps of one task never overlap, but two tasks share the browser and the screen.
+
+**When the model is away.** No connection, a server error or a timeout parks the task (`retrying`) and it is tried again after 15 seconds, then 1, 5, 15 and 30 minutes, with
+one message in the chat; only then does it fail. A worker's claim names its process, so after a restart the claim of a process that no longer runs ends at once and the
+task goes on with what it had.
 
 **Answers are checked against what the task read.** Before a `done` reaches the user (`operator.verify_numbers`, on by default; one
 send-back per task, `orchestration/number_check.py`): an email address or web link that the request, the tool results and the
@@ -197,7 +215,7 @@ that found nothing, three failed steps, a sub-task out of steps); one short mode
 first wrong one; code chooses a kind of approach that suits the cause, was not tried and fits the task (answer from the conversation, use the part that owns it, fix the call from its
 error, do one small part, another tool, a short program, look it up, step back), and what the tool's own error names comes before the model's guess; the note it writes into the
 history says what went wrong, what to do instead and what already failed, and the prompt then shows what came before as a short list, not the failed transcript. At most three
-changes, then the task ends with the blocker report. At the autonomous level the person is not asked "hand it to Claude Code?", and a question that comes a third time becomes one
+changes, then the task ends with the blocker report. A coding agent is never offered. At the autonomous level a question that comes a third time becomes one
 last step whose reply schema allows only an answer.
 
 The strict call schema (`tools/call_schema.py`) holds the Operator's reply to a real tool, a real operation and its real arguments while the local server writes it. llama.cpp spells
@@ -235,6 +253,8 @@ plain functions in modules named for what they read.
 | `grounding.py` | putting the final answer back in line with what was read |
 | `replay.py` | replaying a saved workflow |
 | `claims.py` | what an answer says it did, against what the record shows it did |
+| `proof.py` | what is on the disk and at the address now, read again after the work |
+| `work_order.py` | the pieces of a request: drafting them, which one is current, what each gave, what the chat is told |
 
 A name that another module needs is public in its module (`redundant_read`, not `_redundant_read`); one that only its module uses stays private.
 

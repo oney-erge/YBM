@@ -29,8 +29,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DELEGATED_ANSWER = "You choose."
-#: Which methods a declined hand-over names, as the task records them.
-CLAUDE_CODE = "claude_code"
 
 
 @dataclass
@@ -78,36 +76,21 @@ def resume_waiting_task(repositories: Repositories, audit: AuditLogger, route: G
     if task is None or task.status != TaskStatus.CLARIFYING:
         return None
     text = inbound.text or ""
-    offer = task.metadata.get("claude_code_offer")
-    offer_pending = isinstance(offer, dict) and offer.get("state") == "pending"
-    if route.act == "delegate" and not offer_pending:
-        text = DELEGATED_ANSWER  # to a hand-over offer the person's own "yes" or "no" is the answer, whatever the model made of the words
+    if route.act == "delegate":
+        text = DELEGATED_ANSWER
     elif route.act == "decline":
-        text = "no" if offer_pending else (inbound.text or "no")
+        text = inbound.text or "no"
     result = resume_clarifying_task(
         repositories, audit, task, text=text, actor=f"{inbound.channel.value}:user:{inbound.sender_id}",
         message_id=inbound.id, received_at=inbound.received_at, correlation_id=inbound.correlation_id,
     )
     if not result.accepted:
         return "That question changed while I was reading your message. Please say it again."
-    if route.act == "decline" and goal is not None:
-        _remember_decline(repositories, goal.id, CLAUDE_CODE)
     if result.cancelled:
         return f"Cancelled: {result.task.objective[:200]}"
     if route.act == "delegate" or result.delegated:
         return "I'll make the choice and carry on."
     return "Got it, carrying on."
-
-
-def _remember_decline(repositories: Repositories, goal_id: str, method: str) -> None:
-    def change(goal: Goal) -> Goal:
-        goal.declined = [*goal.declined, method]
-        return goal
-
-    try:
-        repositories.goals.update(goal_id, change)
-    except Exception:  # noqa: BLE001
-        logger.warning("goal_decline_not_saved", exc_info=True)
 
 
 def objective_for(route: GoalRoute, classification: MessageClassification, words: str) -> str:
@@ -132,7 +115,7 @@ def prepare_attempt(route: GoalRoute, conversation_id: str, words: str = "") -> 
                 "a change comes to the person as a card to approve), then check that it worked the way the investigation's own check would show it, and say what you did and what you saw. "
                 "If it cannot be done with your tools, say exactly why and take the next option."
             )
-        return route.goal.id, {"goal_id": route.goal.id, "goal_act": route.act, "declined_methods": list(route.goal.declined), "goal_notes": notes}
+        return route.goal.id, {"goal_id": route.goal.id, "goal_act": route.act, "goal_notes": notes}
     goal_id = new_id("goal")
     return goal_id, {"goal_id": goal_id}
 
@@ -206,7 +189,6 @@ def sync_from_task(repositories: Repositories, task: TaskRecord) -> None:
         new_status, outcome = GoalStatus.OPEN, "started"
     else:
         return
-    offer = task.metadata.get("claude_code_offer")
 
     def change(goal: Goal) -> Goal | None:
         goal.status = new_status
@@ -216,8 +198,6 @@ def sync_from_task(repositories: Repositories, task: TaskRecord) -> None:
             goal.attempts = [*goal.attempts, attempt_entry("task", task.id, outcome=outcome, note=note)]
         else:
             entry["outcome"], entry["note"] = outcome, note[:200] or entry.get("note", "")
-        if isinstance(offer, dict) and offer.get("state") == "declined" and CLAUDE_CODE not in goal.declined:
-            goal.declined = [*goal.declined, CLAUDE_CODE]
         return goal
 
     try:

@@ -59,12 +59,7 @@ def explicit_question_answer(task: TaskRecord, text: str) -> bool:
         return True
     if task.metadata.get("plan_id") and defers_plan_step(text):
         return True
-    offer = task.metadata.get("claude_code_offer")
-    return bool(isinstance(offer, dict) and offer.get("state") == "pending" and re.fullmatch(
-        r"no[, ]+\s*(?:(?:i want )?you (?:to )?(?:do (?:it|this)|keep trying|continue)|"
-        r"keep trying(?: locally)?|continue(?: locally)?|try again|do it yourself|use (?:another|a different) (?:method|approach|route))",
-        answer,
-    ))
+    return False
 
 
 async def assess_unaddressed_reply(task: TaskRecord, text: str, decision: object | None) -> Literal["reply", "new", "uncertain"]:
@@ -283,11 +278,9 @@ def resume_clarifying_task(
             return _delegate_plan_step(repositories, audit, task, text=text, actor=actor, message_id=message_id,
                                        received_at=received_at, correlation_id=correlation_id)
         return _answer_plan_step(repositories, audit, task, text=text, actor=actor, correlation_id=correlation_id)
-    offer = task.metadata.get("claude_code_offer")
-    declining_offer = isinstance(offer, dict) and offer.get("state") == "pending" and text.strip().lower() == "no"
     from agent_control.channels.quick_answers import clarifying_options
     no_is_offered_answer = text.strip().casefold() == "no" and any(option.casefold() == "no" for option in clarifying_options(task))
-    if text.lower() in CANCEL_WORDS and not declining_offer and not no_is_offered_answer:
+    if text.lower() in CANCEL_WORDS and not no_is_offered_answer:
         updated = repositories.tasks.answer_clarification(task, objective=task.objective, metadata=task.metadata,
                                                           status=TaskStatus.CANCELLED, user_plan_step=False)
         if updated is None:

@@ -21,7 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from agent_control.orchestration import ladder
-from agent_control.orchestration.check_entries import CHECK_ENTRY_APPROACH, CHECK_ENTRY_NAMES
+from agent_control.orchestration.check_entries import CHECK_ENTRY_APPROACH, CHECK_ENTRY_NAMES, DID_NOT_WORK
 
 #: How many times the kind of approach may be changed before the task ends with what was tried (the blocker report).
 MAX_CHANGES = 3
@@ -69,7 +69,7 @@ def work_steps(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _bad(step: dict[str, Any]) -> bool:
-    return str(step.get("status") or "") in {"failed", "denied"}
+    return step.get("status") in DID_NOT_WORK
 
 
 def _shape(step: dict[str, Any]) -> str:
@@ -144,7 +144,11 @@ KINDS = {
     "look_up": "Look up how it is done",
     "step_back": "Say what result would satisfy the person, then do the smallest thing that gets it",
 }
+#: The task gave up: the model said it was blocked, the steps ran out, or its answer was turned down twice. What was asked still stands, so the first thing to
+#: try is the way that needs no ready-made tool.
+GAVE_UP = "gave_up"
 ORDER = {
+    GAVE_UP: ("write_code", "other_tool", "break_down", "look_up", "step_back"),
     "misread_the_request": ("answer_from_context", "step_back", "owning_home"),
     "missing_context": ("answer_from_context", "owning_home", "step_back", "look_up"),
     "wrong_tool": ("owning_home", "other_tool", "look_up", "write_code", "step_back"),
@@ -181,11 +185,13 @@ class Facts:
     last_exchange: str = ""
 
 
-def approach_text(kind: str, diagnosis: Diagnosis | None, facts: Facts, tried: list[str], *, may_ask: bool = True) -> str:
+def approach_text(kind: str, diagnosis: Diagnosis | None, facts: Facts, tried: list[str], *, why: str = "", may_ask: bool = True) -> str:
     """The note the next attempt starts from: what went wrong, the kind of approach to take, and what already failed."""
     lines = []
     if diagnosis is not None:
         lines.append(f"What went wrong: {diagnosis.mistake.strip()} (the person asked: {diagnosis.asked.strip()})")
+    elif why:
+        lines.append(f"This is not done yet, and what was asked still stands. It stopped because: {' '.join(why.split())[:400]}")
     else:
         lines.append("Several steps in a row did not work, and repeating them will not change that.")
     instruction = {

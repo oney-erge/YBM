@@ -43,23 +43,6 @@ def _undo_keyboard(task: TaskRecord) -> dict[str, Any] | None:
     return {"inline_keyboard": [[{"text": "Undo", "callback_data": f"undo:{task.id}"}]]}
 
 
-def _claude_code_offer_keyboard(task: TaskRecord) -> dict[str, Any] | None:
-    """Yes / No under the question "shall I hand this to Claude Code?", so answering it is one tap (typing still works).
-
-    "No" sends "No thanks", not "no": a bare "no" is one of the words that cancel a task, and declining the offer should end the
-    task with what was found, not cancel it.
-    """
-    offer = task.metadata.get("claude_code_offer")
-    if task.status != TaskStatus.CLARIFYING or not isinstance(offer, dict) or offer.get("state") != "pending":
-        return None
-    return {
-        "inline_keyboard": [[
-            {"text": "Yes, ask Claude Code", "callback_data": f"answer:{task.id}:yes:{clarification_token(task)}"},
-            {"text": "No thanks", "callback_data": f"answer:{task.id}:no:{clarification_token(task)}"},
-        ]]
-    }
-
-
 def _options_keyboard(task: TaskRecord) -> dict[str, Any] | None:
     """One button per quick answer under a question. A tap answers exactly as typing the words does (and the typed reply still works)."""
     options = clarifying_options(task)
@@ -124,7 +107,7 @@ class TelegramTaskNotifier:
             self._progress_shown[task.id] = (now, message_text)
 
         reply_markup = (
-            self._pending_approval_keyboard(task) or _claude_code_offer_keyboard(task) or _options_keyboard(task) or _undo_keyboard(task)
+            self._pending_approval_keyboard(task) or _options_keyboard(task) or _undo_keyboard(task)
         )
         card = self._plan_card(task)
         if card is not None:

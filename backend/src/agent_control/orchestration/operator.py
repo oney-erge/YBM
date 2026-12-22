@@ -22,8 +22,10 @@ from agent_control.task_inbox import NOTE_ENTRY_NAME
 OPERATOR_SYSTEM_PROMPT = prompt_text("base/operator_system.md")
 
 _MAX_HISTORY_ENTRIES = 12  # bound the prompt; older entries are summarized away
-_MAX_HISTORY_PROMPT_CHARS = 5_000
+_MAX_HISTORY_PROMPT_CHARS = 9_500
+_MIN_HISTORY_PROMPT_CHARS = 5_000
 _MAX_HISTORY_FIELD_CHARS = 1_000
+_MAX_LATEST_RESULT_CHARS = 6_200  # what was just read is what the next step works on
 _MAX_OBJECTIVE_PROMPT_CHARS = 3_000
 _MAX_MEMORY_PROMPT_CHARS = 2_000
 _MAX_CONFIG_PROMPT_CHARS = 9_500
@@ -178,6 +180,17 @@ class OperatorLoopService:
         # dynamic pass makes the boundary robust if the static system/user
         # templates grow: first shrink the catalog, then history, while
         # keeping the objective and recent conversation intact.
+        # First the room a long result was given goes, then detail of the catalog, then more of the history.
+        overflow = len(OPERATOR_SYSTEM_PROMPT) + len(user_prompt) - _MAX_OPERATOR_REQUEST_CHARS
+        if overflow > 0 and len(bounded_history) > _MIN_HISTORY_PROMPT_CHARS:
+            bounded_history = _format_history(history, max(_MIN_HISTORY_PROMPT_CHARS, len(bounded_history) - overflow - 200))
+            user_prompt = render_prompt(
+                "tasks/operator_user.md",
+                objective=bounded_objective,
+                config_context=bounded_config,
+                memory_context=memory_section,
+                history=bounded_history,
+            )
         overflow = len(OPERATOR_SYSTEM_PROMPT) + len(user_prompt) - _MAX_OPERATOR_REQUEST_CHARS
         if overflow > 0:
             bounded_config = _format_config_context(
@@ -232,13 +245,14 @@ def _neutralize_embedded_fence_markers(text: str) -> str:
     )
 
 
-def _format_history(history: list[dict]) -> str:
+def _format_history(history: list[dict], room: int = _MAX_HISTORY_PROMPT_CHARS) -> str:
     if not history:
         return "(none yet - this is the first step)"
     failed_before, history = retry.compact_before_approach(history)
     recent = history[-_MAX_HISTORY_ENTRIES:]
     # What a check-in wrote down stays in view when its entry, or the room for it, is gone, or a long task does its first steps again.
     note = next((str(e.get("error")) for e in reversed(history) if e.get("tool_name") == CHECK_ENTRY_CHECK_IN), "")
+    latest = next((e for e in reversed(recent) if e.get("output_summary")), None)
     lines = []
     if failed_before:
         # A change of approach (orchestration/retry.py): what came before it is a short list, not the transcript a model would copy.
@@ -265,9 +279,8 @@ def _format_history(history: list[dict]) -> str:
         if entry.get("error"):
             line += f"\n   error: {_history_field(entry['error'])}"
         elif entry.get("output_summary"):
-            # A file just read is what the next step works on, so it gets more room than an older result.
-            reading = tool_name == "code.interpreter" and isinstance(tool_input, dict) and tool_input.get("operation") == "read_file"
-            output_field = _history_field(entry["output_summary"], 2_000 if reading and entry is recent[-1] else _MAX_HISTORY_FIELD_CHARS)
+            # A result just read is what the next step works on, so it gets more room than an older one.
+            output_field = _history_field(entry["output_summary"], _MAX_LATEST_RESULT_CHARS if entry is latest else _MAX_HISTORY_FIELD_CHARS)
             if entry.get("content_trust") == "untrusted_external":
                 # docs/THREAT_MODEL.md: this step's tool declared its output
                 # as content YBM does not control - a web page, a
@@ -286,7 +299,7 @@ def _format_history(history: list[dict]) -> str:
         lines.append(line)
     formatted = "\n".join(lines)
     carried = f"{note}\n" if note else ""
-    room = _MAX_HISTORY_PROMPT_CHARS - len(carried)
+    room -= len(carried)
     if len(formatted) <= room:
         return carried + formatted
     prefix = "[earlier history detail truncated to fit the operator prompt]\n"

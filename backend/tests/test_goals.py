@@ -120,7 +120,7 @@ async def test_plan_for_it_after_a_blocked_attempt_makes_a_new_attempt_of_the_sa
     task = result.task
     assert task is not None and task.metadata["goal_id"] == tv.id and task.metadata["goal_act"] == "plan"
     assert "Samsung TV" in task.objective  # the goal's own words, not only the follow-up's
-    assert task.metadata["declined_methods"] == ["claude_code"] and "Do not repeat a method that already failed" in task.metadata["goal_notes"]
+    assert "Do not repeat a method that already failed" in task.metadata["goal_notes"]
     saved = repos.goals.get(tv.id)
     assert saved.status == GoalStatus.OPEN and [attempt["id"] for attempt in saved.attempts] == ["task_1", task.id]
     assert len(repos.goals.list_open(conversation_id)) == 1  # no goal was made for the follow-up
@@ -173,26 +173,6 @@ async def test_a_reply_the_model_calls_continue_answers_the_question_the_goal_wa
 
 
 @pytest.mark.asyncio
-async def test_no_do_it_yourself_to_a_pending_handover_declines_the_method_and_keeps_the_goal(tmp_path) -> None:
-    repos, audit = make_repos(tmp_path)
-    conversation_id = repos.conversations.get_or_create(ChannelType.TELEGRAM, "42")
-    question = "Do you want me to hand it to Claude Code on this computer?"
-    asking = repos.tasks.create("Cast to the TV", conversation_id=conversation_id, metadata={
-        "source_chat_id": "42", "clarifying_question": question, "claude_code_offer": {"question": question, "state": "pending"},
-    })
-    repos.tasks.update_metadata(asking.id, asking.metadata, TaskStatus.CLARIFYING)
-    goal = repos.goals.create(Goal(conversation_id=conversation_id, objective="Cast to the TV", status=GoalStatus.WAITING, waiting={"task_id": asking.id, "question": question}))
-
-    result = await classify_and_spawn_task(
-        _inbound("No, I want you to do it"), conversation_id, repositories=repos, audit=audit,
-        classifier=_Classifier(goal_ref="G1", act="decline"), send_progress=_no_progress,
-    )
-
-    assert result.task is None and repos.tasks.get(asking.id).metadata["clarification_answer"] == "no"
-    assert repos.goals.get(goal.id).declined == ["claude_code"] and repos.goals.get(goal.id).is_open
-
-
-@pytest.mark.asyncio
 async def test_with_two_open_goals_the_person_is_asked_once_and_a_number_places_the_message(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
     conversation_id = repos.conversations.get_or_create(ChannelType.TELEGRAM, "42")
@@ -213,15 +193,15 @@ async def test_with_two_open_goals_the_person_is_asked_once_and_a_number_places_
     assert goal_routing.take_choice(repos, conversation_id, "2") is None  # a choice is used once
 
 
-def test_a_task_ending_updates_its_goal_and_a_declined_handover_is_remembered(tmp_path) -> None:
+def test_a_task_ending_updates_its_goal(tmp_path) -> None:
     repos, _audit = make_repos(tmp_path)
     goal = repos.goals.create(Goal(conversation_id="c1", objective="Cast to the TV"))
-    task = repos.tasks.create("Cast to the TV", metadata={"goal_id": goal.id, "claude_code_offer": {"question": "q", "state": "declined"}})
+    task = repos.tasks.create("Cast to the TV", metadata={"goal_id": goal.id})
     for status, expected in ((TaskStatus.CLARIFYING, GoalStatus.WAITING), (TaskStatus.BLOCKED, GoalStatus.BLOCKED), (TaskStatus.CANCELLED, GoalStatus.BLOCKED), (TaskStatus.COMPLETED, GoalStatus.DONE)):
         goal_routing.sync_from_task(repos, task.model_copy(update={"status": status, "metadata": {**task.metadata, "clarifying_question": "Which one?", "synthesized_answer": "done or not"}}))
         assert repos.goals.get(goal.id).status == expected
     saved = repos.goals.get(goal.id)
-    assert saved.declined == ["claude_code"] and [(item["id"], item["outcome"]) for item in saved.attempts] == [(task.id, "completed")]  # one entry per attempt, updated in place
+    assert [(item["id"], item["outcome"]) for item in saved.attempts] == [(task.id, "completed")]  # one entry per attempt, updated in place
     goal_routing.sync_from_task(repos, repos.tasks.create("unrelated"))  # a task with no goal is left alone
 
 
@@ -249,23 +229,6 @@ async def test_a_reply_that_says_nothing_about_the_open_goals_is_asked_for_again
     fresh = _LeavesTheActOutOnce()
     await classify_and_spawn_task(_inbound("count the words in notes.txt"), other, repositories=repos, audit=audit, classifier=fresh, send_progress=_no_progress)
     assert fresh.calls == 1
-
-
-@pytest.mark.asyncio
-async def test_to_a_pending_handover_offer_the_persons_own_yes_is_the_answer_even_if_the_model_calls_it_a_delegation(tmp_path) -> None:
-    repos, audit = make_repos(tmp_path)
-    conversation_id = repos.conversations.get_or_create(ChannelType.TELEGRAM, "42")
-    question = "Do you want me to hand it to Claude Code on this computer?"
-    asking = repos.tasks.create("Cast to the TV", conversation_id=conversation_id, metadata={
-        "source_chat_id": "42", "clarifying_question": question, "claude_code_offer": {"question": question, "state": "pending"},
-    })
-    repos.tasks.update_metadata(asking.id, asking.metadata, TaskStatus.CLARIFYING)
-    repos.goals.create(Goal(conversation_id=conversation_id, objective="Cast to the TV", status=GoalStatus.WAITING, waiting={"task_id": asking.id, "question": question}))
-    await classify_and_spawn_task(
-        _inbound("Yes, please hand it over"), conversation_id, repositories=repos, audit=audit,
-        classifier=_Classifier(goal_ref="G1", act="delegate"), send_progress=_no_progress,
-    )
-    assert repos.tasks.get(asking.id).metadata["clarification_answer"] == "Yes, please hand it over"  # not "You choose."
 
 
 @pytest.mark.asyncio

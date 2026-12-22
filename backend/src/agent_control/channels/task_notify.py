@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_control.human_text import clip_exact, describe_action, humanize, outside_exact, progress_phrase
-from agent_control.orchestration.autonomy import is_code_work
+from agent_control.orchestration import work_order
 from agent_control.error_text import explain_for_user, explain_tool_input_error, readable_reason
 from agent_control.text import trim_text as _trim
 from agent_control.schemas import TaskRecord, TaskStatus, utc_now
@@ -412,7 +412,6 @@ def _blocker_report(task: TaskRecord, error: str | None) -> list[str]:
     tried = _tried(task)
     if tried:
         lines.extend(["", "What I tried:", *tried])
-    metadata = task.metadata if isinstance(task.metadata, dict) else {}
     low = (error or "").lower()
     routes: list[str] = []
     if any(word in low for word in ("capability", "disabled", "not enabled", "capability_disabled")):
@@ -420,8 +419,6 @@ def _blocker_report(task: TaskRecord, error: str | None) -> list[str]:
     if any(marker in low for marker in ("devtools", "remote debugging", "chrome is not")):
         routes.append("Start Chrome with remote debugging (the command above), then say 'try again'.")
     routes.append("Say 'try again' and I will keep working on it from where it stopped, using a different way than the ones above.")
-    if "claude_code" not in (metadata.get("declined_methods") or []) and is_code_work(metadata):
-        routes.append("Say 'hand it to Claude Code' and a coding agent on this computer takes it, with what I learned.")
     routes.append("Tell me what you see or what you would change (a name, a place, a folder), and I will use it.")
     lines.extend(["", "Ways forward:", *(f"{chr(65 + index)}. {route}" for index, route in enumerate(routes[:4]))])
     lines.append("My pick: A. I am keeping this open, so any of these continues it.")
@@ -486,13 +483,9 @@ def progress_text(task: TaskRecord) -> str:
     for whoever wants them. A person asked for something and wants to know it is being worked on,
     roughly where it is, and how long it has been.
     """
-    plan = task.metadata.get("plan_parts") if isinstance(task.metadata, dict) else None
-    if isinstance(plan, list) and plan and task.status == TaskStatus.RUNNING:
-        # A planned task: say which part is being worked on, which is more use than the last tool's name.
-        started = min(max(int(task.metadata.get("plan_index") or 0), 1), len(plan))
-        title = str(plan[started - 1].get("title") or "") if isinstance(plan[started - 1], dict) else ""
-        text = f"Working on part {started} of {len(plan)}" + (f": {title}…" if title else "…")
-        return text + _time_so_far(task)
+    standing = work_order.standing(task.metadata) if task.status == TaskStatus.RUNNING else ""
+    if standing:  # which piece of the request is being worked on: more use than the last tool's name
+        return f"Working on it: {standing}\u2026" + _time_so_far(task)
     step = _latest_real_step(task)
     if step is None:
         return "Working on it: that did not work, so I am trying another way…" if task.status == TaskStatus.RETRYING else "On it."

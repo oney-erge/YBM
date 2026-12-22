@@ -9,7 +9,6 @@ from agent_control.orchestration import StaticToolAdapter, TaskWorker, ToolExecu
 from agent_control.orchestration.ladder import (
     CODE_SEARCH_TEXT,
     FEASIBILITY_TEXT,
-    exhausted,
     move_scope_gap,
     needs_feasibility_check,
     next_hint,
@@ -17,7 +16,6 @@ from agent_control.orchestration.ladder import (
     write_receipt_gap,
 )
 from agent_control.orchestration.check_entries import CHECK_ENTRY_STRATEGY
-from agent_control.orchestration.task_record import claude_code_decision
 from agent_control.policy import PolicyEngine
 from agent_control.schemas import Capability, OperatorAction, OperatorDecision, RiskLevel, TaskStatus
 from agent_control.tools.spec import ToolDefinition
@@ -157,14 +155,6 @@ def test_nothing_is_said_when_nothing_has_happened():
     assert next_hint("hello", [], set(), code_enabled=True) is None
 
 
-def test_the_ladder_is_exhausted_after_the_script_also_failed_twice_or_many_steps_came_to_nothing():
-    code_failed = {"tool_name": "code.interpreter", "input": {"operation": "run_python"}, "status": "failed", "error": "x"}
-    assert exhausted([code_failed, code_failed]) is True
-    assert exhausted([_empty(), _empty()]) is False
-    assert exhausted([_empty() for _ in range(8)]) is True
-    assert exhausted([]) is False
-
-
 # --- how the worker uses it ---------------------------------------------------------------------------------------------------------
 
 
@@ -271,84 +261,6 @@ async def test_a_file_written_somewhere_the_request_did_not_say_sends_the_model_
     assert third.status == TaskStatus.COMPLETED
 
 
-@pytest.mark.asyncio
-async def test_when_the_local_model_has_run_out_of_ways_the_user_is_offered_claude_code_and_nothing_is_run(tmp_path, monkeypatch):
-    repos, audit = make_repos(tmp_path)
-    code_failed = {"tool_name": "code.interpreter", "input": {"operation": "run_python"}, "status": "failed", "error": "boom"}
-    task = _task_with_history(repos, "Find my annual thing", [code_failed, code_failed])
-    operator = _Seen([])
-    worker = _worker(repos, audit, operator)
-    monkeypatch.setattr(worker, "_claude_code_ready", lambda: True)
-    asked = await worker.process_task(task.id)
-    assert asked.status == TaskStatus.CLARIFYING and operator.calls == 0
-    assert asked.metadata["claude_code_offer"]["state"] == "pending"
-    assert "hand it to Claude Code" in asked.metadata["clarifying_question"]
-
-
-@pytest.mark.asyncio
-async def test_at_the_autonomous_level_the_assistant_never_asks_to_hand_over_and_keeps_going(tmp_path, monkeypatch):
-    repos, audit = make_repos(tmp_path)
-    code_failed = {"tool_name": "code.interpreter", "input": {"operation": "run_python"}, "status": "failed", "error": "boom"}
-    task = _task_with_history(repos, "Find my annual thing", [code_failed, code_failed], initiative_level=3)
-    operator = _Seen([OperatorDecision(action=OperatorAction.DONE, final_answer="I could not find it; here is what I tried.")])
-    worker = _worker(repos, audit, operator)
-    monkeypatch.setattr(worker, "_claude_code_ready", lambda: True)
-    result = await worker.process_task(task.id)
-    assert result.status != TaskStatus.CLARIFYING and "claude_code_offer" not in result.metadata and operator.calls == 1
-
-
-@pytest.mark.parametrize(("level", "asks"), [(1, True), (2, True), (3, False), (4, False), (5, False), (None, True)])
-def test_only_the_levels_that_ask_may_ask_to_hand_over(level, asks):
-    from agent_control.orchestration.autonomy import may_ask_to_hand_over
-
-    assert may_ask_to_hand_over({} if level is None else {"initiative_level": level}) is asks
-
-
-@pytest.mark.asyncio
-async def test_the_offer_is_not_made_when_claude_code_is_not_installed(tmp_path, monkeypatch):
-    repos, audit = make_repos(tmp_path)
-    code_failed = {"tool_name": "code.interpreter", "input": {"operation": "run_python"}, "status": "failed", "error": "boom"}
-    task = _task_with_history(repos, "Find my annual thing", [code_failed, code_failed])
-    operator = _Seen([OperatorDecision(action=OperatorAction.DONE, final_answer="I could not do it.")])
-    worker = _worker(repos, audit, operator)
-    monkeypatch.setattr(worker, "_claude_code_ready", lambda: False)
-    result = await worker.process_task(task.id)
-    assert result.status != TaskStatus.CLARIFYING and operator.calls == 1
-
-
-def _answered(repos, task, answer, *, state="pending"):
-    question = "Do you want me to hand it to Claude Code?"
-    return repos.tasks.update_metadata(task.id, {
-        **task.metadata, "claude_code_offer": {"question": question, "state": state},
-        "answered_clarifying_question": question, "clarification_answer": answer,
-    }, TaskStatus.RUNNING)
-
-
-@pytest.mark.asyncio
-async def test_a_yes_becomes_a_claude_code_call_that_carries_the_request_and_what_was_tried(tmp_path):
-    repos, audit = make_repos(tmp_path)
-    task = _task_with_history(repos, "Find my annual thing", [_empty("budget"), _empty("annual")])
-    task = _answered(repos, task, "yes")
-    worker = _worker(repos, audit, _Seen([]))
-    decision = worker._ladder_step(task, list(task.metadata["operator_history"]), "step_1")
-    assert isinstance(decision, OperatorDecision) and decision.tool_name == "coding.agent"
-    assert decision.tool_input["provider"] == "claude_code" and decision.tool_input["operation"] == "run_goal"
-    objective = decision.tool_input["objective"]
-    assert "Find my annual thing" in objective and "system.inventory:find_files" in objective and "No file matching" in objective
-
-
-@pytest.mark.asyncio
-async def test_a_no_stops_the_offer_and_preserves_a_bounded_local_attempt(tmp_path):
-    repos, audit = make_repos(tmp_path)
-    task = _answered(repos, _task_with_history(repos, "Find my annual thing", [_empty("budget")]), "no")
-    worker = _worker(repos, audit, _Seen([]))
-    result = worker._ladder_step(task, list(task.metadata["operator_history"]), "step_1")
-    assert result.status == TaskStatus.RUNNING and result.metadata["claude_code_offer"]["state"] == "declined"
-    assert result.metadata["operator_history"][-1]["hint_id"] == "declined"
-    assert "materially different local approach" in result.metadata["operator_history"][-1]["error"]
-    assert result.metadata["local_recovery_step_limit"] == worker.operator_max_steps + 3
-
-
 def test_the_same_call_returning_the_same_result_goes_straight_to_the_offer_to_finish_because_the_retry_loop_has_already_had_its_turn(tmp_path):
     repos, audit = make_repos(tmp_path)
     history = [_read_failed() for _ in range(3)]
@@ -357,7 +269,6 @@ def test_the_same_call_returning_the_same_result_goes_straight_to_the_offer_to_f
     result = worker._offer_finish_or_block(task, history, called="filesystem.manage:read_file", blocked_message="stuck")
     assert result.metadata["operator_history"][-1]["tool_name"] == "_stuck_check"
     assert not any(entry.get("hint_id") == "alternative_after_repeat" for entry in result.metadata["operator_history"])
-    assert "local_recovery_step_limit" not in result.metadata
 
 
 def test_proactive_recovery_does_not_extend_an_exhausted_budget(tmp_path):
@@ -383,75 +294,6 @@ async def test_after_a_tool_keeps_failing_the_next_attempt_can_run_a_different_p
     result = await worker.process_task(noted.id)
     assert any(entry.get("tool_name") == "filesystem.manage" for entry in result.metadata["operator_history"])
     assert operator.finish_only_calls == [False]
-
-
-@pytest.mark.asyncio
-async def test_declined_offer_after_budget_allows_a_different_local_call(tmp_path, monkeypatch):
-    repos, audit = make_repos(tmp_path)
-    prior = {"tool_name": "other.tool", "input": {}, "status": "failed", "error": "unavailable"}
-    stuck = {"tool_name": "_stuck_check", "status": "stuck_refused", "error": "budget"}
-    task = _answered(repos, _task_with_history(repos, "Investigate a device", [prior, stuck]), "no")
-    operator = _Seen([
-        OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="filesystem.manage", tool_input={"operation": "inspect_folder"}, risk_level=RiskLevel.LOW),
-    ])
-    worker = _worker(repos, audit, operator)
-    worker.operator_max_steps = 1
-    monkeypatch.setattr(worker, "_claude_code_ready", lambda: True)
-
-    continued = await worker.process_task(task.id)
-    assert continued.metadata["claude_code_offer"]["state"] == "declined"
-    assert continued.metadata["local_recovery_step_limit"] == 4
-    after_call = await worker.process_task(task.id)
-
-    assert after_call.status == TaskStatus.RUNNING
-    assert any(entry.get("tool_name") == "filesystem.manage" for entry in after_call.metadata["operator_history"])
-    assert operator.finish_only_calls == [False]
-    assert not any(entry.get("tool_name") == "coding.agent" for entry in after_call.metadata["operator_history"])
-
-
-@pytest.mark.asyncio
-async def test_local_continuation_still_has_a_bounded_budget(tmp_path, monkeypatch):
-    repos, audit = make_repos(tmp_path)
-    prior = {"tool_name": "other.tool", "input": {}, "status": "failed", "error": "unavailable"}
-    old_stop = {"tool_name": "_stuck_check", "status": "stuck_refused", "error": "budget"}
-    task = _answered(repos, _task_with_history(repos, "Investigate a device", [prior, old_stop]), "no")
-    operator = _Seen([
-        OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="filesystem.manage", tool_input={"operation": "inspect_folder"}, risk_level=RiskLevel.LOW),
-    ])
-    worker = _worker(repos, audit, operator)
-    worker.operator_max_steps = 1
-    monkeypatch.setattr(worker, "_claude_code_ready", lambda: True)
-    continued = await worker.process_task(task.id)
-    history = list(continued.metadata["operator_history"])
-    history.extend({"tool_name": f"local.{i}", "input": {}, "status": "failed"} for i in range(3))
-    repos.tasks.update_metadata(task.id, {**continued.metadata, "operator_history": history}, TaskStatus.RUNNING)
-
-    offered = await worker.process_task(task.id)
-    assert offered.metadata["operator_history"][-1]["status"] == "stuck"
-    refused = await worker.process_task(task.id)
-    assert refused.metadata["operator_history"][-1]["status"] == "stuck_refused"
-    blocked = await worker.process_task(task.id)
-    assert blocked.status == TaskStatus.BLOCKED
-    assert blocked.metadata["claude_code_offer"]["state"] == "declined"
-    assert not any(entry.get("tool_name") == "filesystem.manage" for entry in blocked.metadata["operator_history"])
-
-
-@pytest.mark.asyncio
-async def test_only_a_plain_yes_hands_the_task_over(tmp_path):
-    repos, audit = make_repos(tmp_path)
-    task = _answered(repos, _task_with_history(repos, "Find my annual thing", []), "yes, but keep my files private")
-    result = _worker(repos, audit, _Seen([]))._ladder_step(task, [], "step_1")
-    assert not isinstance(result, OperatorDecision) and result.metadata["claude_code_offer"]["state"] == "declined"
-
-
-def test_the_hand_off_text_is_bounded_and_plain():
-    from agent_control.schemas import TaskRecord
-
-    task = TaskRecord(objective="x", metadata={"original_message_text": "Find my annual thing"})
-    history = [{"tool_name": "system.inventory", "input": {"operation": "find_files"}, "status": "succeeded", "output_summary": "n" * 1000}
-               for _ in range(30)]
-    objective = claude_code_decision(task, history).tool_input["objective"]
-    assert objective.count("- system.inventory:find_files") == 10 and len(objective) < 3000
 
 
 def test_a_longer_folder_name_that_merely_starts_like_the_changed_ones_parent_is_not_a_match():
@@ -553,7 +395,7 @@ async def test_a_question_asked_after_a_web_search_that_found_nothing_usable_is_
 
 # --- a persona update replaces the whole document: not before it has been read ---------------------------------------------------
 
-from agent_control.orchestration.call_rewrites import _coding_agent_requested, _is_blind_persona_replace  # noqa: E402
+from agent_control.orchestration.call_rewrites import _is_blind_persona_replace  # noqa: E402
 
 
 def test_a_persona_update_without_reading_the_persona_first_is_refused():
@@ -575,16 +417,6 @@ async def test_a_refused_persona_update_tells_the_model_to_use_memory_for_a_fact
     refused = await _worker(repos, audit, _Seen([update])).process_task(task.id)
     last = refused.metadata["operator_history"][-1]
     assert last["status"] == "denied" and "memory.manage with operation remember" in last["error"]
-
-
-def test_a_hand_off_the_user_agreed_to_is_a_requested_coding_agent():
-    from agent_control.schemas import TaskRecord
-
-    accepted = TaskRecord(objective="x", metadata={"claude_code_offer": {"state": "accepted", "question": "q"}})
-    call = {"operation": "start", "provider": "claude_code", "objective": "do it"}
-    assert _coding_agent_requested(accepted, call) is True
-    pending = TaskRecord(objective="x", metadata={"claude_code_offer": {"state": "pending", "question": "q"}})
-    assert _coding_agent_requested(pending, call) is False
 
 
 # --- a path that came from an earlier turn ----------------------------------------------------------------------------------------------------
@@ -693,8 +525,6 @@ async def test_a_final_answer_quoting_a_title_no_tool_returned_is_sent_back_once
 
 @pytest.mark.asyncio
 async def test_a_part_that_quotes_a_title_no_tool_returned_looks_again_inside_the_part(tmp_path):
-    from agent_control.orchestration.planner import Part  # noqa: F401  (the parts run through delegate, which is what is checked)
-
     repos, audit = make_repos(tmp_path)
     task = _task_with_history(repos, "Titles please", [])
     delegate = OperatorDecision(action=OperatorAction.DELEGATE, delegate_objective="Get the title of https://www.mozilla.org")
@@ -779,14 +609,3 @@ async def test_a_question_the_person_already_answered_is_sent_back_twice_even_af
     assert (await worker.process_task(three.id)).status == TaskStatus.COMPLETED
 
 
-@pytest.mark.asyncio
-async def test_a_task_that_is_not_code_work_is_never_offered_to_claude_code(tmp_path, monkeypatch):
-    """The owner, 11/19: "for this type of super simplistic thing, we cannot ask it to Claude Code"."""
-    repos, audit = make_repos(tmp_path)
-    plan_failed = {"tool_name": "plan.manage", "input": {"operation": "update_step"}, "status": "failed", "error": "no such step"}
-    task = _task_with_history(repos, "Change the plan", [plan_failed, plan_failed], initiative_level=1)
-    operator = _Seen([OperatorDecision(action=OperatorAction.DONE, final_answer="I changed the plan.")])
-    worker = _worker(repos, audit, operator)
-    monkeypatch.setattr(worker, "_claude_code_ready", lambda: True)
-    result = await worker.process_task(task.id)
-    assert "claude_code_offer" not in result.metadata

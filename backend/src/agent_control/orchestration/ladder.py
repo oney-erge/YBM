@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import Any
 
+from agent_control.orchestration.check_entries import DID_NOT_WORK
 from agent_control.orchestration.request_facts import RequestFacts
 from agent_control.tools.filesystem_manage import SEARCH_STOPPED_MARK
 from agent_control.tools.system_inventory import NOT_ANYWHERE_MARK
@@ -54,7 +55,7 @@ def _operation(step: dict[str, Any]) -> str:
 
 
 def _failed(step: dict[str, Any]) -> bool:
-    return str(step.get("status") or "") in {"failed", "denied"}
+    return step.get("status") in DID_NOT_WORK
 
 
 def found_nothing(step: dict[str, Any]) -> bool:
@@ -361,17 +362,6 @@ def next_hint(
     if code_enabled and not used_code and "code_search" not in given and (len(empty) >= 2 or incomplete_walk):
         return Hint("code_search", CODE_SEARCH_TEXT)
     return None
-
-
-def exhausted(steps: list[dict[str, Any]]) -> bool:
-    """The local model has used the rungs it has: a script was tried and did not settle it, or six steps came to nothing."""
-    code_steps = [step for step in steps if step.get("tool_name") == CODE_TOOL]
-    code_failed = sum(1 for step in code_steps if _failed(step))
-    if code_failed >= 2:
-        return True
-    if code_steps and _failed(code_steps[-1]) and sum(1 for step in steps if _failed(step) or found_nothing(step)) >= 5:
-        return True
-    return sum(1 for step in steps if _failed(step) or found_nothing(step)) >= 8
 
 
 FEASIBILITY_TEXT = (

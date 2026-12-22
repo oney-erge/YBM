@@ -53,7 +53,11 @@ Projects are held, not just remembered. Ask "which projects am I working on?" an
 
 ### Long tasks
 
-A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins` above 0 in `config.yaml`, a task that is still getting somewhere is given another 12 instead, that many times, and each time a short note goes to the chat; `/stop` ends it. A task whose latest steps only failed, found nothing or repeated earlier calls ends as before. Money, approvals and the clock for one step (`limits.task_budget_seconds`) are unchanged. A message that arrives after a task has checked in is taken first; the long task goes on after it.
+A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins` above 0 in `config.yaml`, a task that is still getting somewhere is given another 12 instead, that many times, and each time a short note goes to the chat; `/stop` ends it. A task whose latest steps only failed, found nothing or repeated earlier calls ends as before. Money, approvals and the clock for one step (`limits.task_budget_seconds`) are unchanged.
+
+A request with several pieces of work ("read these five sites and tell me which is the shortest") is done piece by piece: you get the list first, then each piece as it is finished, then the answer. A piece that cannot be done is said to be so, and the others still arrive. "How far are you?" is answered from the record while the work goes on.
+
+You can ask for something else at any moment. The model works on one step at a time and gives a new request its turn before long work, so a short question is answered while a long task runs; two long tasks take turns.
 
 ### Building a program
 
@@ -61,7 +65,7 @@ With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assi
 
 ### When a task goes wrong
 
-A task that fails twice in the same way, or finds nothing twice, is not repeated. The assistant works out why (what you asked, what it took for granted, which assumption was the first wrong one), then tries a different kind of approach: answering from what was said, using the part that owns the thing (the planner for a plan), fixing the call from its error, doing one small part, another tool, a short program, looking it up, or stepping back to what result would satisfy you. It changes approach at most three times, then says what it tried, why it failed and what would unblock it. At level 3 it does not ask you whether to hand the work to Claude Code; the hand-over stays a route in that final message ("say 'hand it to Claude Code'"). To revise a plan it just showed you, say what you want changed ("add a short animation", "I do not see where the pictures come from"): the planner rewrites the steps that have not started and the plan stays the same plan, with its steps' details on the card.
+A task that fails twice in the same way, or finds nothing twice, is not repeated. The assistant works out why (what you asked, what it took for granted, which assumption was the first wrong one), then tries a different kind of approach: answering from what was said, using the part that owns the thing (the planner for a plan), fixing the call from its error, doing one small part, another tool, a short program, looking it up, or stepping back to what result would satisfy you. The same happens when it runs out of steps or is about to tell you that it could not do it: it first tries another way, a short program before anything else. It changes approach at most three times, then says what it tried, why it failed and what would unblock it. What you or a setting said no to is not tried in another way. It does not offer to hand the work to Claude Code or another coding agent; name one if you want it. If the model on your computer stops answering, the task waits and tries again for about an hour. To revise a plan it just showed you, say what you want changed ("add a short animation", "I do not see where the pictures come from"): the planner rewrites the steps that have not started and the plan stays the same plan, with its steps' details on the card.
 
 ### Long jobs, surveys and monitors
 

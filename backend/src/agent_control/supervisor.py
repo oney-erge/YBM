@@ -238,7 +238,7 @@ def _read_state(name: str) -> dict | None:
         return None
 
 
-def _pid_alive(pid: int) -> bool:
+def pid_alive(pid: int) -> bool:
     if os.name == "nt":
         result = subprocess.run(
             ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
@@ -320,7 +320,7 @@ def start_all(*, open_browser: bool = False, **flags) -> int:
     hard_failure = False
     for spec in specs:
         existing = _read_state(spec.name)
-        if existing and _pid_alive(existing["pid"]):
+        if existing and pid_alive(existing["pid"]):
             print(f"[OK]   {spec.name:<24} already running (pid {existing['pid']})")
             continue
         try:
@@ -340,7 +340,7 @@ def start_all(*, open_browser: bool = False, **flags) -> int:
                 hard_failure = True
         else:
             time.sleep(1.0)
-            alive = _pid_alive(pid)
+            alive = pid_alive(pid)
             symbol = "[OK]  " if alive else "[FAIL]"
             print(f"{symbol} {spec.name:<24} {'running' if alive else 'exited immediately - check log'} "
                   f"(pid {pid}) - log: {_log_path(spec.name)}")
@@ -448,7 +448,7 @@ def _first_dead_service(*, ignore: set[str] | None = None) -> str | None:
         if name in ignore:
             continue
         state = _read_state(name)
-        if state and not _pid_alive(int(state["pid"])):
+        if state and not pid_alive(int(state["pid"])):
             return name
     return None
 
@@ -461,16 +461,16 @@ def stop_all() -> int:
         if not state:
             continue
         pid = state["pid"]
-        if not _pid_alive(pid):
+        if not pid_alive(pid):
             state_file.unlink(missing_ok=True)
             continue
         stopped_any = True
         print(f"stopping {name} (pid {pid})...")
         _terminate(pid)
         deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline and _pid_alive(pid):
+        while time.monotonic() < deadline and pid_alive(pid):
             time.sleep(0.3)
-        if _pid_alive(pid):
+        if pid_alive(pid):
             print(f"  {name} did not exit in time, killing")
             _kill(pid)
         state_file.unlink(missing_ok=True)
@@ -510,7 +510,7 @@ def status_all() -> int:
         state = _read_state(name)
         if not state:
             continue
-        alive = _pid_alive(state["pid"])
+        alive = pid_alive(state["pid"])
         any_running = any_running or alive
         symbol = "[OK]  " if alive else "[DEAD]"
         print(f"{symbol} {name.ljust(width)}  pid {state['pid']}  {state.get('started_at', '')}")

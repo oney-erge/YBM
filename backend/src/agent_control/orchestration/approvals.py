@@ -12,6 +12,7 @@ from agent_control.orchestration.call_rewrites import (
 )
 from agent_control.orchestration.task_record import (
     effective_operator_risk,
+    kept_output,
     tool_output_text,
 )
 from agent_control.policy import RISK_ORDER
@@ -361,7 +362,7 @@ class ApprovalStage:
             "tool_name": tool_name,
             "input": tool_input,
             "status": result.status.value,
-            "output_summary": output_text[:2000] if output_text else None,
+            "output_summary": kept_output(output_text),
             "error": result.error_message,
             "request_id": result.request_id,
             "step_id": step_id,

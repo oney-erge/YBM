@@ -557,8 +557,6 @@ class TelegramAdapter:
             return {"kind": "approval", "approval_id": parts[1], "decision": parts[2]}
         if len(parts) == 3 and parts[0] == "task":
             return {"kind": "task", "task_id": parts[1], "action": parts[2]}
-        if len(parts) in (3, 4) and parts[0] == "answer" and parts[2] in {"yes", "no"}:
-            return {"kind": "answer", "task_id": parts[1], "answer": parts[2], "question_token": parts[3] if len(parts) == 4 else ""}
         if len(parts) in (3, 4) and parts[0] == "answer" and parts[2][:1] == "o" and parts[2][1:].isdigit():
             return {"kind": "answer", "task_id": parts[1], "option": int(parts[2][1:]), "question_token": parts[3] if len(parts) == 4 else ""}
         if len(parts) == 3 and parts[0] == "plan" and parts[2] in {"start", "resume", "pause", "cancel"}:
@@ -1208,10 +1206,7 @@ class TelegramIntakeService:
             self._start_undo_from_button(payload, actor)
             return None
         if payload.get("kind") == "answer":
-            if "option" in payload:
-                self._answer_option(payload, actor)
-            else:
-                self._answer_offer(payload, actor)
+            self._answer_option(payload, actor)
         if payload.get("kind") == "plan":
             self._plan_button(payload, actor)
         if payload.get("kind") == "learn":
@@ -1328,27 +1323,6 @@ class TelegramIntakeService:
             AuditEventType.TASK_STATE_CHANGED, actor=actor, task_id=source.id, payload={"reason": "undo_button"},
         )
         self._callback_ack = start_undo(self.repositories, self.audit, source, inbound=inbound, conversation_id=source.conversation_id)[:190]
-
-    def _answer_offer(self, payload: dict[str, Any], actor: str) -> None:
-        """A Yes / No button under the Claude Code offer: the same as typing the answer, once, and only while the question is open."""
-        task = self.repositories.tasks.get(str(payload.get("task_id") or ""))
-        offer = task.metadata.get("claude_code_offer") if task is not None else None
-        if task is None or task.status != TaskStatus.CLARIFYING or not isinstance(offer, dict) or offer.get("state") != "pending":
-            self._callback_ack = "That question was already answered."
-            return
-        if not self._callback_matches_task(payload, task):
-            self._callback_ack = "That question is not open in this chat."
-            return
-        if payload.get("question_token") != clarification_token(task):
-            self._callback_ack = "This button is out of date. Reply to the current question."
-            return
-        yes = payload.get("answer") == "yes"
-        result = resume_clarifying_task(
-            self.repositories, self.audit, task,
-            text="Yes" if yes else "No thanks",
-            actor=actor, message_id=str(payload.get("callback_query_id") or "button"), received_at=utc_now(),
-        )
-        self._callback_ack = ("Okay, asking Claude Code." if yes else "Okay, I'll look for another local approach.") if result.accepted else "That question was already answered."
 
     @staticmethod
     def _callback_matches_task(payload: dict[str, Any], task: TaskRecord) -> bool:

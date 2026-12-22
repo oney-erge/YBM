@@ -182,6 +182,10 @@ def _happening(task: TaskRecord) -> str:
     tool_input = latest.get("input") if isinstance(latest.get("input"), dict) else {}
     phrase = progress_phrase(str(latest.get("tool_name") or ""), str(tool_input.get("operation") or ""), tool_input)
     steps = "1 step" if len(history) == 1 else f"{len(history)} steps"
+    from agent_control.orchestration import work_order  # it reads this module's note entries
+
+    if standing := work_order.standing(task.metadata):
+        return f"On \"{_quoted(task.objective)}\": {standing} ({took}, {steps} so far). The latest was {phrase}."
     return f"Still on \"{_quoted(task.objective)}\" ({took}, {steps} so far). The latest was {phrase}."
 
 

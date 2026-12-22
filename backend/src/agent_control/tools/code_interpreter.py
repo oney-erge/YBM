@@ -682,8 +682,11 @@ class CodeInterpreterAdapter:
         code = str(request.input["code"])
         if len(code) > self.config.max_code_chars:
             raise ValueError(f"code exceeds configured limit of {self.config.max_code_chars} characters")
+        # With commands allowed a program may do whatever the person can: a list of modules would only stop the honest route to the same thing.
+        listed = not self.config.allow_commands
         _validate_python(
-            code, allowed_imports=set(self.config.allowed_imports), blocked_imports=set(self.config.blocked_imports),
+            code, allowed_imports=set(self.config.allowed_imports) if listed else set(),
+            blocked_imports=set(self.config.blocked_imports) if listed else set(),
             allow_deletion=self.config.allow_file_deletion and not generated,  # generated code is not what anybody was asked about
         )
         workspace = self._workspace(request)
@@ -1090,7 +1093,9 @@ def _validate_python(code: str, *, allowed_imports: set[str], blocked_imports: s
             _validate_import(node.module or "", allowed_imports=allowed_imports, blocked_imports=blocked_imports)
         elif isinstance(node, ast.Call):
             name = _call_name(node.func)
-            if name in {"eval", "exec", "compile", "__import__", "input"}:
+            # Two of these are also harmless methods (re.compile is in half of all scripts, fileinput.input): only the builtin is refused. The others by any road.
+            method = isinstance(node.func, ast.Attribute) and name in {"compile", "input"}
+            if not method and name in {"eval", "exec", "compile", "__import__", "input"}:
                 raise ValueError(f"blocked unsafe builtin call: {name}")
 
 

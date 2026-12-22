@@ -4,14 +4,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from agent_control.orchestration.asking import users_own_words
 from agent_control.orchestration.auditor import RAW_OUTPUT_CHARS, AuditorService
 from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
 from agent_control.orchestration.finishing import without_program_labels
 from agent_control.orchestration.repeats import REPEAT_SENSITIVE_EFFECTS
 from agent_control.schemas import (
     OperatorAction,
-    OperatorDecision,
     RiskLevel,
     TaskRecord,
     ToolCallResult,
@@ -211,25 +209,14 @@ def steps_used(history: list[dict[str, Any]]) -> int:
 TOOL_RUNNING_ACTIONS = frozenset({OperatorAction.CALL_TOOL, OperatorAction.CALL_TOOLS_PARALLEL, OperatorAction.DELEGATE})
 
 
-def claude_code_decision(task: TaskRecord, history: list[dict[str, Any]]) -> OperatorDecision:
-    """The call the user said yes to: Claude Code gets the request and a plain account of what was already tried."""
-    tried = []
-    for entry in history:
-        if not isinstance(entry, dict) or entry.get("tool_name") in CHECK_ENTRY_NAMES:
-            continue
-        operation = (entry.get("input") or {}).get("operation") if isinstance(entry.get("input"), dict) else None
-        outcome = str(entry.get("error") or entry.get("output_summary") or entry.get("status") or "")[:140].replace("\n", " ")
-        tried.append(f"{entry.get('tool_name')}{':' + str(operation) if operation else ''}: {outcome}")
-    account = "\n".join(f"- {line}" for line in tried[-10:]) or "- nothing yet"
-    objective = (
-        f"{users_own_words(task)}\n\nA smaller local assistant already tried this on the user's computer and could not finish "
-        f"it. What it tried:\n{account}\nDo the task yourself on this computer and report plainly what you did and found."
-    )
-    return OperatorDecision(
-        action=OperatorAction.CALL_TOOL, tool_name="coding.agent",
-        tool_input={"operation": "run_goal", "provider": "claude_code", "objective": objective},
-        risk_level=RiskLevel.HIGH, reasoning="The user agreed to hand this task to Claude Code.",
-    )
+#: How much of a tool's result stays in the history. A file of a page or two is read whole; what is longer says how much is missing.
+KEPT_CHARS = 6000
+
+
+def kept_output(text: str | None) -> str | None:
+    if not text or len(text) <= KEPT_CHARS:
+        return text or None
+    return f"{text[:KEPT_CHARS]}\n[cut here: {len(text) - KEPT_CHARS} more characters are not shown]"
 
 
 def tool_output_text(result: ToolCallResult) -> str:

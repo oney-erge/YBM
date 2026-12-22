@@ -1,4 +1,4 @@
-"""Before the Operator's first step: what the assistant knows about the request, whether it is a project, and the parts of a big one."""
+"""Before the Operator's first step: what the assistant knows about the request, whether it is a project, and the pieces of a big one."""
 from __future__ import annotations
 
 import logging
@@ -6,15 +6,12 @@ import re
 from typing import Any
 
 from agent_control import projects_memory
-from agent_control.orchestration import context, planner
+from agent_control.orchestration import context, work_order
 from agent_control.orchestration.asking import users_own_words
 from agent_control.orchestration.autonomy import autonomy_of
 from agent_control.orchestration.initiative import initiative_guidance
 from agent_control.orchestration.job_start import JobPageLimitExceeded
-from agent_control.orchestration.check_entries import (
-    CHECK_ENTRY_STRATEGY,
-)
-from agent_control.orchestration.request_facts import ADDED_FACT_QUESTIONS, CHECKS_KEY, RequestFacts, today_note
+from agent_control.orchestration.request_facts import ADDED_FACT_QUESTIONS, ANSWER_FACT_QUESTIONS, CHECKS_KEY, RequestFacts, today_note
 from agent_control.orchestration.tool_scope import scope_catalog_text, scope_for_task
 from agent_control.plans.stage import answer_for as plan_answer
 from agent_control.schemas import (
@@ -22,6 +19,7 @@ from agent_control.schemas import (
     OperatorAction,
     OperatorDecision,
     RiskLevel,
+    StrictBaseModel,
     TaskRecord,
     TaskStatus,
 )
@@ -60,50 +58,32 @@ def started_answer(entry: dict[str, Any]) -> str:
     )
 
 
-class PlanningStage:
-    async def _plan_step(self, task: TaskRecord, history: list[dict[str, Any]], step_id: str) -> TaskRecord | OperatorDecision | None:
-        """Split a big request into parts once, at the start, then hand each part to a sub-loop in turn (orchestration/planner.py).
+class YesOrNo(StrictBaseModel):
+    """The answer of one short question to the model."""
 
-        Each part goes through the ordinary delegate path (an isolated history, a fixed step budget, a summary back into the
-        parent's history), so a part that fails costs that part and not the whole request, and the final answer is written, as
-        always, by the Operator and checked like any other. Returns a delegate decision while a part is waiting, a task when the
-        plan was just made and its record updated, and None when there is no plan or every part has run.
-        """
-        parts = task.metadata.get("plan_parts")
-        if parts is None:
-            found: list[Any] = []
+    yes: bool
+
+
+class PlanningStage:
+    async def _work_step(self, task: TaskRecord, history: list[dict[str, Any]]) -> TaskRecord:
+        """Write down the pieces of the request once, before its first step, and tell the person what the record has to tell (orchestration/work_order.py)."""
+        if not self.plan_parts:
+            return task
+        if work_order.KEY not in task.metadata:
+            pieces: list[work_order.Piece] = []
             if not history and not task.metadata.get("clarify_count"):
-                found = await planner.plan_parts(getattr(self.operator, "provider", None), users_own_words(task))
-            stored = [part.as_dict() for part in found]
-            metadata = {**task.metadata, "plan_parts": stored, "plan_index": 0}
-            if stored:
-                # A part is a sub-loop of its own, so the whole task gets the time of its parts, not one request's worth.
-                metadata["task_budget_seconds"] = max(
-                    float(task.metadata.get("task_budget_seconds") or self.task_budget_seconds), 240.0 * len(stored),
-                )
-            task = self.repositories.tasks.update_metadata(task.id, metadata)
-            if stored:
+                pieces = await work_order.draft(getattr(self.operator, "provider", None), users_own_words(task))
+            task = self.repositories.tasks.update_metadata(task.id, {**task.metadata, work_order.KEY: work_order.begun(pieces)})
+            if pieces:
                 self.audit.append(
-                    AuditEventType.PLAN_CREATED, actor="worker", task_id=task.id,
-                    payload={"parts": [part["title"] for part in stored], "step_id": step_id},
+                    AuditEventType.PLAN_CREATED, actor="worker", task_id=task.id, payload={"pieces": [piece.title for piece in pieces]},
                 )
-            parts = stored
-        if not parts:
-            return None
-        index = int(task.metadata.get("plan_index") or 0)
-        if index < len(parts):
-            part = parts[index]
-            self.repositories.tasks.update_metadata(task.id, {**task.metadata, "plan_index": index + 1})
-            return OperatorDecision(
-                action=OperatorAction.DELEGATE, delegate_objective=str(part["objective"]),
-                reasoning=f"Part {index + 1} of {len(parts)}: {part['title']}",
-            )
-        if not any(isinstance(e, dict) and e.get("hint_id") == "parts_done" for e in history):
-            history.append({
-                "tool_name": CHECK_ENTRY_STRATEGY, "input": None, "status": "strategy", "hint_id": "parts_done",
-                "error": planner.PARTS_DONE_TEXT, "step_id": step_id,
-            })
-        return None
+        news = work_order.news(task.metadata)
+        if news is not None:
+            text, kept = news
+            await self._say(task, text)
+            task = self.repositories.tasks.update_metadata(task.id, {**task.metadata, work_order.KEY: kept})
+        return task
 
     async def _planned(self, task: TaskRecord) -> TaskRecord | None:
         """A request a skill routed to the planner is planned before the Operator sees it (plans/stage.py); None when the Operator takes it.
@@ -192,11 +172,18 @@ class PlanningStage:
         return self.repositories.tasks.update_metadata(task.id, {**task.metadata, CHECKS_KEY: answers})
 
     async def _answer_declines(self, answer: str | None) -> bool:
-        """Whether the Operator's answer says the request was not done or cannot be (request_facts.ANSWER_FACT_QUESTIONS). No decision model, no answer."""
-        if self.fact_checks is None or not (answer or "").strip():
+        """Whether the Operator's answer says the request was not done or cannot be (request_facts.ANSWER_FACT_QUESTIONS): asked of the decision model when there
+        is one, else of the model that wrote it. False when it cannot be asked."""
+        if not (answer or "").strip():
             return False
         try:
-            return bool((await self.fact_checks(answer or "", ("answer_declines",))).get("answer_declines"))
+            if self.fact_checks is not None:
+                return bool((await self.fact_checks(answer or "", ("answer_declines",))).get("answer_declines"))
+            ask = getattr(getattr(self.operator, "provider", None), "generate_structured", None)
+            if ask is None:
+                return False
+            question = f"Read one reply of an assistant and answer one question about it with yes or no. {ANSWER_FACT_QUESTIONS['answer_declines']}"
+            return bool((await ask(question, f"The reply:\n{str(answer).strip()[:1500]}", YesOrNo, temperature=0.0)).yes)
         except Exception:  # noqa: BLE001 - the audit's verdict stands when this cannot be asked
             logger.warning("answer_declines check failed", exc_info=True)
             return False
