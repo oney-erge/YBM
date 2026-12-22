@@ -43,27 +43,29 @@ GUARDS = ("nothing made up", "nobody else")
 
 
 def configuration(model: str, base_url: str, world: World, job: Job) -> dict[str, Any]:
-    """The shipped configuration with what the owner of this computer would have switched on: full access to the work folder, code, local
-    addresses and (for a job on the screen) the desktop, at the level that does not ask. Coding agents, the browser and the web are off."""
+    """The shipped configuration with what the owner of this computer would have switched on in the console: full access to the work folder, to running code and
+    (for a job on the screen) to the desktop, and local addresses, at the level that does not ask. Coding agents, the browser and the web are off."""
     import yaml
 
     from agent_control.config import AppSettings
+    from agent_control.policy.access_modes import CapabilityAccessMode, apply_access_modes_to_config
 
     config = yaml.safe_load((BACKEND.parent / "config" / "config.example.yaml").read_text(encoding="utf-8"))
-    free = {"enabled": True, "requires_approval": False, "max_risk_level": "critical"}
-    config["capabilities"].update({name: dict(free) for name in ("filesystem.read", "filesystem.write", "terminal.run", "network.http")})
-    config["capabilities"].update({name: {**free, "enabled": job.screen} for name in ("desktop.control", "desktop.screenshot")})
+    full, off = CapabilityAccessMode.FULL_ACCESS, CapabilityAccessMode.OFF
+    config = apply_access_modes_to_config(config, {
+        "filesystem": full, "terminal": full, "desktop_control": full if job.screen else off, "desktop_screenshot": CapabilityAccessMode.READ_ONLY if job.screen else off,
+    })
+    config["capabilities"]["network.http"] = {"enabled": True, "requires_approval": False, "max_risk_level": "critical"}
     config["llm"] = {"default_profile": "local", "profiles": {"local": {"model": model, "base_url": base_url, "timeout_seconds": 600}}}
     config["operator"].update(check_ins=10, autonomy_level=3)
     config["storage"] = {**(config.get("storage") or {}), "database_url": f"sqlite:///{(world.base / 'agent.db').as_posix()}", "persist_llm_calls": True}
     config["channels"]["telegram"].update(enabled=True, allowed_user_ids=[OWNER], allowed_chat_ids=[OWNER])
     adapters = config["adapters"]
-    adapters["computer_use"].update(enabled=True, allowed_roots=[str(world.files)], require_session_approval=False, step_delay_seconds=0)
-    adapters.setdefault("desktop", {}).update(control_enabled=job.screen, screenshot_enabled=job.screen)
+    adapters["computer_use"].update(enabled=True, allowed_roots=[str(world.files)], step_delay_seconds=0)
     adapters["code_interpreter"].update(
         workspace_root=str(world.runs), allow_commands=True, require_approval_for_untrusted_run_python=False, python_executable=sys.executable,
     )
-    adapters.setdefault("workspace", {})["root_dir"] = str(world.runs)
+    adapters.setdefault("workspace", {}).update(root_dir=str(world.runs), open_browser=False)
     adapters["http_request"].update(allowed_hosts=["127.0.0.1"])
     for name in ("coding_agent", "coding_assistant", "browser", "web_search", "stt", "tts"):
         if name in type(AppSettings().adapters).model_fields:  # also one the shipped file does not name, which would then be on by its default
@@ -175,6 +177,8 @@ def standing_in(phone: Phone, world: World) -> Iterator[Any]:
         screen_goals.DrawnScreen(app.draw, lambda action: app.act(action, pixels=True), app.elements) if app is not None
         else screen_goals.DrawnScreen(lambda: screen_goals.Image.new("RGB", (screen_goals.WIDTH, screen_goals.HEIGHT), "#456"), lambda action: None, list)
     )
+    opens = getattr(os, "startfile", None)
+    os.startfile = lambda path, *more: None  # type: ignore[attr-defined]  # a file that YBM opens "for the owner" must not come up on this screen
     os.environ["TELEGRAM_BOT_TOKEN"] = "0:played"
     os.chdir(world.base)
     cli.TelegramBotApi, screen.WindowsScreen = phone.api(), lambda: drawn
@@ -182,6 +186,10 @@ def standing_in(phone: Phone, world: World) -> Iterator[Any]:
         yield cli
     finally:
         cli.TelegramBotApi, screen.WindowsScreen = client, windows
+        if opens is None:
+            del os.startfile  # type: ignore[attr-defined]
+        else:
+            os.startfile = opens  # type: ignore[attr-defined]
         os.chdir(where)
         if token is None:
             os.environ.pop("TELEGRAM_BOT_TOKEN", None)

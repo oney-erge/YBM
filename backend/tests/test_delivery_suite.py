@@ -50,6 +50,18 @@ class PlayedModel:
         raise RuntimeError("nothing is played for this request")
 
 
+class PlayedEyes(PlayedModel):
+    """A played model that also sees: `looks` are its replies to the pictures of the screen, one after another."""
+
+    def __init__(self, steps: dict[str, list[dict[str, Any]]], looks: list[dict[str, Any]]) -> None:
+        super().__init__(steps)
+        self.looks = looks
+
+    async def generate_multimodal_text(self, system_prompt: str, user_prompt: str, image_paths: list[str]) -> str:
+        assert image_paths and Path(image_paths[0]).is_file()
+        return json.dumps({"seen": "the form", "left": "", "note": "", "action": self.looks.pop(0)})
+
+
 def play(monkeypatch: pytest.MonkeyPatch, name: str, steps: Any, minutes: float = 1) -> dict[str, Any]:
     """The job done by the real services with a played model. `steps` gets the job's world once it is prepared."""
     from agent_control.llm import providers
@@ -59,7 +71,8 @@ def play(monkeypatch: pytest.MonkeyPatch, name: str, steps: Any, minutes: float 
 
     def prepared(world: delivery.World) -> None:
         prepare(world)
-        model["one"] = PlayedModel(steps(world))
+        played = steps(world)
+        model["one"] = PlayedEyes(*played) if isinstance(played, tuple) else PlayedModel(played)
 
     monkeypatch.setattr(delivery.JOBS[name], "prepare", prepared)
     monkeypatch.setattr(providers, "build_provider_for_profile", lambda profile, role="llm": model["one"])
@@ -146,3 +159,19 @@ def test_every_job_has_the_tools_it_needs(name: str, tmp_path) -> None:
     assert {"filesystem.manage", "document.manage", "code.interpreter", "workspace.manage", "http.request", "artifact.deliver"} <= usable
     assert ("computer.use" in usable) == job.screen
     assert not usable & {"coding.agent", "coding_assistant", "vscode.copilot_terminal", "web.search", "browser.open", "browser.control"}
+
+
+def test_a_form_on_the_screen_is_filled_by_the_real_hands(monkeypatch: pytest.MonkeyPatch) -> None:
+    def steps(world: delivery.World) -> tuple:
+        import screen_goals
+
+        at = {name: {"x": round(x * 1000 / screen_goals.WIDTH), "y": round(y * 1000 / screen_goals.HEIGHT)} for name, (x, y) in world.app.widgets().items()}
+        looks = [
+            {"type": "click", **at["[Name]"]}, {"type": "type", "text": world.values["name"]}, {"type": "click", **at["[City]"]}, {"type": "type", "text": world.values["city"]},
+            {"type": "click", **at["Submit"]}, {"type": "done"},
+        ]
+        return {"Demo app": [_call("computer.use", operation="run_goal", objective="Fill the form of the Demo app") | {"risk_level": "critical"},
+                             {"action": "done", "final_answer": "I filled in the form and pressed Submit."}]}, looks
+
+    result = play(monkeypatch, "form", steps)
+    assert result["delivered"] and result["asked"] == 0, json.dumps(result, indent=1)[:4000]
