@@ -193,10 +193,16 @@ def _tidy_listing(text: str) -> str:
 
 
 def humanize(text: str) -> str:
-    """Rewrite a message so a person can read it. Idempotent."""
+    """Rewrite a message so a person can read it, leaving what `exact` marked as it was written. Idempotent."""
     if not text:
         return text
-    out = _replace_paths(text)
+    kept: list[str] = []
+
+    def keep(match: re.Match[str]) -> str:
+        kept.append(match.group(1))
+        return f"\x03{len(kept) - 1}\x03"
+
+    out = _replace_paths(_EXACT_PARTS.sub(keep, text).replace(_EXACT, ""))
     out = _TASK_ID.sub("an earlier task", out)
     out = _tidy_listing(out)
     # "Workspace: <the project folder>" is a label for a program; a person is told where the files are.
@@ -204,8 +210,10 @@ def humanize(text: str) -> str:
     for code, sentence in _REASONS.items():
         out = out.replace(code, sentence)
     out = re.sub(r"[ \t]+\n", "\n", out)
-    out = re.sub(r"\n{3,}", "\n\n", out)
-    return out.strip()
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    for index, command in enumerate(kept):
+        out = out.replace(f"\x03{index}\x03", command)
+    return out
 
 
 # What a step is, in the words a person uses. Keyed by (tool, operation); "" matches any operation.
@@ -337,6 +345,30 @@ def _describe_computer(data: dict[str, Any]) -> str:
     return f"THIS SPENDS MONEY. {what}" if payment_in("computer.use", data) else what
 
 
+#: Marks text that `humanize` must leave exactly as it is: a command somebody is asked to approve.
+_EXACT = "\x02"
+_EXACT_PARTS = re.compile(f"{_EXACT}(.*?){_EXACT}", re.DOTALL)
+_EXACT_LIMIT = 1500
+
+
+def clip_exact(text: str, limit: int) -> str:
+    """Cut a long list of steps, saying so, without breaking a mark `exact` made."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    closing = _EXACT if cut.count(_EXACT) % 2 else ""
+    return f"{cut}{closing}\n[there is more than fits here: open the console and read all of it before you approve]"
+
+
+def exact(command: str) -> str:
+    """A command as it will run. What does not fit is counted, never dropped silently."""
+    command = command.replace(_EXACT, "")
+    more = len(command) - _EXACT_LIMIT
+    if more > 0:
+        command = f"{command[:_EXACT_LIMIT]}\n[{more} more characters are not shown: open the console to read them before you approve]"
+    return f"{_EXACT}{command}{_EXACT}"
+
+
 def describe_action(tool: str, tool_input: dict[str, Any] | None) -> str:
     """What a step will do, as a sentence a person can approve or refuse. Secrets are never shown."""
     data = tool_input or {}
@@ -383,11 +415,10 @@ def describe_action(tool: str, tool_input: dict[str, Any] | None) -> str:
         prompt = " ".join(str(data.get("prompt") or "").split())
         return f"Start {name}" + (f" on: {prompt[:100]}" if prompt else "")
     if tool == "code.interpreter":
-        command, path = " ".join(str(data.get("command") or "").split())[:300], str(data.get("path") or "")
-        if operation == "run_command":
-            return f"Run this command on your computer: {command}"
-        if operation == "start_program":
-            return f"Start this on your computer and leave it running: {command}"
+        command, path = str(data.get("command") or ""), str(data.get("path") or "")
+        if operation in {"run_command", "start_program"}:
+            said = "Run this command on your computer" if operation == "run_command" else "Start this on your computer and leave it running"
+            return f"{said}:\n{exact(command)}"
         if operation in {"write_file", "edit_file"}:
             return f"{'Write' if operation == 'write_file' else 'Change'} the file {path}".rstrip()
         if operation == "read_file":

@@ -177,3 +177,53 @@ async def test_a_kept_program_belongs_to_its_run_and_stops_with_its_task(tmp_pat
     assert programs.owners() == {"task_build"}
     programs.stop_for("task_build")
     assert program.process.poll() is not None and programs.owners() == set()
+
+
+@pytest.mark.parametrize(("command", "deletes"), [
+    ("del/q notes.txt", True), ("rmdir/s/q build", True), ('cmd /c "rd/s/q build"', True), ("cd app && del /q *.log", True),
+    ('findstr /n "del" main.py', False), ('git commit -m "rm unused code"', False), ("grep -rn 'rmdir' src", False),
+])
+def test_a_delete_is_the_command_not_a_word_in_quotes(command, deletes) -> None:
+    assert command_deletes_files(command) is deletes
+
+
+@pytest.mark.asyncio
+async def test_a_script_that_deletes_is_not_run_without_the_person_being_asked_for_a_delete(tmp_path) -> None:
+    adapter = _adapter(tmp_path, allow_file_deletion=True)
+    await _step(adapter, "write_file", path="keep.txt", content="x")
+    await _step(adapter, "write_file", path="tidy.py", content="import os\nos.remove('keep.txt')\n")
+
+    ran = await _step(adapter, "run_command", command=f"{PYTHON} tidy.py")
+
+    assert ran.status == ToolResultStatus.FAILED and "asked" in ran.error_message
+    folder = next((tmp_path / "code").iterdir())
+    assert (folder / "keep.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_written_file_is_recorded_in_a_folder_too_large_to_list(tmp_path) -> None:
+    adapter = _adapter(tmp_path, max_files_listed=3)
+    for number in range(5):
+        await _step(adapter, "write_file", path=f"a{number}.txt", content="x")
+
+    late = await _step(adapter, "write_file", path="zz.txt", content="x")
+    again = await _step(adapter, "write_file", path="zz.txt", content="y")
+
+    assert late.output["files_created"] == ["zz.txt"] and again.output["files_modified"] == ["zz.txt"]
+
+
+@pytest.mark.asyncio
+async def test_another_task_cannot_stop_a_program_by_naming_its_folder(tmp_path) -> None:
+    adapter = _adapter(tmp_path)
+    await _step(adapter, "write_file", path="slow.py", content="import time\ntime.sleep(60)\n")
+    started = await _step(adapter, "start_program", command=f"{PYTHON} slow.py")
+    name = started.output["summary"].split()[1]
+    other = ToolCallRequest(
+        task_id="task_other", tool_name="code.interpreter", capability=Capability.TERMINAL_RUN, risk_level=RiskLevel.HIGH,
+        input={"operation": "stop_program", "program": name, "workspace_dir": started.output["workspace_dir"]},
+    )
+    try:
+        assert (await adapter.execute(other)).status == ToolResultStatus.FAILED
+        assert programs.get(name).process.poll() is None
+    finally:
+        await _step(adapter, "stop_program", program=name)
