@@ -308,7 +308,7 @@ def form_hint(request: str, steps: list[dict[str, Any]], given: set[str]) -> Hin
 
 EACH_TEXT = (
     "You are reading the {what} one after another, and what you read first is gone before you have read the last. If the request needs something from every one of them, run "
-    "document.manage ask_each once: source_paths is {where}, question says what to find in one of them (with every rule the person gave), columns are the columns of the "
+    "document.manage ask_each once: source_paths is {where}, question says what goes into each column for one of them, what to write when the answer is no, and every rule the person gave, columns are the columns of the "
     "table. It reads them all, writes the table where you say, and adds up the amounts. If you need only this one, or each one says which comes next, go on as you were."
 )
 EACH_FILE_TEXT = EACH_TEXT.format(what="files of one folder", where="the folder")

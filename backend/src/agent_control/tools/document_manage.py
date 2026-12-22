@@ -902,8 +902,8 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             enabled=enabled,
             description=(
                 "ask_each: when something is needed from every one of many files (receipts, letters, notes) or web pages (each member, shop or product has a page), put one question to "
-                "each and get one table (source_paths: the folder, or the web page with the list and linked_pages true; question: what to find in one of them, with every rule the person "
-                "gave; columns; sort_by; output_name: the full path of the .csv or .xlsx). It reads all of them by itself, so do not read them one after another first. "
+                "each and get one table (source_paths: the folder, or the web page with the list and linked_pages true; question: what goes into each column for one of them, what to "
+                "write when the answer is no, and every rule the person gave; columns; sort_by; output_name: the full path of the .csv or .xlsx). It reads all of them by itself, so do not read them one after another first. "
                 "Also: inspect documents, compare evidence in documents, summarize PDFs, create a Word document (create_document: title and lines of text) or a "
                 "spreadsheet (create_spreadsheet: rows, the first the header, total_row for a Total row that is summed for you), and create or revise PowerPoint files, as task artifacts"
             ),
@@ -942,7 +942,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             examples=(
                 {"operation": "ask_each", "source_paths": ["{{folder}}"], "question": "What was paid, on which day, for what? The amount is the total with tax.",
                  "columns": ["date", "what", "amount"], "sort_by": "date", "output_name": "{{folder}}/paid.csv"},
-                {"operation": "ask_each", "source_paths": ["https://example.org/courses"], "linked_pages": True, "question": "When does this course start and what does it cost?",
+                {"operation": "ask_each", "source_paths": ["https://example.org/courses"], "linked_pages": True, "question": "Name of the course, day it starts, price of one place (0 if it is free).",
                  "columns": ["course", "start", "price"], "sort_by": "price"},
                 {"operation": "summarize_pdf", "path": "{{last_entry_path}}"},
                 {"operation": "compare_documents", "source_paths": ["{{first_path}}", "{{second_path}}"], "criteria": ["cost", "timeline"]},

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -222,7 +223,7 @@ def test_adding_up_is_pointed_at_both_ways() -> None:
 def test_what_is_kept_can_be_read_back(tmp_path) -> None:
     kept = tmp_path / "kept.json"
     kept.write_text(json.dumps({}), encoding="utf-8")
-    assert ask_each.files_of([tmp_path]) == [ask_each.Source("kept.json", str(kept))]
+    assert ask_each.files_of([tmp_path]) == [ask_each.Source("kept.json", str(kept), date.today())]
 
 
 # --- pages of a website ---------------------------------------------------------------------------------------------------------------------------
@@ -293,3 +294,37 @@ def test_the_third_page_of_one_site_brings_it_too() -> None:
     assert _hint(pages[:2]) is None
     hint = _hint(pages)
     assert hint is not None and hint.id == "each" and "linked_pages true" in hint.text
+
+
+def test_one_thing_written_down_in_halves_is_one_row_and_two_things_stay_two() -> None:
+    assert ask_each._whole([["Tom Becker", ""], ["", "5"]]) == [["Tom Becker", "5"]]
+    assert ask_each._whole([["Tom Becker", ""], ["Ann Lee", "2"]]) == [["Tom Becker", ""], ["Ann Lee", "2"]]
+    assert ask_each._whole([["Tom Becker", "5"], ["Ann Lee", "2"]]) == [["Tom Becker", "5"], ["Ann Lee", "2"]]
+
+
+def test_a_row_found_in_two_places_is_one_row_and_two_equal_lines_are_two() -> None:
+    text = "Kettle, now 50.21\nShipping free over 50\nMilk 1.20\nMilk 1.20\n"
+    assert ask_each._once([("Kettle, now 50.21", ["kettle", "50.21"]), ("Shipping free over 50", ["kettle", "50.21"])], text) == [["kettle", "50.21"]]
+    assert ask_each._once([("Milk 1.20", ["milk", "1.20"])] * 3, text) == [["milk", "1.20"]] * 2
+
+
+@pytest.mark.parametrize(
+    ("cell", "text", "near", "expected"),
+    [
+        ("2026-01-13", "I will do it by January 13.", date(2026, 12, 22), "2027-01-13"),  # still to come, seen from December
+        ("2026-12-02", "Paid on December 2.", date(2026, 1, 9), "2025-12-02"),  # behind, seen from January
+        ("2026-01-13", "Meeting of 3 January 2026: by January 13.", date(2026, 12, 22), "2026-01-13"),  # the document has its year
+        ("2025-03-04", "Bought 3/4/25", date(2026, 12, 22), "2025-03-04"),
+        ("2027-02-29", "On February 29.", date(2027, 12, 22), "2028-02-29"),
+        ("Nolan Hardware", "Nolan Hardware", date(2026, 12, 22), "Nolan Hardware"),
+    ],
+)
+def test_a_date_without_a_year_is_the_nearest_one_to_the_day_the_document_is_from(cell: str, text: str, near: date, expected: str) -> None:
+    assert ask_each._with_year(cell, text, near) == expected
+
+
+def test_a_cell_may_be_a_bare_number() -> None:
+    """Held to text, the 9B that wants to write 5 closes the object inside the quotation mark it is given (live 12/22: a column of brackets)."""
+    schema = ask_each.answer_schema(["name", "people"])["properties"]["rows"]["items"]["properties"]
+    assert {"type": "number"} in schema["people"]["anyOf"]
+    assert ask_each.EachAnswer.model_validate({"rows": [{"people": 5, "total": 12.5, "none": None}]}).rows == [{"people": "5", "total": "12.5", "none": ""}]
