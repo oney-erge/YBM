@@ -27,6 +27,7 @@ from agent_control.channels.telegram import (
     TelegramPollingRunner,
     load_telegram_token,
 )
+from agent_control.channels.live_card import CARD_MIN_SECONDS, LiveCards
 from agent_control.channels.memory import ConversationMemoryService
 from agent_control.channels.responder import LLMChatResponder
 from agent_control.channels.telegram_notifications import TelegramTaskNotifier
@@ -44,6 +45,7 @@ from agent_control.llm.providers import build_major_llm_provider, build_role_llm
 from agent_control.observation import ArtifactService, ScreenshotService
 from agent_control.persona import persona_prompt_section
 from agent_control.tools.skills import skills_context_section
+from agent_control.orchestration.away import AwayKeeper
 from agent_control.orchestration import AuditorService, OperatorLoopService, TaskWorker, ToolExecutor, reconcile_orphaned_tasks
 from agent_control.orchestration.request_facts import ALL_FACT_QUESTIONS, FACT_CONFIRM_AT, FACT_CONFIRM_AT_BY_NAME
 from agent_control.orchestration.worker import TaskNotificationSink
@@ -484,6 +486,7 @@ def _worker_kwargs(settings: AppSettings, repositories: Repositories, audit: Aud
         audit,
         adapters=registry.adapters,
         tool_definitions=registry.definition_index,
+        away_groups=lambda: settings.channels.telegram.away_groups,
     )
     return {
         "executor": executor,
@@ -516,7 +519,7 @@ def _worker_kwargs(settings: AppSettings, repositories: Repositories, audit: Aud
         "verify_numbers": settings.operator.verify_numbers,
         "plan_parts": settings.operator.plan_parts,
         "voice_pass": settings.operator.voice_pass,
-        "heartbeat_seconds": settings.operator.heartbeat_seconds,
+        "heartbeat_seconds": _heartbeat_seconds(settings),
         "ability_notes": _task_notes(registry, settings, repositories),
         "fact_checks": _fact_checker(settings),
         "gpu_hold": _gpu_hold(settings),
@@ -724,6 +727,7 @@ async def run_worker() -> None:
         for _ in range(max(settings.limits.max_parallel_tasks, 1))
     ]
     loops = [worker.run_forever(poll_interval_seconds=WORKER_POLL_SECONDS) for worker in workers]
+    loops.append(AwayKeeper(lambda chat, text: notifier.say({"source_chat_id": chat, "source_channel": ChannelType.TELEGRAM.value}, text)).run_forever())
     # Beside the workers, not inside them: a worker awaiting a long subprocess
     # cannot emit anything, which is exactly when an update matters most.
     if settings.limits.heartbeat_interval_seconds > 0:
@@ -884,7 +888,8 @@ async def _handle_coding_session_completion(
 
 
 def _telegram_notifier(
-    settings, audit: AuditLogger | None = None, approvals: ApprovalRepository | None = None, plans: PlanRepository | None = None
+    settings, audit: AuditLogger | None = None, approvals: ApprovalRepository | None = None, plans: PlanRepository | None = None,
+    cards: LiveCards | None = None, shown: dict | None = None,
 ) -> TelegramTaskNotifier | None:
     if not settings.channels.telegram.enabled:
         return None
@@ -893,7 +898,7 @@ def _telegram_notifier(
         from agent_control.accounts import AccountVault
 
         vault = AccountVault(settings.secrets)
-        return TelegramTaskNotifier(client, approvals=approvals, plans=plans, logins=vault.made_by) if client else None
+        return TelegramTaskNotifier(client, approvals=approvals, plans=plans, logins=vault.made_by, cards=cards, shown=shown) if client else None
     except RuntimeError:
         return None
 
@@ -940,6 +945,12 @@ class RoutingNotificationSink:
         self.audit = audit
         self.approvals = approvals
         self.plans = plans
+        # What is on the phone already, kept here because a notifier is made anew for every message.
+        self.shown: dict = {}
+        self.cards = (
+            LiveCards([Path(settings.adapters.computer_use.screenshot_dir), Path(settings.adapters.browser.screenshot_dir)])
+            if settings.channels.telegram.live_card else None
+        )
 
     async def say(self, routing: dict[str, str], text: str, reply_markup: dict | None = None) -> None:
         """A line to the chat a plan belongs to, outside any task, optionally with buttons. Best effort, like every notification."""
@@ -970,7 +981,7 @@ class RoutingNotificationSink:
         source_channel = task.metadata.get("source_channel") or ChannelType.TELEGRAM.value
         sink: TaskNotificationSink | None = None
         if source_channel == ChannelType.TELEGRAM.value:
-            sink = _telegram_notifier(self.settings, self.audit, approvals=self.approvals, plans=self.plans)
+            sink = _telegram_notifier(self.settings, self.audit, approvals=self.approvals, plans=self.plans, cards=self.cards, shown=self.shown)
         elif source_channel == ChannelType.WHATSAPP.value:
             sink = _whatsapp_notifier()
         if sink is None:
@@ -982,6 +993,12 @@ class RoutingNotificationSink:
                 AuditEventType.ERROR, actor="notifier", task_id=task.id,
                 payload={"error": "notify_failed", "channel": source_channel, "reason": str(exc)},
             )
+
+
+def _heartbeat_seconds(settings: AppSettings) -> float:
+    """How often a long step is reported on. A live card shows the screen while it is being used, so it is looked at more often."""
+    seconds = settings.operator.heartbeat_seconds
+    return min(seconds, CARD_MIN_SECONDS) if settings.channels.telegram.live_card else seconds
 
 
 def _task_allows_tool_continue(repositories: Repositories, task_id: str) -> bool:

@@ -58,8 +58,9 @@ logger = logging.getLogger(__name__)
 class BrowserAdapter:
     """Chrome DevTools Protocol adapter for local browser open, search, inspect, and control."""
 
-    def __init__(self, config: BrowserAdapterConfig, secrets: SecretVaultConfig | None = None) -> None:
+    def __init__(self, config: BrowserAdapterConfig, secrets: SecretVaultConfig | None = None, *, keep_pictures: bool = False) -> None:
         self.config = config
+        self.keep_pictures = keep_pictures  # the phone's live card shows the page as a step left it
         # Passwords YBM makes for sites live in the vault; a form field may say {{new_password}} (accounts.py) and the value is put in
         # here, after the request was recorded, so the model and the logs only ever see the placeholder.
         self._accounts = AccountVault(secrets) if secrets is not None else None
@@ -116,7 +117,22 @@ class BrowserAdapter:
 
         output["operation"] = operation
         output.setdefault("terminal_output", [_terminal_output(operation, output)])
+        if self.keep_pictures:
+            self._keep_picture(client, request.task_id, output)
         return output
+
+    def _keep_picture(self, client: "ChromeDevToolsClient", task_id: str, output: dict[str, Any]) -> None:
+        """Save the visible part of the step's tab. It is for the live card only, so a picture that cannot be taken is no reason to fail the step."""
+        state = output.get("browser_state")
+        tab = state.get("tab_id") if isinstance(state, dict) else None
+        if not tab or output.get("screenshot_path"):
+            return
+        try:
+            target = next((target for target in client.page_targets() if target.id == tab), None)
+            if target is not None:
+                client.screenshot(target, self._screenshot_path(task_id, None), full_page=False)
+        except Exception:  # noqa: BLE001
+            logger.debug("live card picture not taken", exc_info=True)
 
     def _open(self, client: "ChromeDevToolsClient", request: ToolCallRequest) -> dict[str, Any]:
         input_payload = request.input
@@ -1298,6 +1314,6 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
         )
     )
     if settings.adapters.browser.enabled:
-        browser = BrowserAdapter(settings.adapters.browser, settings.secrets)
+        browser = BrowserAdapter(settings.adapters.browser, settings.secrets, keep_pictures=settings.channels.telegram.live_card)
         adapters["browser.open"] = browser
         adapters["browser.control"] = browser

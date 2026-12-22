@@ -63,6 +63,11 @@ class TelegramConfig(StrictBaseModel):
     # Photos and files sent to the bot are saved here (one folder per day) and the task is told where. The Bot API serves files up to 20 MB.
     inbox_dir: str = ".agent_control/inbox"
     max_file_mb: int = Field(default=20, ge=1, le=20)
+    # One message with a picture of what a task is looking at, changed while it works, with Pause and Stop. Pictures pass through Telegram's servers.
+    live_card: bool = False
+    # Away mode (/away): the access groups (policy/access_modes.py, e.g. filesystem, browser, desktop_control) used without asking while it is on.
+    away_groups: list[str] = Field(default_factory=list)
+    away_hours: float = Field(default=8, ge=0.25, le=72)
 
 
 class WhatsAppConfig(StrictBaseModel):

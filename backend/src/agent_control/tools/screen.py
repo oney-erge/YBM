@@ -34,6 +34,10 @@ _WHEEL_STEP = 120  # one notch of a mouse wheel in Windows' units
 _dpi_ready = False
 
 
+#: When the assistant last used the mouse or keyboard (time.monotonic), so that its own input is not taken for the person coming back.
+LAST_ACTED: float | None = None
+
+
 class WindowsScreen:
     """Reads and drives the real desktop. All positions here are screen pixels, over every monitor."""
 
@@ -43,13 +47,15 @@ class WindowsScreen:
         monitors = _capture(screenshot_path)
         windows, active, handle = _windows()
         elements: list[dict[str, Any]] = []
+        passwords: list[dict[str, int]] = []
         problem = ""
-        if include_ui_tree and handle and max_ui_elements > 0:
+        if handle:
             try:
-                elements = _elements(handle, monitors[0], max_ui_elements)
+                elements, passwords = _elements(handle, monitors[0], max_ui_elements if include_ui_tree else 0)
             except Exception as exc:  # noqa: BLE001 - a window that will not list its controls is still worked from the picture
                 problem = str(exc)[:200]
                 logger.warning("desktop_elements_unreadable: %s", problem)
+        cover(screenshot_path, passwords, monitors[0])
         observation = {
             "platform": "windows",
             "screenshot_path": str(screenshot_path),
@@ -74,7 +80,9 @@ class WindowsScreen:
 
     def execute_action(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         """Do one action whose positions are already screen pixels."""
+        global LAST_ACTED
         _dpi_aware()
+        LAST_ACTED = time.monotonic()
         kind = str(action.get("type") or action.get("action") or "wait")
         if kind == "wait":
             seconds = float(action.get("seconds") or config.step_delay_seconds or 1)
@@ -315,6 +323,20 @@ def _capture(path: Path) -> list[dict[str, int]]:
         return [{"index": 0, "left": 0, "top": 0, "width": image.width, "height": image.height}]
 
 
+def cover(path: Path, rectangles: list[dict[str, int]], box: dict[str, int]) -> None:
+    """Black out password fields in the picture itself, before anything reads it or sends it anywhere."""
+    if not rectangles:
+        return
+    from PIL import Image, ImageDraw
+
+    with Image.open(path) as opened:
+        image = opened.convert("RGB")
+    draw = ImageDraw.Draw(image)
+    for rectangle in rectangles:
+        draw.rectangle([rectangle["left"] - box["left"], rectangle["top"] - box["top"], rectangle["right"] - box["left"], rectangle["bottom"] - box["top"]], fill="black")
+    image.save(path)
+
+
 def _windows() -> tuple[list[str], str, int]:
     """The titles of the open windows, the title of the one in front, and its handle."""
     try:
@@ -341,8 +363,9 @@ def _windows() -> tuple[list[str], str, int]:
         return [], "", 0
 
 
-def _elements(handle: int, box: dict[str, int], limit: int) -> list[dict[str, Any]]:
-    """The controls of one window that are on the screen, read with one cached UI Automation query. A window run as administrator answers with none."""
+def _elements(handle: int, box: dict[str, int], limit: int) -> tuple[list[dict[str, Any]], list[dict[str, int]]]:
+    """The controls of one window that are on the screen (at most ``limit``), and where all its password fields are, read with one cached UI Automation query.
+    A window run as administrator answers with none."""
     from pywinauto.uia_defines import IUIA
 
     uia = IUIA()
@@ -354,6 +377,7 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> list[dict[str, An
     found = automation.ElementFromHandle(handle).FindAllBuildCache(ids.TreeScope_Descendants, wanted, cache)
     actable: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
+    passwords: list[dict[str, int]] = []
     for index in range(min(found.Length, _MAX_ELEMENTS_READ)):
         element = found.GetElement(index)
         if element.CachedIsOffscreen:
@@ -370,13 +394,14 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> list[dict[str, An
         entry: dict[str, Any] = {"name": name, "control_type": kind, "rectangle": rectangle}
         if element.CachedIsPassword:
             entry["password"] = True
+            passwords.append(rectangle)
         if kind in _ACTABLE:
             actable.append(entry)
         elif name and kind == "Text":
             texts.append(entry)
     chosen = actable[:limit]
     chosen += texts[: limit - len(chosen)]
-    return sorted(chosen, key=lambda item: (item["rectangle"]["top"], item["rectangle"]["left"]))
+    return sorted(chosen, key=lambda item: (item["rectangle"]["top"], item["rectangle"]["left"])), passwords
 
 
 def _type_unicode(text: str) -> None:

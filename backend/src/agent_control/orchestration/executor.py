@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from agent_control.egress import extract_egress_hosts, record_egress
+from agent_control.orchestration import away
 from agent_control.orchestration.autonomy import grants_itself, payment_reason
 from agent_control.policy import PolicyEngine, normalize_scope_target, scope_contains
 from agent_control.schemas import (
@@ -48,7 +49,10 @@ class ToolExecutor:
         audit: AuditLogger,
         adapters: dict[str, ToolAdapter] | None = None,
         tool_definitions: Iterable[Any] | None = None,
+        away_groups: Callable[[], list[str]] | None = None,
     ) -> None:
+        # The access groups that are used without asking while away mode is on (orchestration/away.py).
+        self.away_groups = away_groups
         self.policy = policy
         self.repositories = repositories
         self.audit = audit
@@ -104,6 +108,16 @@ class ToolExecutor:
         if spends is not None:
             has_grant = False  # a grant ("Allow for this task") never covers money
         decision = self.policy.evaluate(request, approval=approval, has_grant=has_grant)
+        if decision.needs_approval and spends is None and self._away_allows(request):
+            # Away mode: the person chose this group for a few hours. It is recorded as a decision, like every approval.
+            has_grant, grant = True, None
+            decision = self.policy.evaluate(request, approval=None, has_grant=True)
+            self.audit.append(
+                AuditEventType.APPROVAL_DECIDED,
+                actor="away",
+                task_id=request.task_id,
+                payload={"decision": "approve", "source": "away_mode", "tool_request_id": request.id, "capability": request.capability.value},
+            )
         # Money waits for the owner at every autonomy level: a call that would spend it asks even where policy would let it through.
         forced = spends is not None and approval is None and decision.allowed
         if decision.needs_approval or forced:
@@ -226,6 +240,12 @@ class ToolExecutor:
                     error_message=str(exc),
                 )
             )
+
+    def _away_allows(self, request: ToolCallRequest) -> bool:
+        definition = self.tool_definitions.get(request.tool_name)
+        if self.away_groups is None or not request.task_id or (definition is not None and definition.requires_approval(request.input)):
+            return False
+        return away.allows(self.repositories.tasks.get(request.task_id), request, self.away_groups())
 
     @staticmethod
     def _grant_covers(grant: ApprovalGrant, request: ToolCallRequest) -> bool:

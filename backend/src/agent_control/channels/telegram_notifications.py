@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from pathlib import Path
 
+from agent_control.channels.live_card import LiveCards, run_keyboard
 from agent_control.channels.quick_answers import clarification_token, clarifying_options
 from agent_control.channels.task_notify import format_task_message
 from agent_control.channels.undo_command import can_undo
@@ -78,8 +79,10 @@ class TelegramTaskNotifier:
         self, client: TelegramBotApi, approvals: ApprovalRepository | None = None,
         clock: Callable[[], float] = time.monotonic, plans: PlanRepository | None = None,
         logins: Callable[[str], list[dict[str, Any]]] | None = None,
+        cards: LiveCards | None = None, shown: dict[str, tuple[float, str]] | None = None,
     ) -> None:
         self.client = client
+        self.cards = cards
         # task id -> the logins that task made (accounts.AccountVault.made_by): the person is told them once the answer is sent.
         self.logins = logins
         self._clock = clock
@@ -90,8 +93,9 @@ class TelegramTaskNotifier:
         # "reply 'approve'" instruction. None (e.g. in tests) just skips it.
         self.approvals = approvals
         # task id -> (time of the last edit, the text shown), so progress can be rate limited and an
-        # unchanged line is not sent again (Telegram rejects an edit that changes nothing).
-        self._progress_shown: dict[str, tuple[float, str]] = {}
+        # unchanged line is not sent again (Telegram rejects an edit that changes nothing). The worker makes a notifier for
+        # every message, so it gives them one dictionary to share.
+        self._progress_shown: dict[str, tuple[float, str]] = {} if shown is None else shown
 
     async def notify(self, task: TaskRecord) -> None:
         chat_id = channel_chat_id(task, ChannelType.TELEGRAM)
@@ -100,6 +104,11 @@ class TelegramTaskNotifier:
 
         message_text = format_task_message(task)
         anchor = task.metadata.get("progress_message_id")
+        if self.cards is not None:
+            if task.status in _PROGRESS_STATUSES and await self.cards.show(self.client, chat_id, task.id, message_text, run_keyboard(task.id), anchor):
+                return
+            if task.status in _FINISHED_STATUSES:
+                await self.cards.close(self.client, chat_id, task.id)
         if task.status in _PROGRESS_STATUSES and anchor:
             # Progress is one bubble that changes, not a new message per step.
             await self._edit_progress(chat_id, anchor, task.id, message_text)
