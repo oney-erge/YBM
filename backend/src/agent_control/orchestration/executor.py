@@ -62,8 +62,12 @@ class ToolExecutor:
         request, validation_error = self._validated_request(request)
         # What a click lands on is part of what the call is: the money check and the approval must see it (tools/computer_use.py).
         lands_on = getattr(self.adapters.get(request.tool_name), "lands_on", None)
-        if lands_on is not None and not validation_error and (name := lands_on(request)):
-            request = request.model_copy(update={"input": {**request.input, "lands_on": name}})
+        if lands_on is not None and not validation_error:
+            # An approved call replays the name it was approved with (the tool looks again before it presses); else the last look names it.
+            approved = self.repositories.approvals.get(approval_id) if approval_id else None
+            name = str((approved.action_payload.get("input") or {}).get("lands_on") or "") if approved else lands_on(request)
+            given = {key: value for key, value in request.input.items() if key != "lands_on"}  # never the model's to say
+            request = request.model_copy(update={"input": {**given, **({"lands_on": name} if name else {})}})
         # Persist only a sanitized copy. The live request still reaches the
         # adapter unchanged (a credential may be required to perform the
         # operation), but task traces and the admin API must never become a
@@ -113,7 +117,7 @@ class ToolExecutor:
         if decision.needs_approval or forced:
             definition = self.tool_definitions.get(request.tool_name)
             reason = definition.approval_reason(request.input) if definition else None
-            if forced:
+            if spends is not None:
                 reason = f"{reason + '; ' if reason else ''}this spends money: {spends}"
             summary = f"Approve {request.tool_name} using {request.capability.value}: {reason}" if reason else None
             approval = self.policy.approval_request(request, summary=summary)

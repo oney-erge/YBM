@@ -314,6 +314,29 @@ def describe_manifest(data: dict[str, Any]) -> str:
     return sentence[:1].upper() + sentence[1:]
 
 
+def _describe_computer(data: dict[str, Any]) -> str:
+    from agent_control.orchestration.autonomy import payment_in  # here: orchestration imports this module
+
+    action = data.get("action") if isinstance(data.get("action"), dict) else {}
+    kind = str(action.get("type") or action.get("action") or "")
+    goal = data.get("objective") or action.get("goal") or data.get("goal")
+    if data.get("operation") != "act" or not kind or goal:
+        return f"Control your computer: {' '.join(str(goal).split())[:300]}" if goal else "Control your computer (mouse and keyboard)"
+    on = " ".join(str(data.get("lands_on") or "").split())[:100]
+    if kind == "type":
+        what = f"Type {len(str(action.get('text') or ''))} characters on your computer"
+    elif kind in {"hotkey", "press", "key"}:
+        keys = action.get("keys") or action.get("key")
+        what = f"Press {'+'.join(map(str, keys)) if isinstance(keys, list) else keys} on your computer"
+    elif kind in {"click", "double_click", "right_click", "drag"}:
+        what = "Click on your computer"
+    else:
+        return f"Control your computer ({kind})"
+    if on:
+        what += f", on '{on}'"
+    return f"THIS SPENDS MONEY. {what}" if payment_in("computer.use", data) else what
+
+
 def describe_action(tool: str, tool_input: dict[str, Any] | None) -> str:
     """What a step will do, as a sentence a person can approve or refuse. Secrets are never shown."""
     data = tool_input or {}
@@ -343,9 +366,7 @@ def describe_action(tool: str, tool_input: dict[str, Any] | None) -> str:
     if tool == "browser.open":
         return f"Open {data['url']}" if data.get("url") else "Open a web page"
     if tool == "computer.use":
-        action = data.get("action") if isinstance(data.get("action"), dict) else {}
-        goal = action.get("goal") or data.get("goal")
-        return f"Control your computer: {goal}" if goal else "Control your computer (mouse and keyboard)"
+        return _describe_computer(data)
     if tool == "filesystem.manage":
         if operation == "write_text_file":
             return f"Write the file {humanize(str(data.get('path') or ''))}".rstrip()
