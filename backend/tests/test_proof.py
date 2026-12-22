@@ -125,3 +125,37 @@ async def test_the_model_is_sent_back_to_put_the_file_where_it_was_asked_for(tmp
     })
     task = await worker.process_task(repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.RUNNING).id)
     assert task.status == TaskStatus.RUNNING and "compare.csv is only in" in task.metadata["operator_history"][-1]["error"]
+
+
+def _receipts(tmp_path, count=12):
+    """Twelve receipts that were sorted into a folder, and the table that was asked for, made last."""
+    folder = tmp_path / "receipts" / "2026-06"
+    folder.mkdir(parents=True)
+    moved = []
+    for number in range(count):
+        moved.append(folder / f"scan_{number}.txt")
+        moved[-1].write_text("\n".join(["NOLAN HARDWARE", "Date: 2026-06-23", *[f"  item {n}   24.84" for n in range(9)]]), encoding="utf-8")
+    table = tmp_path / "summary.csv"
+    table.write_text("date,shop,total\n" + "2026-06-23,Nolan Hardware,39.65\n" * count, encoding="utf-8")
+    moves = {"moves": [{"from": str(path), "to": str(tmp_path / path.name)} for path in moved]}
+    return table, {"changed_paths": [str(path) for path in [*moved, table]], "undo_moves": moves}
+
+
+def test_the_file_that_was_asked_for_is_shown_first_and_sorted_files_are_only_named(tmp_path):
+    """Live 12/22: eight sorted receipts were shown in full, summary.csv no longer fitted, and the Auditor said twice that it had not been made."""
+    table, record = _receipts(tmp_path)
+    found = _facts(tmp_path, f"Make summary.csv in {tmp_path}", **record)
+    assert found.index("12 rows under the header") < found.index("scan_") and "NOLAN HARDWARE" not in found
+    assert "and 4 more (from this task)" in found and len(found) < proof.MAX_CHARS
+
+
+def test_what_does_not_fit_is_named_and_never_left_out(tmp_path):
+    files = []
+    for number in range(12):
+        files.append(tmp_path / f"page_{number}.html")
+        files[-1].write_text("\n".join(["x" * 150] * 9), encoding="utf-8")
+    found = proof.made(TaskRecord(objective="x", metadata={"files_created": [str(path) for path in files]}))
+    assert all(path.name in found or "more (from this task)" in found for path in files)
+    assert "page_11.html: 9 lines" in found  # the newest one is opened
+    assert len(found) <= proof.MADE_CHARS + 600
+    assert proof.made(TaskRecord(objective="x")) == ""

@@ -267,6 +267,8 @@ def told(result: Collected, columns: list[str], *, sources: int, saved: Path | N
     said = [f"Read {sources} {what}{'s' if sources != 1 else ''} one by one: {len(result.rows)} rows{order}."]
     if saved is not None:
         said.append(f"The table is saved as {saved} ({', '.join(columns)}).")
+    else:
+        said.append("If the person asked for a file: the same call again with output_name set to its full path (.csv or .xlsx) writes it at once, nothing is read again.")
     said.append(f"The same rows with the {'address of the page' if pages else 'full path of the file'} each is from: {with_files} ({what}, {', '.join(columns)}).")
     said += [f"The column {column} adds up to {f'{value:.2f}'.removesuffix('.00')}." for column, value in sums(result.rows, columns).items()]
     if result.nothing:
@@ -276,7 +278,7 @@ def told(result: Collected, columns: list[str], *, sources: int, saved: Path | N
     if result.unsupported:
         said.append("Look at these yourself before you use them: " + "; ".join(f"{source.name} ({why})" for source, why in result.unsupported[:6]) + ".")
     said.append(
-        "For another layout, sums by group, or moving the files by what they say, run code.interpreter on that file with the paths. Do not write the rows out yourself.")
+        "For another layout, sums by group, or moving the files by what they say, run code.interpreter on that file with the paths. Do not type the rows out yourself.")
     lines, size = [], 0
     for source, row in result.rows:
         line = " | ".join([source.name, *row])

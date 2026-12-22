@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from agent_control.orchestration import proof
 from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE, since_last
 from agent_control.schemas import TaskRecord
 from agent_control.task_inbox import NOTE_ENTRY_NAME
@@ -186,6 +187,9 @@ def view(task: TaskRecord, history: list[dict[str, Any]]) -> tuple[str, list[dic
         lines.append("The pieces before this one:")
         lines += [f"{at}. {each['title']}: {'done' if each['state'] == DONE else 'NOT done'}. {str(each['result'])[:EARLIER_RESULT_CHARS]}"
                   for at, each in enumerate(pieces[: number - 1], start=1)]
+        if there := proof.made(task):
+            lines += ["The files they made or moved, as they are now. Go on from these instead of making them again; when one of them is already what this piece asks for, "
+                      "say so and finish:", there]
     return "\n".join(lines), shown
 
 

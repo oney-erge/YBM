@@ -391,6 +391,7 @@ class DocumentManageAdapter:
             "row_count": len(rows),
             "source_count": len(sources),
             "visited_urls": list(dict.fromkeys(visited)),
+            "tables": [str(place) for place in (with_files, saved) if place is not None],
             "summary": ask_each.told(result, columns, sources=len(sources), saved=saved, with_files=with_files, sorted_by=sort_by, pages=bool(addresses)),
         }
 

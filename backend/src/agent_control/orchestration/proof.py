@@ -26,10 +26,11 @@ from agent_control.tools.effects import classify_effect
 #: The line above the facts where they are shown.
 HEADING = "On this computer now, read again after the work (where a step says otherwise, this is what counts):"
 MAX_CHARS = 2600
+MADE_CHARS = 1200
 _MAX_FILES = 8
 _HEAD_LINES = 6
 _MAX_READ_BYTES = 400_000
-_CHANGED_KEYS = ("changed_paths", "files_created", "files_modified", "changed_files", "organized_paths")
+_CHANGED_KEYS = ("tables", "changed_paths", "files_created", "files_modified", "changed_files", "organized_paths")
 _TEXT = frozenset({".txt", ".md", ".csv", ".tsv", ".json", ".py", ".html", ".htm", ".js", ".ts", ".css", ".log", ".xml", ".yaml", ".yml", ".ini", ".toml", ".bat", ".ps1", ".sh"})
 _PATH = re.compile(r"[A-Za-z]:[\\/](?:(?![A-Za-z]:[\\/])[^\"'<>|?*\r\n])*|(?<![\w/:.])/(?:[\w.+-]+/)*[\w.+-]+")
 #: Effects after which something in the world is different: worth a second look even when the answer quotes nothing.
@@ -133,6 +134,37 @@ def _what_it_holds(path: Path) -> str:
     return f"{len(lines)} lines\n{head}{more}"
 
 
+def _opened(task: TaskRecord, files: list[Path], request: str, room: int) -> list[str]:
+    """The files with what they hold, as far as `room` goes; the rest by name, one line for a folder, so nothing is left out.
+
+    A file the request names comes first, then what was made last. One that was only moved is a name: it holds what it always held. (Live 12/22: eight sorted
+    receipts were shown in full, summary.csv no longer fitted, and the Auditor said twice that it had not been made.)"""
+    undo = task.metadata.get("undo_moves")
+    moved = {Path(str(move["from"])) for move in (undo.get("moves") if isinstance(undo, dict) else None) or [] if isinstance(move, dict) and move.get("from")}
+    asked = {name.casefold() for name in re.findall(NAMED_FILE, request)}
+    lines: list[str] = []
+    names: dict[Path, list[str]] = {}
+    for path in sorted(reversed(files), key=lambda path: path.name.casefold() not in asked):
+        line = ""
+        if path not in moved and len(lines) < _MAX_FILES:
+            try:
+                line = f"{path}: " + (_listing(path) if path.is_dir() else _what_it_holds(path))
+            except OSError as exc:
+                line = f"{path}: cannot be read ({type(exc).__name__})"
+        if line and (not lines or sum(map(len, lines)) + len(line) <= room):
+            lines.append(line)
+        else:
+            names.setdefault(path.parent, []).append(path.name)
+    return lines + [
+        f"{folder}: also {', '.join(inside[:8])}{f' and {len(inside) - 8} more' if len(inside) > 8 else ''} (from this task)" for folder, inside in names.items()
+    ]
+
+
+def made(task: TaskRecord) -> str:
+    """The files this task has made or moved so far, as they are now, for a piece of work that goes on from them."""
+    return "\n".join(_opened(task, [path for path in _changed_files(task) if path.is_file()], "", MADE_CHARS))[: MADE_CHARS + 600]
+
+
 def _listing(folder: Path) -> str:
     entries = sorted(folder.iterdir(), key=lambda entry: (entry.is_file(), entry.name.lower()))
     names = [f"{entry.name}/ ({sum(1 for _ in entry.iterdir())} inside)" if entry.is_dir() else entry.name for entry in entries[:30]]
@@ -159,11 +191,7 @@ def facts(task: TaskRecord, request: str, resolve_allowed: Callable[[str], Path]
     for name, copy in _not_where_asked(task, request, [*folders, *(place.parent for place in places if place.is_file())]):
         lines.append(f"{name}: there is no file with this name in {', '.join(str(folder) for folder in folders[:3])}" + (f"; there is one in {copy.parent}" if copy else ""))
     gone = [path for path in files if not path.exists()]
-    for path in [path for path in files if path not in gone][-_MAX_FILES:]:
-        try:
-            lines.append(f"{path}: " + (_listing(path) if path.is_dir() else _what_it_holds(path)))
-        except OSError as exc:
-            lines.append(f"{path}: cannot be read ({type(exc).__name__})")
+    lines.extend(_opened(task, [path for path in files if path not in gone], request, MAX_CHARS - 1000))
     if gone and len(gone) <= 4:
         lines.extend(f"{path}: not there now" for path in gone)
     for folder in folders[:3]:

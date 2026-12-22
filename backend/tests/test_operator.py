@@ -407,3 +407,21 @@ async def test_a_call_that_was_cut_off_at_the_token_cap_is_not_made() -> None:
 
     said = OperatorDecision(action=OperatorAction.DONE, final_answer="There are 12 rows, and")
     assert await OperatorLoopService(Provider([said], ["length"])).decide("count the rows", "", []) is said
+
+
+def _long(number: int, size: int) -> dict:
+    return {"tool_name": "document.manage", "input": {"n": number}, "status": "succeeded", "output_summary": f"result {number} " + "r" * size + f" end of {number}"}
+
+
+def test_a_result_keeps_its_length_while_there_is_room_and_says_when_it_is_cut() -> None:
+    """Live 12/22: a table of twelve receipts was cut one step after it was read, and the next step typed the missing rows out of its head."""
+    two = _format_history([_long(1, 2000), {"tool_name": "filesystem.manage", "input": {}, "status": "succeeded", "output_summary": "Moved 12 file(s)"}])
+    assert "end of 1" in two and "truncated" not in two
+    three = _format_history([_long(1, 6000), _long(2, 2500), _long(3, 5000)])
+    assert "end of 3" in three and "end of 1" not in three and "more characters are not shown here" in three
+    assert len(three) <= 9_500
+
+
+def test_the_latest_result_has_its_room_whatever_came_before() -> None:
+    shown = _format_history([_long(number, 900) for number in range(8)] + [_long(99, 5500)], 9_500)
+    assert "end of 99" in shown

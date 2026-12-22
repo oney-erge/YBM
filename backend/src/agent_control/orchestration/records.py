@@ -140,6 +140,7 @@ class RecordsStage:
             ("desktop_observation", "observation"),
             ("computer_use_actions", "actions_taken"),
             ("changed_paths", "changed_paths"),
+            ("tables", "tables"),
             ("files_created", "files_created"),
             ("files_modified", "files_modified"),
             ("organized_paths", "changed_paths"),
@@ -158,6 +159,7 @@ class RecordsStage:
             if output.get(output_key):
                 if metadata_key in {
                     "changed_paths",
+                    "tables",
                     "files_created",
                     "files_modified",
                     "organized_paths",

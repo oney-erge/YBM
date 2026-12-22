@@ -261,7 +261,7 @@ def _format_history(history: list[dict], room: int = _MAX_HISTORY_PROMPT_CHARS) 
     recent = history[-_MAX_HISTORY_ENTRIES:]
     # What a check-in wrote down stays in view when its entry, or the room for it, is gone, or a long task does its first steps again.
     note = next((str(e.get("error")) for e in reversed(history) if e.get("tool_name") == CHECK_ENTRY_CHECK_IN), "")
-    latest = next((e for e in reversed(recent) if e.get("output_summary")), None)
+    long = _room_for_results(recent, room)
     lines = []
     if failed_before:
         # A change of approach (orchestration/retry.py): what came before it is a short list, not the transcript a model would copy.
@@ -288,8 +288,7 @@ def _format_history(history: list[dict], room: int = _MAX_HISTORY_PROMPT_CHARS) 
         if entry.get("error"):
             line += f"\n   error: {_history_field(entry['error'])}"
         elif entry.get("output_summary"):
-            # A result just read is what the next step works on, so it gets more room than an older one.
-            output_field = _history_field(entry["output_summary"], _MAX_LATEST_RESULT_CHARS if entry is latest else _MAX_HISTORY_FIELD_CHARS)
+            output_field = _history_field(entry["output_summary"], long.get(id(entry), _MAX_HISTORY_FIELD_CHARS))
             if entry.get("content_trust") == "untrusted_external":
                 # docs/THREAT_MODEL.md: this step's tool declared its output
                 # as content YBM does not control - a web page, a
@@ -315,6 +314,25 @@ def _format_history(history: list[dict], room: int = _MAX_HISTORY_PROMPT_CHARS) 
     return carried + prefix + formatted[-(room - len(prefix)) :]
 
 
+def _room_for_results(recent: list[dict], room: int) -> dict[int, int]:
+    """How much of each long result is shown: the latest is what the next step works on, and the ones before it keep their length while there is room.
+
+    A result cut one step after it was read was finished from memory: the 9B read twelve receipts, moved them, and wrote the table with "PIK..." and an amount
+    of another shop in the row that had been cut (live 12/22)."""
+    left = room - sum(min(len(str(e.get(key) or "")), _MAX_HISTORY_FIELD_CHARS) + 40 for e in recent for key in ("input", "error", "output_summary"))
+    shown: dict[int, int] = {}
+    for entry in reversed(recent):
+        size = len(str(entry.get("output_summary") or ""))
+        if size <= _MAX_HISTORY_FIELD_CHARS:
+            continue
+        more = min(size, _MAX_LATEST_RESULT_CHARS) - _MAX_HISTORY_FIELD_CHARS
+        if shown and more > left:
+            break
+        shown[id(entry)] = _MAX_HISTORY_FIELD_CHARS + more
+        left -= more
+    return shown
+
+
 def _history_field(value: object, limit: int = _MAX_HISTORY_FIELD_CHARS) -> str:
     if isinstance(value, dict):
         compact = {}
@@ -330,7 +348,7 @@ def _history_field(value: object, limit: int = _MAX_HISTORY_FIELD_CHARS) -> str:
         rendered = str(value)
     if len(rendered) <= limit:
         return rendered
-    return f"{rendered[:limit]}...[truncated]"
+    return f"{rendered[:limit]}...[truncated: {len(rendered) - limit} more characters are not shown here; do not fill them in from memory]"
 
 
 def _format_config_context(value: str, max_chars: int) -> str:

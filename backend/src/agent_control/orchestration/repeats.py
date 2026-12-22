@@ -88,7 +88,8 @@ def repeat_stop_message(task: TaskRecord, history: list[dict[str, Any]], tool_na
 
 
 def already_done_summary(step_number: int, entry: dict[str, Any], *, read: bool = False) -> str:
-    result = str(entry.get("output_summary") or "succeeded")[:600]
+    # A read is asked for again because the model no longer sees all of it: it gets all of it back.
+    result = str(entry.get("output_summary") or "succeeded")[: 6000 if read else 600]
     if read:
         return (
             f"Not run again: this exact read already succeeded at step {step_number} and nothing has changed since. "

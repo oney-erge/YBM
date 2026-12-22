@@ -167,3 +167,9 @@ def test_a_plan_that_moves_nothing_is_not_made_twice() -> None:
     assert redundant_read([made], "filesystem.manage", dict(plan)) == (1, made)
     moved = {"tool_name": "filesystem.manage", "input": {"operation": "apply_manifest"}, "status": "succeeded"}
     assert redundant_read([made, moved], "filesystem.manage", dict(plan)) is None  # the folder is another one now
+
+
+def test_a_read_that_is_asked_for_again_is_given_back_whole() -> None:
+    entry = {**_entry(), "output_summary": "row " * 1000}
+    assert already_done_summary(3, entry, read=True).count("row ") == 1000
+    assert already_done_summary(3, entry).count("row ") < 200  # a write is only confirmed

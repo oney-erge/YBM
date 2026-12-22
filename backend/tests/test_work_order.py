@@ -468,3 +468,15 @@ def test_finding_things_out_is_told_to_be_the_assistants_step_and_needs_is_not_f
     from agent_control.plans.planner import SYSTEM_PROMPT
 
     assert "Finding things out is the assistant's step (ybm)" in SYSTEM_PROMPT and "never the name of a tool" in SYSTEM_PROMPT
+
+
+def test_the_next_piece_sees_the_files_that_the_ones_before_it_made(tmp_path):
+    """Live 12/22: the first piece had read and sorted twelve receipts and made the table; the second was only told so in a sentence and began all over, with a worse table."""
+    rows = tmp_path / "rows.csv"
+    rows.write_text("file,date,total\nC:\\r\\a.txt,2026-06-23,39.65\n", encoding="utf-8")
+    metadata = {"work": work_order.begun([work_order.Piece("Sort", "Sort the receipts"), work_order.Piece("Table", "Make summary.csv")])}
+    task = TaskRecord(objective="Sort the receipts and make summary.csv", metadata={**metadata, "tables": [str(rows)]})
+    assert str(rows) not in work_order.view(task, [])[0]  # the first piece is told nothing about files before it
+    done = task.model_copy(update={"metadata": work_order.end_piece(task.metadata, work_order.DONE, "Sorted 12 receipts.")})
+    asked, _steps = work_order.view(done, [])
+    assert "Sorted 12 receipts." in asked and f"{rows}: 1 rows under the header" in asked and "39.65" in asked
