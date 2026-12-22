@@ -40,6 +40,15 @@ LAST_ACTED: float | None = None
 ACTING = False
 
 
+#: The end of the name of a picture whose password boxes could not be looked for.
+UNCHECKED = "_unchecked"
+
+
+def is_unchecked(picture: object) -> bool:
+    """Whether a picture (a path or a file address) is one that must not leave this computer by itself."""
+    return Path(str(picture or "")).stem.endswith(UNCHECKED)
+
+
 class WindowsScreen:
     """Reads and drives the real desktop. All positions here are screen pixels, over every monitor."""
 
@@ -62,8 +71,8 @@ class WindowsScreen:
                 problem = str(exc)[:200]
                 logger.warning("desktop_elements_unreadable: %s", problem)
         cover(raw, passwords, monitors[0])
-        if problem:  # where the password boxes are is not known: this picture is for the model on this computer, not for the phone
-            screenshot_path = screenshot_path.with_name(f"{screenshot_path.stem}_unchecked.png")
+        if problem or not handle:  # where the password boxes are is not known: this picture is for the model on this computer, not for the phone
+            screenshot_path = screenshot_path.with_name(f"{screenshot_path.stem}{UNCHECKED}.png")
         raw.replace(screenshot_path)
         observation = {
             "platform": "windows",
