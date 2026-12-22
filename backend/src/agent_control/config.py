@@ -69,7 +69,7 @@ class TelegramConfig(StrictBaseModel):
     # no page and nothing listens. With it, the worker serves the page on 127.0.0.1:live_page_port, and the progress message of a
     # private chat gets a Watch button that opens it. Only chats in allowed_chat_ids are let in.
     live_page_url: str = Field(default="", pattern=r"^(https://.+)?$")
-    live_page_port: int = Field(default=8766, ge=1024, le=65535)
+    live_page_port: int = Field(default=8770, ge=1024, le=65535)
     # Away mode (/away): the access groups (policy/access_modes.py, e.g. filesystem, browser, desktop_control) used without asking while it is on.
     away_groups: list[str] = Field(default_factory=list)
     away_hours: float = Field(default=8, ge=0.25, le=72)

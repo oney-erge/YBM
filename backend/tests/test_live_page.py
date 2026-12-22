@@ -38,6 +38,7 @@ def test_only_what_telegram_signed_for_this_bot_and_an_allowed_person_is_let_in(
     assert visitor(_signed(at=now - 2 * 86400), TOKEN, allowed, now) is None
     assert visitor(_signed().replace("query_id=q", "query_id=r"), TOKEN, allowed, now) is None
     assert visitor("", TOKEN, allowed, now) is None and visitor("nonsense", TOKEN, allowed, now) is None
+    assert visitor("auth_date=1&hash=%C3%A9", TOKEN, allowed, now) is None
 
 
 def test_a_person_sees_their_own_tasks_without_the_private_parts_and_can_stop_one(tmp_path) -> None:

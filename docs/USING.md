@@ -223,7 +223,7 @@ llama.cpp server (LocalDeploy pull request 98); with an older one the assistant 
 The live page shows the tasks of your chat: what each is doing, the newest picture from its screen or browser step, and Pause, Resume and Stop. It is off until you give it an address, and it is not the admin console: it runs on its own port and serves nothing else.
 
 1. Install Tailscale on the computer and on the phone, sign both into your account, and enable HTTPS certificates for your tailnet.
-2. On the computer run `tailscale serve --bg 8766`. It prints an `https://...ts.net` address that only your own devices can open.
+2. On the computer run `tailscale serve --bg 8770`. It prints an `https://...ts.net` address that only your own devices can open.
 3. Put that address in `channels.telegram.live_page_url`, keep your chat id in `allowed_chat_ids`, and restart.
 4. While a task runs, tap Watch under its progress message.
 

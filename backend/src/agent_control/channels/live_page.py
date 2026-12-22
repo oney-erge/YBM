@@ -51,7 +51,7 @@ def visitor(init_data: str, token: str, allowed: set[str], now: float) -> str | 
 
     def signed(parts: dict[str, str]) -> bool:
         check = "\n".join(f"{name}={value}" for name, value in sorted(parts.items()))
-        return hmac.compare_digest(hmac.new(key, check.encode(), hashlib.sha256).hexdigest(), given)
+        return hmac.compare_digest(hmac.new(key, check.encode(), hashlib.sha256).hexdigest().encode(), given.encode())  # bytes: any text may arrive
 
     # "All received fields"; Telegram's page does not say whether the newer `signature` field is one of them, and either needs the token.
     if not (signed(fields) or signed({name: value for name, value in fields.items() if name != "signature"})):

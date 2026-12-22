@@ -24,10 +24,10 @@ channels:
     # Telegram's servers, and a chat with a bot is not end-to-end encrypted. Password fields are covered in the picture.
     live_card: false
     # The live page: watch a task from your phone and pause or stop it. Give the https address that reaches it, for example the one
-    # `tailscale serve --bg 8766` prints; the worker then serves the page on 127.0.0.1:live_page_port and the progress message of a
+    # `tailscale serve --bg 8770` prints; the worker then serves the page on 127.0.0.1:live_page_port and the progress message of a
     # private chat gets a Watch button. Only chats in allowed_chat_ids are let in. Empty: no page, nothing listens.
     live_page_url: ""
-    live_page_port: 8766
+    live_page_port: 8770
     # Away mode (/away in the chat, /back ends it). For that time the assistant does not stop to ask, except before spending money, and it
     # uses these access groups without an approval: any of filesystem, browser, desktop_control, terminal, vscode, and the others shown
     # under Access in the console. The computer and its screen are kept awake.
