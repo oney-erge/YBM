@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import unquote, urlparse
 
+from agent_control.tools.screen import is_unchecked
 from agent_control.config import AppSettings
 from agent_control.schemas import (
     Artifact,
@@ -314,10 +315,14 @@ def _task_screenshot_values(task: TaskRecord) -> list[object]:
     if not isinstance(output, dict):
         output = {}
     return [
-        task.metadata.get("screenshot_path"),
-        output.get("screenshot_path"),
-        task.metadata.get("screenshot_uri"),
-        output.get("screenshot_uri"),
+        value
+        for value in (
+            task.metadata.get("screenshot_path"),
+            output.get("screenshot_path"),
+            task.metadata.get("screenshot_uri"),
+            output.get("screenshot_uri"),
+        )
+        if not is_unchecked(value)  # its password boxes could not be looked for
     ]
 
 

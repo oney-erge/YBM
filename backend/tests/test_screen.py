@@ -147,7 +147,7 @@ async def test_each_step_is_told_what_the_steps_before_it_did_and_an_action_that
 
 @pytest.mark.asyncio
 async def test_the_goal_lets_go_of_the_screen_when_the_mouse_is_taken(tmp_path) -> None:
-    desk = _Desk(takes_mouse_after=1)
+    desk = _Desk(takes_mouse_after=2)  # one look to decide, one just before the click
     output = await _work(tmp_path, desk, _Says({"action": {"type": "click", "x": 150, "y": 120}}))
     assert len(desk.actions) == 1 and "mouse was moved" in output["final_summary"] and output["completed"] is False
 
@@ -255,3 +255,62 @@ def test_a_picture_is_covered_before_it_has_its_name_and_is_kept_home_when_the_b
     monkeypatch.setattr(screen, "_elements", unreadable)
     shown = screen.WindowsScreen().observe(tmp_path / "t2_a.png", include_ui_tree=True, max_ui_elements=10)
     assert shown["screenshot_path"].endswith("t2_a_unchecked.png") and newest_picture("t2", [tmp_path]) is None
+
+
+class _Page(_Desk):
+    """A desktop whose controls can change between two looks."""
+
+    def __init__(self, *controls: dict[str, Any], shown: int = 80, **more: Any) -> None:
+        super().__init__()
+        self.controls, self.shown, self.more = list(controls), shown, more
+
+    def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+        seen = super().observe(screenshot_path, include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements)
+        return {**seen, "controls": list(self.controls), "ui_tree": self.controls[: self.shown] if include_ui_tree else [], **self.more}
+
+
+@pytest.mark.parametrize(
+    "desk, action",
+    [
+        (_Page(_element("Place your order", 100, 100, 200, 140), shown=0), {"type": "click", "x": 150, "y": 120}),  # not in the model's list
+        (_Page(_element("Place your order", 100, 100, 200, 140)), {"type": "drag", "x": 150, "y": 120, "to_x": 150, "to_y": 120}),
+        (_Page(_element("Buy now $49", 100, 100, 200, 140), _element("$49", 140, 110, 160, 130)), {"type": "click", "x": 150, "y": 120}),
+        (_Page(_element("Place your\norder", 100, 100, 200, 140)), {"type": "click", "x": 150, "y": 120}),
+        (_Page(_element("Place your order", 100, 100, 200, 140)), {"type": "hotkey", "keys": ["enter"]}),
+        (_Page(_element("Card number", 100, 100, 200, 140)), {"type": "type", "text": "go\n"}),
+        (_Page(_element("OK", 100, 100, 200, 140), elements_problem="no answer"), {"type": "click", "x": 150, "y": 120}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_every_way_of_pressing_a_buy_button_waits_for_the_owner(tmp_path, desk, action) -> None:
+    output = await _work(tmp_path, desk, _Says({"action": action}), max_steps=2)
+    assert desk.actions == [] and "needs your yes" in output["final_summary"]
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_key_or_link_on_a_page_with_a_subscribe_button_is_not_held(tmp_path) -> None:
+    desk = _Page(_element("Subscribe", 100, 100, 200, 140), _element("Search", 300, 100, 400, 140))
+    await _work(tmp_path, desk, _Says({"action": {"type": "hotkey", "keys": ["enter"]}}, {"completed": True}))
+    assert len(desk.actions) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_click_is_refused_when_the_screen_changed_after_it_was_asked_for(tmp_path) -> None:
+    desk = _Page(_element("Next", 100, 100, 200, 140))
+    adapter = ComputerUseAdapter(ComputerUseAdapterConfig(enabled=True, screenshot_dir=str(tmp_path / "shots"), step_delay_seconds=0), backend=desk)
+    look = ToolCallRequest(task_id="t", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+                           input={"operation": "observe", "summarize": False})
+    await adapter.execute(look)
+    click = look.model_copy(update={"input": {"operation": "act", "action": {"type": "click", "x": 150, "y": 120}}})
+    approved = click.model_copy(update={"input": {**click.input, "lands_on": adapter.lands_on(click)}})
+    desk.controls = [_element("Delete account", 100, 100, 200, 140)]
+    result = await adapter.execute(approved)
+    assert result.status.value == "failed" and "Delete account" in str(result.error_message) and desk.actions == []
+
+
+def test_the_card_for_a_click_says_what_it_presses_and_that_it_spends_money() -> None:
+    from agent_control.human_text import describe_action
+
+    click = {"operation": "act", "action": {"type": "click", "x": 1, "y": 1}}
+    assert describe_action("computer.use", {**click, "lands_on": "Place your order"}) == "THIS SPENDS MONEY. Click on your computer, on 'Place your order'"
+    assert describe_action("computer.use", {**click, "lands_on": "Next"}) == "Click on your computer, on 'Next'"

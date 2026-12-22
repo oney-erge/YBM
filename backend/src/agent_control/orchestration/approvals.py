@@ -183,6 +183,8 @@ class ApprovalStage:
         _process_planned does.
         """
         preview = f"- {decision.tool_name} (risk: {decision.risk_level.value}): {json.dumps(decision.tool_input, ensure_ascii=False)}"
+        approval = self.repositories.approvals.get(approval_id)
+        lands_on = (approval.action_payload.get("input") or {}).get("lands_on") if approval else None
         metadata = {
             **task.metadata,
             "operator_history": history,
@@ -197,6 +199,7 @@ class ApprovalStage:
                 # link to the same step that requested it (docs/archive/UI_UX_AUDIT.md
                 # Phase 14e).
                 "step_id": step_id,
+                **({"lands_on": lands_on} if lands_on else {}),  # for the card: what the click would press
             },
             "pending_approval_preview": preview,
         }
