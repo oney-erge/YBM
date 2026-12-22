@@ -121,7 +121,7 @@ and exposes `./workspace` as the allowed host workspace. To add the optional Oll
 
 ```bash
 docker compose --profile ollama up -d
-docker compose exec ollama ollama pull qwen3:8b
+docker compose exec ollama ollama pull qwen3.5:9b
 ```
 
 To build the same image from a source checkout instead of pulling it:

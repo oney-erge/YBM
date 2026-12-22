@@ -1,0 +1,190 @@
+"""One click unit, a numbered element list, and what changed between two pictures (tools/screen.py), and the record a desktop goal keeps of its own steps."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image, ImageDraw
+
+from agent_control.config import ComputerUseAdapterConfig
+from agent_control.schemas import Capability, RiskLevel, ToolCallRequest
+from agent_control.tools import screen
+from agent_control.tools.computer_use import ComputerUseAdapter
+
+TWO_MONITORS = [{"index": 0, "left": -1920, "top": 0, "width": 4480, "height": 1440}]
+
+
+def _element(name: str, left: int, top: int, right: int, bottom: int, **more: Any) -> dict[str, Any]:
+    return {"name": name, "control_type": "Button", "rectangle": {"left": left, "top": top, "right": right, "bottom": bottom}, **more}
+
+
+def test_positions_are_one_scale_in_and_out_at_any_screen_size_and_with_a_monitor_on_the_left() -> None:
+    observation = {"monitors": TWO_MONITORS, "ui_tree": [_element("Save", -1900, 700, -1800, 740)]}
+    shown = screen.view(observation)
+    [element] = shown["elements"]
+    assert element == {"id": 1, "type": "Button", "name": "Save", "x": 16, "y": 500}
+    assert "rectangle" not in json.dumps(shown)  # a model never sees pixels, so it cannot answer in them
+
+    by_number = screen.to_pixels({"type": "click", "element": 1}, observation)
+    assert (by_number["x"], by_number["y"]) == (-1850, 720)
+    by_position = screen.to_pixels({"type": "click", "x": 0, "y": 0}, observation)
+    assert (by_position["x"], by_position["y"]) == (-1920, 0)
+    corner = screen.to_pixels({"type": "drag", "x": 1000, "y": 1000, "to_x": 500, "to_y": 500}, observation)
+    assert (corner["x"], corner["y"], corner["to_x"], corner["to_y"]) == (2559, 1439, 320, 720)
+
+
+@pytest.mark.parametrize(
+    "action, words",
+    [
+        ({"type": "click", "x": 1700, "y": 500}, "0 to 1000 scale"),
+        ({"type": "click", "x": "left", "y": 5}, "must be numbers"),
+        ({"type": "click"}, "needs x and y"),
+        ({"type": "click", "element": 9}, "no element 9"),
+        ({"type": "drag", "x": 1, "y": 2}, "needs to_x"),
+    ],
+)
+def test_an_action_that_cannot_be_placed_is_refused_in_words_the_model_can_use(action, words) -> None:
+    with pytest.raises(ValueError, match=words):
+        screen.to_pixels(action, {"monitors": TWO_MONITORS, "ui_tree": []})
+
+
+def test_one_key_and_a_scroll_without_a_position_are_understood() -> None:
+    observation = {"monitors": TWO_MONITORS}
+    assert screen.to_pixels({"type": "press", "key": "enter"}, observation) == {"type": "hotkey", "key": "enter", "keys": ["enter"]}
+    assert screen.to_pixels({"type": "scroll", "clicks": -3}, observation) == {"type": "scroll", "clicks": -3}
+
+
+def _picture(path: Path, box: tuple[int, int, int, int] | None = None) -> str:
+    image = Image.new("RGB", (1000, 1000), "white")
+    if box:
+        ImageDraw.Draw(image).rectangle(box, fill="black")
+    image.save(path)
+    return str(path)
+
+
+def test_what_changed_is_computed_from_the_two_pictures(tmp_path) -> None:
+    blank = _picture(tmp_path / "a.png")
+    assert screen.changed(blank, _picture(tmp_path / "b.png")) == "nothing on the screen changed"
+    assert screen.changed(blank, _picture(tmp_path / "c.png", (10, 10, 11, 40))) == "nothing on the screen changed"  # a text cursor
+    assert screen.changed(blank, _picture(tmp_path / "d.png", (700, 100, 900, 200))) == "the screen changed around (800, 150)"
+    assert screen.changed(blank, _picture(tmp_path / "f.png", (300, 300, 310, 310))) == "the screen changed around (305, 305)"  # a ticked box
+    assert screen.changed(blank, _picture(tmp_path / "e.png", (0, 0, 999, 999))) == "most of the screen changed"
+    assert screen.changed(blank, str(tmp_path / "missing.png")) == "it is not known whether the screen changed"
+
+
+def test_a_large_screen_is_shown_to_the_model_as_a_smaller_copy(tmp_path) -> None:
+    large = tmp_path / "large.png"
+    Image.new("RGB", (3840, 2160), "white").save(large)
+    with Image.open(screen.model_image(str(large))) as shown:
+        assert shown.size == (1920, 1080)
+    small = _picture(tmp_path / "small.png")
+    assert screen.model_image(small) == small
+
+
+class _Desk:
+    """A screen with one button that does nothing when clicked, and a mouse that can be taken."""
+
+    def __init__(self, *, takes_mouse_after: int = 99) -> None:
+        self.actions: list[dict[str, Any]] = []
+        self.takes_mouse_after = takes_mouse_after
+        self.observed = 0
+
+    def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+        self.observed += 1
+        _picture(screenshot_path.with_suffix(f".{self.observed}.png"))
+        return {
+            "screenshot_path": str(screenshot_path.with_suffix(f".{self.observed}.png")),
+            "monitors": [{"left": 0, "top": 0, "width": 1000, "height": 1000}],
+            "active_window": {"title": "Demo"},
+            "ui_tree": [_element("Save", 100, 100, 200, 140)],
+        }
+
+    def cursor(self) -> dict[str, int]:
+        return {"x": 900, "y": 900} if self.observed > self.takes_mouse_after else {"x": 150, "y": 120}
+
+    def execute_action(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
+        self.actions.append(action)
+        return {"ok": True}
+
+
+class _Says:
+    def __init__(self, *replies: Any) -> None:
+        self.replies, self.prompts = list(replies), []
+
+    async def generate_multimodal_text(self, system_prompt: str, user_prompt: str, image_paths: list[str]) -> str:
+        self.prompts.append(user_prompt)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        return reply if isinstance(reply, str) else json.dumps(reply)
+
+
+async def _work(tmp_path, desk: _Desk, model: _Says, max_steps: int = 12) -> dict[str, Any]:
+    config = ComputerUseAdapterConfig(enabled=True, screenshot_dir=str(tmp_path / "shots"), step_delay_seconds=0)
+    request = ToolCallRequest(
+        task_id="t", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+        input={"operation": "run_goal", "objective": "press Save", "max_steps": max_steps},
+    )
+    result = await ComputerUseAdapter(config, provider=model, backend=desk).execute(request)
+    assert result.status.value == "succeeded", result.error
+    return result.output
+
+
+@pytest.mark.asyncio
+async def test_each_step_is_told_what_the_steps_before_it_did_and_an_action_that_does_nothing_three_times_stops_the_goal(tmp_path) -> None:
+    desk = _Desk()
+    model = _Says({"seen": "a Save button", "note": "order 71", "action": {"type": "click", "element": 1}})
+    output = await _work(tmp_path, desk, model)
+
+    assert len(desk.actions) == 3 and output["completed"] is False
+    assert "changed nothing three times" in output["final_summary"]
+    second, third = model.prompts[1], model.prompts[2]
+    assert "1. click element 1 'Save': nothing on the screen changed | you saw: a Save button" in second
+    assert "do something else" in third and "- order 71" in third
+
+
+@pytest.mark.asyncio
+async def test_the_goal_lets_go_of_the_screen_when_the_mouse_is_taken(tmp_path) -> None:
+    desk = _Desk(takes_mouse_after=1)
+    output = await _work(tmp_path, desk, _Says({"action": {"type": "click", "x": 150, "y": 120}}))
+    assert len(desk.actions) == 1 and "mouse was moved" in output["final_summary"] and output["completed"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_reply_is_noted_and_the_third_in_a_row_ends_the_goal(tmp_path) -> None:
+    model = _Says("I will click it")
+    output = await _work(tmp_path, _Desk(), model)
+    assert len(model.prompts) == 3 and "could not be read" in output["final_summary"]
+    assert "not the JSON object asked for" in model.prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_done_ends_the_goal_and_what_the_model_cannot_place_is_said_back_to_it(tmp_path) -> None:
+    model = _Says({"action": {"type": "click", "element": 4}}, {"seen": "Saved", "action": {"type": "done"}})
+    desk = _Desk()
+    output = await _work(tmp_path, desk, model)
+    assert output["completed"] is True and output["final_summary"] == "Saved" and desk.actions == []
+    assert "there is no element 4 on this screen" in model.prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_one_action_says_what_it_changed_when_both_pictures_are_taken_at_once(tmp_path) -> None:
+    """Each picture is written where the adapter says, as the real screen does it: two in the same second must not be one file."""
+
+    class Switch(_Desk):
+        def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+            image = Image.new("RGB", (1000, 1000), "white")
+            if self.actions:
+                ImageDraw.Draw(image).rectangle([100, 100, 200, 140], fill="black")
+            image.save(screenshot_path)
+            return {"screenshot_path": str(screenshot_path), "monitors": [{"left": 0, "top": 0, "width": 1000, "height": 1000}], "ui_tree": []}
+
+    config = ComputerUseAdapterConfig(enabled=True, screenshot_dir=str(tmp_path / "shots"))
+    request = ToolCallRequest(
+        task_id="t", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+        input={"operation": "act", "action": {"type": "click", "x": 150, "y": 120}},
+    )
+    result = await ComputerUseAdapter(config, backend=Switch()).execute(request)
+    assert result.output["final_summary"].endswith("After it, the screen changed around (150, 120).")
+

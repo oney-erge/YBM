@@ -4,6 +4,10 @@ Everything is drawn by this script: no real window is opened and nothing is clic
 
     python screen_goals.py aim [--model qwen3.5:9b]
     python screen_goals.py goals [--model qwen3.5:9b] [--arms today,units,record,notes,facts,both] [--wordings a,b]
+    python screen_goals.py product [--model qwen3.5:9b] [--what aim,goals] [--side 1920]
+
+`aim` and `goals` are experiments on prompts and loop designs and do not run YBM. `product` runs YBM's own desktop loop (tools/computer_use.py), with its own
+prompts and its own way of asking Ollama, against the same drawn programs; run it with the backend's Python (backend/.venv).
 
 aim    Six buttons at 1080p, 1440p and 4K, asked with YBM's own computer-use prompt, without and with the list of elements that Windows gives for
        ordinary programs. The answer is read twice: as pixels (what YBM does today) and on a scale of 0 to 1000 of the picture. Then the same with the
@@ -25,6 +29,8 @@ import io
 import json
 import random
 import re
+import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -163,6 +169,29 @@ class App:
             shown = {"Next page": (1500, 900)} if self.page == 1 else {"[Code]": (900, 400), "Check": (1500, 850)}
         return {name: (x + self.dx, y + self.dy) for name, (x, y) in shown.items()}
 
+    def labels(self) -> list[tuple[int, int, str, int]]:
+        shown: list[tuple[int, int, str, int]] = []
+        if self.goal == "quantity":
+            shown += [(800, 400, str(self.count), 44), (800, 300, "Quantity", 30)]
+        if self.goal == "ping":
+            shown.append((900, 300, "Ping sender", 30))
+        if self.goal == "menu" and self.page == 2:
+            shown += [(900, 250, "Settings", 30), (1150, 400, "On" if self.dark else "Off", 30)]
+        if self.goal == "code" and self.page == 1:
+            shown.append((900, 400, "Your code is 7 3 9 1", 44))
+        if self.sent:
+            shown.append((900, 700, {"quantity": "Saved", "form": "Submitted", "code": "Checked"}[self.goal], 30))
+        return shown
+
+    def elements(self) -> list[dict]:
+        """What Windows would list for this program: buttons, fields and texts with their rectangles in screen pixels."""
+        found = []
+        for name, (x, y) in self.widgets().items():
+            field = name.startswith("[")
+            left, right = (700, 1100) if field else (x - 95, x + 95)
+            found.append(_element(name.strip("[]"), "Edit" if field else "Button", left, y - 28, right, y + 28))
+        return found + [_element(words, "Text", x - 12 * len(words), y - 20, x + 12 * len(words), y + 20) for x, y, words, _ in self.labels()]
+
     def draw(self) -> Image.Image:
         image = Image.new("RGB", (WIDTH, HEIGHT), "#eef1f5")
         draw = ImageDraw.Draw(image)
@@ -172,18 +201,8 @@ class App:
 
         draw.rectangle([0, 0, WIDTH, 70], fill="#2b579a")
         draw.text((40, 15), "Demo app", font=font(30), fill="white")
-        if self.goal == "quantity":
-            text(800, 400, str(self.count), 44)
-            text(800, 300, "Quantity")
-        if self.goal == "ping":
-            text(900, 300, "Ping sender")
-        if self.goal == "menu" and self.page == 2:
-            text(900, 250, "Settings")
-            text(1150, 400, "On" if self.dark else "Off")
-        if self.goal == "code" and self.page == 1:
-            text(900, 400, "Your code is 7 3 9 1", 44)
-        if self.sent:
-            text(900, 700, {"quantity": "Saved", "form": "Submitted", "code": "Checked"}[self.goal])
+        for x, y, words, size in self.labels():
+            text(x, y, words, size)
         for name, (x, y) in self.widgets().items():
             if name.startswith("["):
                 key = name[1:-1]
@@ -304,15 +323,102 @@ def goals(model: str, arms: list[str], wording: str) -> None:
         print(f"{model} {arm} (wording {wording}): {sum(ok for ok, _, _ in results.values())}/15 ({by_goal}), said done and was not {false_done}, {time.time() - started:.0f} s", flush=True)
 
 
+# ---- product ---------------------------------------------------------------------------------------------------------------------------------------
+
+
+def _element(name: str, kind: str, left: int, top: int, right: int, bottom: int) -> dict:
+    return {"name": name, "control_type": kind, "rectangle": {"left": int(left), "top": int(top), "right": int(right), "bottom": int(bottom)}}
+
+
+class DrawnScreen:
+    """A drawn program standing where the real screen stands (tools/screen.py): YBM's loop looks at it and acts on it in pixels."""
+
+    def __init__(self, draw, act, elements) -> None:
+        self.draw, self.act, self.elements, self.actions = draw, act, elements, []
+
+    def observe(self, screenshot_path, *, include_ui_tree: bool, max_ui_elements: int) -> dict:
+        image = self.draw()
+        image.save(screenshot_path)
+        return {
+            "platform": "windows", "screenshot_path": str(screenshot_path), "active_window": {"title": "Demo app"}, "visible_windows": [{"title": "Demo app"}],
+            "monitors": [{"left": 0, "top": 0, "width": image.width, "height": image.height}],
+            "ui_tree": self.elements()[:max_ui_elements] if include_ui_tree else [],
+        }
+
+    def execute_action(self, action: dict, config) -> dict:
+        self.actions.append(action)
+        self.act(action)
+        return {"summary": "Done."}
+
+
+def product(model: str, what: list[str], side: int, folder: Path) -> None:
+    """The real loop, the real prompts and the real way of asking Ollama."""
+    import asyncio
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend" / "src"))
+    from agent_control.config import ComputerUseAdapterConfig, LLMProfileConfig
+    from agent_control.llm.providers import OllamaProvider
+    from agent_control.schemas import Capability, RiskLevel, ToolCallRequest
+    from agent_control.tools import screen
+    from agent_control.tools.computer_use import ComputerUseAdapter
+
+    screen.MODEL_IMAGE_SIDE = side
+    provider = OllamaProvider(LLMProfileConfig(model=model, base_url="http://127.0.0.1:11434/v1", api_key_env=None, max_tokens=600, temperature=0, timeout_seconds=600))
+
+    async def run(backend: DrawnScreen, objective: str, listed: bool, max_steps: int | None) -> dict:
+        config = ComputerUseAdapterConfig(enabled=True, screenshot_dir=str(folder), step_delay_seconds=0)
+        request = ToolCallRequest(
+            task_id=f"bench{time.monotonic_ns()}", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+            input={"operation": "run_goal", "objective": objective, "include_ui_tree": listed, **({"max_steps": max_steps} if max_steps else {})},
+        )
+        result = await ComputerUseAdapter(config, provider=provider, backend=backend).execute(request)
+        return result.output if result.output else {"final_summary": str(result.error), "completed": False}
+
+    for listed in (False, True):
+        told = f"{model} product, element list {'given' if listed else 'absent'}, picture at most {side} wide"
+        if "aim" in what:
+            hits, missed, started = 0, [], time.time()
+            for width, height in ((1920, 1080), (2560, 1440), (3840, 2160)):
+                image, boxes = dialog(width, height)
+                elements = [_element(name, "Button", x - w, y - h, x + w, y + h) for name, (x, y, w, h) in boxes.items()]
+                for name, (x, y, half_w, half_h) in boxes.items():
+                    backend = DrawnScreen(lambda: image, lambda action: None, lambda: elements)
+                    asyncio.run(run(backend, f"Click the {name} button.", listed, 1))
+                    clicks = [a for a in backend.actions if a["type"] in ("click", "double_click")]
+                    if clicks and abs(clicks[0]["x"] - x) <= half_w and abs(clicks[0]["y"] - y) <= half_h:
+                        hits += 1
+                    else:
+                        missed.append(f"{name}@{width} {backend.actions[:1]}")
+            print(f"{told}: aim {hits}/18 in {time.time() - started:.0f} s {missed or ''}", flush=True)
+        if "goals" in what:
+            results, started = {}, time.time()
+            for goal in GOALS:
+                for seed in (1, 2, 3):
+                    app = App(goal, seed)
+                    backend = DrawnScreen(app.draw, lambda action, app=app: app.act(action, pixels=True), app.elements)
+                    began = time.time()
+                    output = asyncio.run(run(backend, GOALS[goal], listed, None))
+                    results[goal, seed] = (app.reached(), bool(output["completed"]))
+                    print(f"  {goal} {seed}: {'reached' if app.reached() else 'missed'}, {len(backend.actions)} actions, {time.time() - began:.0f} s: {str(output['final_summary'])[:150]}", flush=True)
+            by_goal = " ".join(f"{goal} {sum(results[goal, seed][0] for seed in (1, 2, 3))}/3" for goal in GOALS)
+            false_done = sum(done and not ok for ok, done in results.values())
+            print(f"{told}: goals {sum(ok for ok, _ in results.values())}/15 ({by_goal}), said done and was not {false_done}, {time.time() - started:.0f} s", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=("aim", "goals"))
+    parser.add_argument("what", choices=("aim", "goals", "product"))
     parser.add_argument("--model", default="qwen3.5:9b")
     parser.add_argument("--arms", default="today,units,record,notes,facts,both")
     parser.add_argument("--wordings", default="a,b", help="which wordings of the instructions to run; today, units and record use YBM's own prompt")
+    parser.add_argument("--what", dest="parts", default="aim,goals", help="product only: which of aim and goals to run")
+    parser.add_argument("--side", type=int, default=1920, help="product only: the widest picture given to the model")
+    parser.add_argument("--keep", default="", help="product only: the folder for the screenshots (a new temporary folder if not given)")
     options = parser.parse_args()
     if options.what == "aim":
         aim(options.model)
+    elif options.what == "product":
+        product(options.model, options.parts.split(","), options.side, Path(options.keep or tempfile.mkdtemp(prefix="screen_goals_")).resolve())
     else:
         for each in options.wordings.split(","):
             goals(options.model, options.arms.split(","), each)

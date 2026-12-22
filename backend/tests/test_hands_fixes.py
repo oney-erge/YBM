@@ -12,7 +12,8 @@ import pytest
 from agent_control.config import ComputerUseAdapterConfig
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest
 from agent_control.tools.browser import _click_script, _summary_script
-from agent_control.tools.computer_use import ComputerUseAdapter, _named_click
+from agent_control.tools.computer_use import ComputerUseAdapter
+from agent_control.tools.screen import to_pixels
 from agent_control.tools.contracts import BrowserFillFormInput, BrowserFillFormStepInput, CodeInterpreterRunPythonInput, ComputerRunGoalInput
 
 
@@ -57,6 +58,7 @@ class _Backend:
         screenshot_path.write_bytes(b"x")
         return {
             "screenshot_path": str(screenshot_path), "active_window": {"title": "Calculator"}, "visible_windows": [{"title": "Calculator"}],
+            "monitors": [{"index": 0, "left": 0, "top": 0, "width": 100, "height": 100}],
             "ui_tree": [{"name": "Seven", "control_type": "Button", "rectangle": {"left": 10, "top": 20, "right": 50, "bottom": 60}}],
         }
 
@@ -91,15 +93,16 @@ async def test_a_goal_is_worked_from_the_ui_tree_when_the_model_that_sees_will_n
     ))
 
     assert result.status.value == "succeeded" and result.output["completed"] is True and "391" in result.output["final_summary"]
-    assert backend.actions == [{"type": "click", "x": 30, "y": 40, "named": "seven"}]  # the named element became the middle of its box
+    assert backend.actions == [{"type": "click", "name": "Seven", "x": 30, "y": 40, "named": "Seven"}]  # the named element became the middle of its box
     assert provider.texts and "cannot see the screen" in provider.texts[0]
 
 
-def test_a_click_that_names_nothing_on_the_screen_waits_instead_of_clicking_somewhere() -> None:
-    observation = {"ui_tree": [{"name": "Seven", "rectangle": {"left": 0, "top": 0, "right": 10, "bottom": 10}}]}
-    assert _named_click({"type": "click", "name": "Equals"}, observation) == {"type": "wait", "seconds": 1}
-    assert _named_click({"type": "click", "x": 5, "y": 6, "name": "Seven"}, observation) == {"type": "click", "x": 5, "y": 6, "name": "Seven"}
-    assert _named_click({"type": "hotkey", "keys": ["ctrl", "c"]}, observation) == {"type": "hotkey", "keys": ["ctrl", "c"]}
+def test_a_click_that_names_nothing_on_the_screen_is_refused_instead_of_clicking_somewhere() -> None:
+    observation = {"monitors": [{"left": 0, "top": 0, "width": 1000, "height": 1000}], "ui_tree": [{"name": "Seven", "rectangle": {"left": 0, "top": 0, "right": 10, "bottom": 10}}]}
+    with pytest.raises(ValueError, match="no element named 'equals'"):
+        to_pixels({"type": "click", "name": "Equals"}, observation)
+    assert to_pixels({"type": "click", "x": 5, "y": 6, "name": "Seven"}, observation)["x"] == 5  # a position given with the name says which one is meant
+    assert to_pixels({"type": "hotkey", "keys": ["ctrl", "c"]}, observation) == {"type": "hotkey", "keys": ["ctrl", "c"]}
 
 
 def test_a_click_names_its_target_in_whatever_word_the_model_uses() -> None:

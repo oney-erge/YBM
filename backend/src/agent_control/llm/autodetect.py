@@ -51,7 +51,7 @@ CLOUD_PROVIDER_ORDER: tuple[str, ...] = (
 # models come first because the operator loop asks for structured output and
 # the desktop tools pass screenshots.
 PREFERRED_OLLAMA_MODELS = (
-    "qwen3-vl", "qwen3vl", "qwen3", "qwen2.5", "gemma3", "llama3.1", "mistral",
+    "qwen3.5:9b", "qwen3.5", "qwen3-vl", "qwen3vl", "qwen3", "qwen2.5", "gemma3", "llama3.1", "mistral",
 )
 
 

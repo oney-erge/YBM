@@ -3,18 +3,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from pathlib import Path
 import re
-import subprocess
-import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, Protocol
 
 from agent_control.config import ComputerUseAdapterConfig
 from agent_control.llm.providers import LLMProvider
 from agent_control.prompts import prompt_text, render_prompt
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest, ToolCallResult, ToolResultStatus
+from agent_control.tools import screen
 from agent_control.tools.contracts import (
     ComputerActInput,
     ComputerObserveInput,
@@ -44,7 +43,7 @@ class ComputerBackend(Protocol):
 
 
 class ComputerUseAdapter:
-    """Windows-first local computer-use adapter with bounded observe/action loops."""
+    """The desktop as a tool: look, do one action, or work a goal step by step. The screen itself is tools/screen.py."""
 
     def __init__(
         self,
@@ -55,9 +54,10 @@ class ComputerUseAdapter:
     ) -> None:
         self.config = config
         self.provider = provider
-        self._blind = False  # set once a call with a picture fails: the rest of the goal is worked from the UI tree
-        self.backend = backend or WindowsComputerBackend()
+        self._blind = False  # set once a call with a picture fails: the rest of the goal is worked from the element list
+        self.backend = backend or screen.WindowsScreen()
         self.should_continue = should_continue or (lambda task_id: True)
+        self._seen: dict[str, dict[str, Any]] = {}  # task id -> the last observation, so an element number given to `act` means what it meant when shown
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
         if not self.config.enabled:
@@ -80,45 +80,30 @@ class ComputerUseAdapter:
         return ToolCallResult(request_id=request.id, status=ToolResultStatus.SUCCEEDED, output=output)
 
     async def _observe(self, request: ToolCallRequest) -> dict[str, Any]:
-        observation = await asyncio.to_thread(
-            self._observe_sync,
-            request.task_id,
-            bool(request.input.get("include_ui_tree", True)),
-        )
+        observation = await self._look(request.task_id, bool(request.input.get("include_ui_tree", True)))
+        shown = screen.view(observation)
         summary = _metadata_summary(observation)
         if request.input.get("summarize", True):
             summary = await self._summarize_observation(
                 str(request.input.get("objective") or request.input.get("prompt") or ""),
-                observation,
+                shown,
                 fallback=summary,
             )
-        screenshots = [observation["screenshot_path"]] if observation.get("screenshot_path") else []
-        return {
-            "observation": observation,
-            "screenshots": screenshots,
-            "screenshot_path": observation.get("screenshot_path"),
-            "screenshot_uri": observation.get("screenshot_uri"),
-            "final_summary": summary,
-            "completed": True,
-        }
+        return _output(shown, [], _screenshots(observation), summary, completed=True)
 
     async def _act(self, request: ToolCallRequest) -> dict[str, Any]:
         action = request.input.get("action") if isinstance(request.input.get("action"), dict) else {}
         if not action:
             raise ValueError("action is required for computer-use act")
-        result = await asyncio.to_thread(self.backend.execute_action, action, self.config)
-        observation = await asyncio.to_thread(self._observe_sync, request.task_id, True)
-        return {
-            "observation": observation,
-            "actions_taken": [{**action, "result": result}],
-            "screenshots": [observation["screenshot_path"]] if observation.get("screenshot_path") else [],
-            "screenshot_path": observation.get("screenshot_path"),
-            "screenshot_uri": observation.get("screenshot_uri"),
-            "final_summary": result.get("summary") or "Action completed.",
-            "completed": True,
-        }
+        before = self._seen.get(request.task_id) or await self._look(request.task_id, True)
+        result = await asyncio.to_thread(self.backend.execute_action, screen.to_pixels(action, before), self.config)
+        observation = await self._look(request.task_id, True)
+        change = screen.changed(before.get("screenshot_path"), observation.get("screenshot_path"))
+        summary = f"{result.get('summary') or 'Action completed.'} After it, {change}."
+        return _output(screen.view(observation), [{**action, "result": result, "change": change}], _screenshots(observation), summary, completed=True)
 
     async def _run_goal(self, request: ToolCallRequest) -> dict[str, Any]:
+        """Look, decide one action, do it, write down what it changed; until the model says the goal is done, nothing works, or the steps run out."""
         objective = str(request.input["objective"])
         max_steps = int(request.input.get("max_steps") or self.config.max_steps)
         include_ui_tree = bool(request.input.get("include_ui_tree", True))
@@ -126,331 +111,189 @@ class ComputerUseAdapter:
         if request.input.get("require_vision", False) and not _has_multimodal_provider(self.provider):
             raise RuntimeError("local multimodal LLM is not available for computer-use run_goal")
 
+        record = _Record()
         actions_taken: list[dict[str, Any]] = []
         screenshots: list[str] = []
-        final_observation: dict[str, Any] = {}
-        final_summary = ""
-        for step_number in range(1, max_steps + 1):
-            observation = await asyncio.to_thread(self._observe_sync, request.task_id, include_ui_tree)
-            final_observation = observation
-            if observation.get("screenshot_path"):
-                screenshots.append(str(observation["screenshot_path"]))
+        observation: dict[str, Any] = {}
+        left_at: dict[str, int] | None = None  # where the mouse was left; if it is somewhere else, the person has taken it
+        seen = ""
+
+        def stop(summary: str, *, completed: bool = False) -> dict[str, Any]:
+            return _output(screen.view(observation), actions_taken, screenshots, summary, completed=completed)
+
+        for _ in range(max_steps):
+            previous = observation.get("screenshot_path")
+            observation = await self._look(request.task_id, include_ui_tree)
+            screenshots.extend(_screenshots(observation))
+            record.outcome(screen.changed(previous, observation.get("screenshot_path")) if record.pending else "")
+            if record.stuck:
+                return stop(f"I stopped: {record.stuck}")
             if not self.should_continue(request.task_id):
-                return _stopped_output(final_observation, actions_taken, screenshots, "Stopped before the next computer-use action.")
-            decision = await self._next_action(objective, observation, step_number)
-            final_summary = str(decision.get("summary") or "")
-            if bool(decision.get("completed")):
-                return {
-                    "observation": observation,
-                    "actions_taken": actions_taken,
-                    "screenshots": screenshots,
-                    "screenshot_path": observation.get("screenshot_path"),
-                    "screenshot_uri": observation.get("screenshot_uri"),
-                    "final_summary": final_summary or "Objective completed.",
-                    "completed": True,
-                }
+                return stop("Stopped before the next computer-use action.")
+            try:
+                decision = await self._next_action(objective, screen.view(observation), record)
+            except ValueError as exc:
+                if not record.unreadable():
+                    return stop(f"I stopped: the model's replies could not be read ({str(exc)[:200]}).")
+                continue
+            seen = str(decision.get("seen") or decision.get("summary") or "")
+            record.note(decision.get("note"))
             action = decision.get("action") if isinstance(decision.get("action"), dict) else {"type": "wait", "seconds": 1}
-            action = _named_click(action, observation)
+            if decision.get("completed") or action.get("type") == "done":
+                return stop(str(decision.get("summary") or seen or "Objective completed."), completed=True)
+            try:
+                pixels = screen.to_pixels(action, observation)
+            except ValueError as exc:
+                record.refused(screen.describe(action, observation), str(exc))
+                continue
             if not self.should_continue(request.task_id):
-                return _stopped_output(final_observation, actions_taken, screenshots, "Stopped before the next computer-use action.")
-            result = await asyncio.to_thread(self.backend.execute_action, action, self.config)
+                return stop("Stopped before the next computer-use action.")
+            if _moved(left_at, self._cursor()):
+                return stop("I let go of the screen because the mouse was moved. Tell me to go on when you are done.")
+            try:
+                result = await asyncio.to_thread(self.backend.execute_action, pixels, self.config)
+            except Exception as exc:  # noqa: BLE001 - an app that is not allowed, a window that is gone: the model is told and tries another way
+                record.refused(screen.describe(action, observation), str(exc))
+                continue
+            left_at = self._cursor()
             actions_taken.append({**action, "result": result})
+            record.done(screen.describe(action, observation), action, seen)
             await asyncio.sleep(self.config.step_delay_seconds)
 
-        return {
-            "observation": final_observation,
-            "actions_taken": actions_taken,
-            "screenshots": screenshots,
-            "screenshot_path": final_observation.get("screenshot_path"),
-            "screenshot_uri": final_observation.get("screenshot_uri"),
-            "final_summary": final_summary or f"Stopped after {max_steps} step(s) without a completion signal.",
-            "completed": False,
-        }
+        return stop(f"Stopped after {max_steps} step(s) without reaching the goal. Last seen: {seen}" if seen else f"Stopped after {max_steps} step(s) without reaching the goal.")
 
-    def _observe_sync(self, task_id: str, include_ui_tree: bool) -> dict[str, Any]:
+    async def _look(self, task_id: str, include_ui_tree: bool) -> dict[str, Any]:
         path = _screenshot_path(self.config.screenshot_dir, task_id)
-        return self.backend.observe(path, include_ui_tree=include_ui_tree, max_ui_elements=self.config.max_ui_elements)
+        observation = await asyncio.to_thread(self.backend.observe, path, include_ui_tree=include_ui_tree, max_ui_elements=self.config.max_ui_elements)
+        self._seen[task_id] = observation
+        while len(self._seen) > 8:
+            self._seen.pop(next(iter(self._seen)))
+        return observation
 
-    async def _summarize_observation(self, objective: str, observation: dict[str, Any], *, fallback: str) -> str:
-        if not _has_multimodal_provider(self.provider) or not observation.get("screenshot_path"):
+    def _cursor(self) -> dict[str, int] | None:
+        cursor = getattr(self.backend, "cursor", None)
+        return cursor() if cursor else None
+
+    async def _summarize_observation(self, objective: str, shown: dict[str, Any], *, fallback: str) -> str:
+        if not _has_multimodal_provider(self.provider) or not shown.get("screenshot_path"):
             return fallback
         try:
             text = await self.provider.generate_multimodal_text(
                 prompt_text("base/computer_use_system.md"),
-                render_prompt(
-                    "tasks/computer_use_observe.md",
-                    objective=objective or "Observe the desktop.",
-                    observation=_json_compact(observation),
-                ),
-                [str(observation["screenshot_path"])],
+                render_prompt("tasks/computer_use_observe.md", objective=objective or "Observe the desktop.", observation=_json_compact(shown)),
+                [screen.model_image(str(shown["screenshot_path"]))],
             )
             return _clean_summary_text(text)
         except Exception as exc:
             return f"{fallback}\nVision summary unavailable: {exc}"
 
-    async def _next_action(self, objective: str, observation: dict[str, Any], step_number: int) -> dict[str, Any]:
+    async def _next_action(self, objective: str, shown: dict[str, Any], record: "_Record") -> dict[str, Any]:
         system = prompt_text("base/computer_use_system.md")
-        user = render_prompt("tasks/computer_use_decision.md", objective=objective, step_number=step_number, observation=_json_compact(observation))
+        user = render_prompt("tasks/computer_use_decision.md", objective=objective, history=record.history(), notes=record.notes_text(), observation=_json_compact(shown))
         if _has_multimodal_provider(self.provider) and not self._blind:
             try:
-                return _parse_json_object(await self.provider.generate_multimodal_text(system, user, [str(observation["screenshot_path"])]))
+                reply = await self.provider.generate_multimodal_text(system, user, [screen.model_image(str(shown.get("screenshot_path")))])
             except Exception as exc:  # noqa: BLE001 - the model that sees may be down or refuse images (live 11/19: "hosted fallback" with the local vision model not running)
                 self._blind = True
                 logger.info("computer_use_without_vision: %s", str(exc)[:160])
-        # No picture: the goal is worked from the window list and the UI tree (accessibility), which is how a person using a screen reader would. A click can name an element
-        # from the tree instead of giving x and y.
-        blind = (
-            system + "\nYou cannot see the screen. Decide only from the window list and the ui_tree in the observation JSON. To click an element, give its exact `name` from the "
-            "ui_tree (and no x or y); the program finds it. Prefer launch_app and hotkey for opening things and typing."
-        )
+            else:
+                return _parse_json_object(reply)
+        # No picture: the goal is worked from the window list and the element list (accessibility), which is how a person using a screen reader would.
+        blind = system + "\nYou cannot see the screen. Decide only from the window list and the elements. Click an element by its number. Prefer launch_app and hotkey for opening things and typing."
         generate = getattr(self.provider, "generate_text", None)
         if generate is None:
             raise RuntimeError("no model is available for computer-use run_goal")
         return _parse_json_object(await generate(blind, user))
 
 
-class WindowsComputerBackend:
-    def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
-        screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        monitors = _capture_screenshot(screenshot_path)
-        cursor = _cursor_position()
-        windows, active_window, ui_tree = _uia_snapshot(include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements)
-        return {
-            "platform": "windows",
-            "screenshot_path": str(screenshot_path),
-            "screenshot_uri": screenshot_path.resolve().as_uri(),
-            "monitors": monitors,
-            "cursor_position": cursor,
-            "active_window": active_window,
-            "visible_windows": windows,
-            "ui_tree": ui_tree,
-        }
+class _Record:
+    """What a goal has done so far, as the next decision reads it: each action, what the screen did (from code), what the model saw, and its notes."""
 
-    def execute_action(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
-        action_type = str(action.get("type") or action.get("action") or "wait")
-        if action_type == "wait":
-            seconds = float(action.get("seconds") or config.step_delay_seconds or 1)
-            time.sleep(max(0.0, min(seconds, 30.0)))
-            return {"ok": True, "summary": f"Waited {seconds:g} second(s)."}
-        if action_type == "open_path":
-            path = _safe_root_path(str(action["path"]), config.allowed_roots)
-            os.startfile(str(path))  # type: ignore[attr-defined]
-            return {"ok": True, "summary": f"Opened path {path}."}
-        if action_type == "launch_app":
-            app = str(action["app"])
-            _validate_app(app, config.allowed_apps)
-            subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return {"ok": True, "summary": f"Launched {app}."}
-        if action_type == "focus_window":
-            return _focus_window(str(action["title_contains"]))
+    def __init__(self) -> None:
+        self._lines: list[str] = []
+        self._notes: list[str] = []
+        self._last: tuple[str, str] | None = None  # the last action done, as (what it was, the model's words when it chose it)
+        self._nothing: list[str] = []  # the run of actions that changed nothing
+        self._unreadable = 0
+        self._key = ""
+        self.stuck = ""
 
-        pyautogui = _pyautogui()
-        pyautogui.FAILSAFE = True
-        pyautogui.PAUSE = config.step_delay_seconds
-        if action_type == "click":
-            pyautogui.click(int(action["x"]), int(action["y"]))
-        elif action_type == "double_click":
-            pyautogui.doubleClick(int(action["x"]), int(action["y"]))
-        elif action_type == "type":
-            pyautogui.write(str(action["text"]), interval=float(action.get("interval", 0.01)))
-        elif action_type == "hotkey":
-            keys = action.get("keys")
-            if not isinstance(keys, list) or not keys:
-                raise ValueError("hotkey action requires keys list")
-            pyautogui.hotkey(*[str(key) for key in keys])
-        elif action_type == "scroll":
-            if action.get("x") is not None and action.get("y") is not None:
-                pyautogui.moveTo(int(action["x"]), int(action["y"]))
-            pyautogui.scroll(int(action.get("clicks") or 0))
-        elif action_type == "drag":
-            pyautogui.moveTo(int(action["x"]), int(action["y"]))
-            pyautogui.dragTo(
-                int(action["to_x"]),
-                int(action["to_y"]),
-                duration=float(action.get("duration_seconds") or 0.2),
-                button=str(action.get("button") or "left"),
-            )
+    @property
+    def pending(self) -> bool:
+        return self._last is not None
+
+    def done(self, what: str, action: dict[str, Any], seen: str) -> None:
+        self._last = (what, seen)
+        self._key = "wait" if action.get("type") == "wait" else json.dumps(action, sort_keys=True, default=str)
+        self._unreadable = 0
+
+    def outcome(self, change: str) -> None:
+        if self._last is None:
+            return
+        what, seen = self._last
+        self._last = None
+        line = f"{what}: {change}" + (f" | you saw: {seen[:140]}" if seen else "")
+        if change.startswith("nothing") and self._key != "wait":
+            self._nothing = [*self._nothing, self._key] if self._nothing and self._nothing[-1] == self._key else [self._key]
+            if len(self._nothing) == 2:
+                line += " | that has now done nothing twice: do something else"
+            elif len(self._nothing) >= 3:
+                self.stuck = f"'{what}' changed nothing three times."
         else:
-            raise ValueError(f"unsupported computer action: {action_type}")
-        return {"ok": True, "summary": f"Executed {action_type}."}
+            self._nothing = []
+        self._add(line)
+
+    def refused(self, what: str, why: str) -> None:
+        self._add(f"{what}: not done, {why[:200]}")
+        self._unreadable = 0
+
+    def unreadable(self) -> bool:
+        """Note a reply that was not readable; False after the third in a row."""
+        self._unreadable += 1
+        self._add("your reply was not the JSON object asked for")
+        return self._unreadable < 3
+
+    def note(self, value: Any) -> None:
+        text = str(value or "").strip()[:160]
+        if text and text.lower() not in ("empty", "none", "n/a") and text not in self._notes:
+            self._notes.append(text)
+
+    def history(self) -> str:
+        shown = self._lines[-14:]
+        first = len(self._lines) - len(shown) + 1
+        return "\n".join(f"{number}. {line}" for number, line in enumerate(shown, start=first)) or "(nothing yet)"
+
+    def notes_text(self) -> str:
+        return "\n".join(f"- {note}" for note in self._notes[-8:]) or "(none)"
+
+    def _add(self, line: str) -> None:
+        self._lines.append(line)
 
 
-def _capture_screenshot(path: Path) -> list[dict[str, Any]]:
-    try:
-        from mss import mss
-        from PIL import Image
-
-        with mss() as sct:
-            monitor = sct.monitors[0]
-            image = sct.grab(monitor)
-            Image.frombytes("RGB", image.size, image.rgb).save(path)
-            return [
-                {
-                    "index": index,
-                    "left": item["left"],
-                    "top": item["top"],
-                    "width": item["width"],
-                    "height": item["height"],
-                }
-                for index, item in enumerate(sct.monitors)
-            ]
-    except Exception:
-        from PIL import ImageGrab
-
-        image = ImageGrab.grab()
-        image.save(path, format="PNG")
-        return [{"index": 0, "left": 0, "top": 0, "width": image.width, "height": image.height}]
+def _moved(left_at: dict[str, int] | None, now: dict[str, int] | None) -> bool:
+    return bool(left_at and now) and abs(left_at["x"] - now["x"]) + abs(left_at["y"] - now["y"]) > 40
 
 
-def _cursor_position() -> dict[str, int] | None:
-    try:
-        pyautogui = _pyautogui()
-        position = pyautogui.position()
-        return {"x": int(position.x), "y": int(position.y)}
-    except Exception:
-        logger.debug("pyautogui cursor position lookup failed", exc_info=True)
-        return None
+def _screenshots(observation: dict[str, Any]) -> list[str]:
+    return [str(observation["screenshot_path"])] if observation.get("screenshot_path") else []
 
 
-def _uia_snapshot(*, include_ui_tree: bool, max_ui_elements: int) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
-    try:
-        from pywinauto import Desktop
-
-        desktop = Desktop(backend="uia")
-        windows = [_window_info(window) for window in desktop.windows(visible_only=True)[:20]]
-        active = desktop.get_active()
-        active_window = _window_info(active) if active else None
-        ui_tree: list[dict[str, Any]] = []
-        if include_ui_tree and active is not None and max_ui_elements > 0:
-            for element in active.descendants()[:max_ui_elements]:
-                ui_tree.append(_control_info(element))
-        return windows, active_window, ui_tree
-    except Exception as exc:
-        windows, active_window = _window_snapshot_fallback()
-        if active_window is None:
-            active_window = {"title": "UI Automation unavailable", "error": str(exc)}
-        else:
-            active_window["uia_error"] = str(exc)
-        return windows, active_window, []
-
-
-def _window_info(window) -> dict[str, Any]:
-    rectangle = window.rectangle()
+def _output(shown: dict[str, Any], actions: list[dict[str, Any]], screenshots: list[str], summary: str, *, completed: bool) -> dict[str, Any]:
     return {
-        "title": window.window_text(),
-        "class_name": window.class_name(),
-        "process_id": window.process_id(),
-        "rectangle": {
-            "left": rectangle.left,
-            "top": rectangle.top,
-            "right": rectangle.right,
-            "bottom": rectangle.bottom,
-        },
+        "observation": shown,
+        "actions_taken": actions,
+        "screenshots": screenshots,
+        "screenshot_path": shown.get("screenshot_path"),
+        "screenshot_uri": shown.get("screenshot_uri"),
+        "final_summary": summary,
+        "completed": completed,
     }
-
-
-def _control_info(element) -> dict[str, Any]:
-    info = element.element_info
-    rectangle = element.rectangle()
-    return {
-        "name": info.name,
-        "control_type": info.control_type,
-        "automation_id": info.automation_id,
-        "rectangle": {
-            "left": rectangle.left,
-            "top": rectangle.top,
-            "right": rectangle.right,
-            "bottom": rectangle.bottom,
-        },
-    }
-
-
-def _window_snapshot_fallback() -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    try:
-        import pygetwindow as gw
-
-        windows = []
-        for window in gw.getAllWindows()[:20]:
-            title = str(getattr(window, "title", "") or "")
-            visible = _window_visible(window)
-            if not title and not visible:
-                continue
-            windows.append(_pygetwindow_info(window))
-        active = gw.getActiveWindow()
-        return windows, _pygetwindow_info(active) if active is not None else None
-    except Exception:
-        logger.debug("pygetwindow window snapshot fallback failed", exc_info=True)
-        return [], None
-
-
-def _pygetwindow_info(window) -> dict[str, Any]:
-    return {
-        "title": str(getattr(window, "title", "") or ""),
-        "class_name": "pygetwindow",
-        "process_id": None,
-        "rectangle": {
-            "left": int(getattr(window, "left", 0) or 0),
-            "top": int(getattr(window, "top", 0) or 0),
-            "right": int((getattr(window, "left", 0) or 0) + (getattr(window, "width", 0) or 0)),
-            "bottom": int((getattr(window, "top", 0) or 0) + (getattr(window, "height", 0) or 0)),
-        },
-    }
-
-
-def _window_visible(window) -> bool:
-    for name in ("visible", "isVisible"):
-        value = getattr(window, name, None)
-        try:
-            return bool(value() if callable(value) else value)
-        except Exception:
-            logger.debug("window visibility probe %r failed; trying next attribute", name, exc_info=True)
-            continue
-    return False
-
-
-def _focus_window(title_contains: str) -> dict[str, Any]:
-    from pywinauto import Desktop
-
-    wanted = title_contains.lower()
-    desktop = Desktop(backend="uia")
-    for window in desktop.windows(visible_only=True):
-        if wanted in window.window_text().lower():
-            window.set_focus()
-            return {"ok": True, "summary": f"Focused window {window.window_text()}."}
-    raise ValueError(f"no visible window matches {title_contains!r}")
-
-
-def _safe_root_path(value: str, allowed_roots: list[str]) -> Path:
-    path = Path(value).expanduser().resolve()
-    if not allowed_roots:
-        return path
-    roots = [Path(root).expanduser().resolve() for root in allowed_roots]
-    if not any(root == path or root in path.parents for root in roots):
-        raise ValueError(f"path is outside configured computer-use roots: {path}")
-    return path
-
-
-def _validate_app(app: str, allowed_apps: list[str]) -> None:
-    if not allowed_apps:
-        return
-    normalized = Path(app).name.lower()
-    allowed = {Path(item).name.lower() for item in allowed_apps}
-    if normalized not in allowed:
-        raise ValueError(f"app is not allowed: {app}")
-
-
-def _pyautogui():
-    try:
-        import pyautogui
-    except ImportError as exc:
-        raise RuntimeError("pyautogui is required for desktop control actions") from exc
-    return pyautogui
 
 
 def _screenshot_path(root: str, task_id: str) -> Path:
     directory = Path(root).expanduser().resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")  # two pictures within one second must not be one file
     safe_task = re.sub(r"[^A-Za-z0-9_.-]+", "_", task_id).strip("._") or "task"
     return directory / f"{safe_task}_{stamp}.png"
 
@@ -466,22 +309,6 @@ def _metadata_summary(observation: dict[str, Any]) -> str:
 
 def _has_multimodal_provider(provider: LLMProvider | None) -> bool:
     return bool(provider and hasattr(provider, "generate_multimodal_text"))
-
-
-def _named_click(action: dict[str, Any], observation: dict[str, Any]) -> dict[str, Any]:
-    """A click that names an element of the UI tree ("name": "Seven") becomes a click at the middle of that element. Without a picture a model cannot give pixels."""
-    kind = str(action.get("type") or action.get("action") or "")
-    name = str(action.get("name") or action.get("element") or action.get("target") or "").strip().lower()
-    if kind not in {"click", "double_click"} or not name or (action.get("x") is not None and action.get("y") is not None):
-        return action
-    elements = [item for item in observation.get("ui_tree") or [] if isinstance(item, dict) and isinstance(item.get("rectangle"), dict)]
-    exact = [item for item in elements if str(item.get("name") or "").strip().lower() == name]
-    near = [item for item in elements if name and name in str(item.get("name") or "").lower()]
-    found = (exact or near or [None])[0]
-    if found is None:
-        return {"type": "wait", "seconds": 1}  # nothing by that name: look again rather than click somewhere
-    box = found["rectangle"]
-    return {"type": kind, "x": int((box["left"] + box["right"]) / 2), "y": int((box["top"] + box["bottom"]) / 2), "named": name}
 
 
 def _parse_json_object(text: str) -> dict[str, Any]:
@@ -526,25 +353,6 @@ def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     return {"content": content, "is_final": True, "exit_code": 0}
 
 
-def _stopped_output(
-    observation: dict[str, Any],
-    actions_taken: list[dict[str, Any]],
-    screenshots: list[str],
-    summary: str,
-) -> dict[str, Any]:
-    return {
-        "observation": observation,
-        "actions_taken": actions_taken,
-        "screenshots": screenshots,
-        "screenshot_path": observation.get("screenshot_path"),
-        "screenshot_uri": observation.get("screenshot_uri"),
-        "final_summary": summary,
-        "completed": False,
-    }
-
-
-
-
 def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -> None:
     settings = deps.settings
     enabled = (
@@ -559,7 +367,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             provides=('click', 'type', 'open', 'app', 'press', 'key', 'screen', 'window', 'mouse', 'keyboard', 'desktop', 'control',),
             capability=Capability.DESKTOP_CONTROL,
             enabled=enabled,
-            description="observe and control the local Windows desktop with bounded screenshot/action loops",
+            description="see and control the local Windows desktop; positions are on a 0-1000 scale of the screenshot, or the number of an element from the last observe",
             operations=("observe", "act", "run_goal"),
             operation_schemas={
                 "observe": ComputerObserveInput,

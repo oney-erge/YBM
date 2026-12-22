@@ -143,7 +143,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         kind="openai_compatible",
         base_url="http://127.0.0.1:11434/v1",
         api_key_env=None,
-        default_model="qwen3:8b",
+        default_model="qwen3.5:9b",  # sees as well as reads, and fits an 8 GB GPU
         local=True,
         notes="Free. Runs on your own hardware; nothing leaves the machine.",
     ),
