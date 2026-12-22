@@ -1795,6 +1795,9 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             },
             verify=_verify_code_interpreter,
             examples=(
+                # The model imitates these: with only generate_and_run shown, a 9B never wrote a file or started a program.
+                *(({"operation": "write_file", "path": "index.html", "content": "<!doctype html><title>Notes</title><h1>Notes</h1>"},
+                   {"operation": "start_program", "command": "python -m http.server 8000 --bind 127.0.0.1"}) if build else ()),
                 {"operation": "generate_and_run",
                  "objective": "compute the 20th Fibonacci number and print it"},
                 {"operation": "generate_and_run",
