@@ -84,6 +84,18 @@ def payment_in(tool_name: str, tool_input: Mapping[str, Any] | None) -> str | No
     return None
 
 
+def order_in(name: str) -> str | None:
+    """Whether a control standing in a window means that Enter could send an order: a card field, or a button that pays. A mere
+    "Subscribe" or "Checkout" link elsewhere on a page does not."""
+    found = _CARD_FIELDS.search(name)
+    if found:
+        return f"the window takes payment details ({found.group(0).strip()})"
+    found = _PAYMENT_WORDS.search(name)
+    if found and found.group(0).lower().startswith(("place", "pay", "buy", "complete", "confirm", "submit")):
+        return f"the window has a button to {found.group(0).strip().lower()}"
+    return None
+
+
 # --- the hand-over question -------------------------------------------------------------------------------------------------------------
 
 def may_ask_to_hand_over(metadata: Mapping[str, Any] | None) -> bool:
