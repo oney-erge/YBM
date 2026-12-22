@@ -63,7 +63,16 @@ def _failed(step: dict[str, Any]) -> bool:
     return step.get("status") in DID_NOT_WORK
 
 
+def _no_page_at(step: dict[str, Any]) -> str:
+    """The address a step asked for when the site answered that it has no such page."""
+    shown = str(step.get("output_summary") or "")
+    gone = step.get("tool_name") == "http.request" and (" returned 404." in shown or " returned 410." in shown)
+    return str((step.get("input") or {}).get("url") or "") if gone else ""
+
+
 def found_nothing(step: dict[str, Any]) -> bool:
+    if _no_page_at(step):
+        return True
     if (step.get("tool_name"), _operation(step)) not in LOOKUPS or str(step.get("status") or "") != "succeeded":
         return False
     return bool(_EMPTY_RESULT.search(str(step.get("output_summary") or "").lstrip()))
@@ -324,9 +333,22 @@ FILES_LISTED_TEXT = (
 PAGES_LISTED_TEXT = (
     "This page links to {count} pages of one kind, and you have not read them. " + _EACH_PAGE_CALL + "If you need only one of them, or something else on this page, go on as you were."
 )
+GONE_TEXT = (
+    "There is no page at {address} any more, but the site itself answers. Do not guess other addresses. Open {site} and follow the link whose words fit what was asked: "
+    "a page that moved is usually linked from there. If nothing there fits, search the web for its title."
+)
 #: Files that people write for people: what they say has to be read. A table (.csv, .xlsx) or a program is for code.
 _WRITTEN_FOR_PEOPLE = frozenset({".txt", ".md", ".eml", ".html", ".htm", ".pdf", ".docx", ".rtf"})
 _LISTED_FILE = "- [file] "
+
+
+def gone_hint_text(steps: list[dict[str, Any]]) -> str:
+    """What to say when an address has no page any more: the site's own front page knows where it went. The 9B guessed five other addresses, tried the first one
+    again in code, and asked the person for the right one (live 12/22)."""
+    address = _no_page_at(steps[-1])
+    site = "/".join(address.split("/")[:3]) + "/"
+    seen = {str((step.get("input") or {}).get("url") or "").rstrip("/") + "/" for step in steps}
+    return GONE_TEXT.format(address=address, site=site) if address and site not in seen else ""
 
 
 def listed_hint_text(step: dict[str, Any]) -> str:
@@ -401,7 +423,9 @@ def next_hint(
             f"That is settled: {absent} Do not search for it again. If the request asks for it to be made, make it. Otherwise tell the user plainly that it is "
             "not there (action done), saying what you looked at; you may add the closest names one look at the parent folder shows.",
         )
-    empty = [step for step in steps if found_nothing(step)]
+    if "gone" not in given and (gone := gone_hint_text(steps)):
+        return Hint("gone", gone)
+    empty = [step for step in steps if found_nothing(step) and not _no_page_at(step)]
     if empty and NOT_ANYWHERE_MARK in str(empty[-1].get("output_summary") or "") and "complete" not in given and not absent:
         return Hint(
             "complete",

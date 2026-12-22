@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from agent_control.config import AppSettings, CapabilityPolicy
-from agent_control.orchestration import StaticToolAdapter, TaskWorker, ToolExecutor
+from agent_control.orchestration import StaticToolAdapter, TaskWorker, ToolExecutor, ladder
 from agent_control.orchestration.ladder import (
     CODE_SEARCH_TEXT,
     FEASIBILITY_TEXT,
@@ -617,3 +617,21 @@ def test_a_file_that_is_missing_after_the_task_did_its_work_is_not_settled_as_ab
             "error": "filesystem operation failed: file does not exist: x"}
     assert proven_absent(request, [ran, read]) is None
     assert proven_absent(request, [read]) is not None and "make it" in next_hint(request, [read], set(), code_enabled=True).text
+
+
+def _page(url: str, answer: str) -> dict:
+    return {"tool_name": "http.request", "input": {"url": url}, "status": "succeeded", "output_summary": f"HTTP GET {url} returned {answer}"}
+
+
+def test_a_page_that_is_gone_points_to_the_front_page_of_its_site():
+    """Live 12/22: a report had moved and the front page linked to it; five guessed addresses later the person was asked for the right one."""
+    gone = _page("http://127.0.0.1:61534/reports/june", "404. The page text starts: 404 This page is not here any more.")
+    hint = ladder.next_hint("What was the income in june?", [gone], set(), code_enabled=True)
+    assert hint is not None and hint.id == "gone" and "Open http://127.0.0.1:61534/ and follow the link" in hint.text and "/reports/june any more" in hint.text
+    assert ladder.found_nothing(gone)  # two of these in a row are a reason to try another way, and "worked" is not what is said of it
+    again = ladder.next_hint("x", [gone, _page("http://127.0.0.1:61534/reports/2026/june", "404.")], {"gone"}, code_enabled=True)
+    assert again is None  # said once, and never mistaken for a file that could not be found
+    front = _page("http://127.0.0.1:61534/", "200. The page text starts: The reports have moved.")
+    assert ladder.next_hint("x", [front, gone], set(), code_enabled=True) is None  # the front page was read already
+    assert ladder.next_hint("x", [_page("http://127.0.0.1:61534/", "404.")], set(), code_enabled=True) is None
+    assert not ladder.found_nothing(_page("http://a.b/orders/404", "200."))
