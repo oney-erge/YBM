@@ -34,7 +34,7 @@ def newest_picture(task_id: str, folders: list[Path]) -> Path | None:
     found = [
         path for folder in folders if folder.is_dir()
         for path in folder.glob(f"{safe}_*.png")
-        if not path.stem.endswith("_model")
+        if not path.stem.endswith(("_model", "_unchecked"))  # the model's own copy, and one whose password boxes could not be found
     ]
     return max(found, key=lambda path: path.stat().st_mtime_ns, default=None)
 

@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from agent_control.config import ComputerUseAdapterConfig
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest
 from agent_control.tools import screen
+from agent_control.channels.live_card import newest_picture
 from agent_control.tools.computer_use import ComputerUseAdapter
 
 TWO_MONITORS = [{"index": 0, "left": -1920, "top": 0, "width": 4480, "height": 1440}]
@@ -228,3 +229,29 @@ async def test_pressing_an_order_button_by_its_number_is_judged_by_its_name(tmp_
     approved = asked.model_copy(update={"input": {**asked.input, "lands_on": named}})
     assert "place your order" in payment_reason(approved)
     assert (await adapter.execute(approved)).status.value == "succeeded" and len(desk.actions) == 1
+
+
+def test_a_picture_is_covered_before_it_has_its_name_and_is_kept_home_when_the_boxes_cannot_be_read(tmp_path, monkeypatch) -> None:
+    from PIL import Image
+
+    def capture(path):
+        Image.new("RGB", (100, 100), "white").save(path, format="PNG")
+        assert not list(tmp_path.glob(f"{path.name[:2]}_*.png"))  # nothing the live card could send yet
+        return [{"index": 0, "left": 0, "top": 0, "width": 100, "height": 100}]
+
+    monkeypatch.setattr(screen, "_capture", capture)
+    monkeypatch.setattr(screen, "_dpi_aware", lambda: None)
+    monkeypatch.setattr(screen, "_windows", lambda: (["Sign in"], "Sign in", 1))
+    monkeypatch.setattr(screen, "_elements", lambda *args: ([], [{"left": 10, "top": 10, "right": 50, "bottom": 30}]))
+    monkeypatch.setattr(screen.WindowsScreen, "cursor", lambda self: None)
+    shown = screen.WindowsScreen().observe(tmp_path / "t1_a.png", include_ui_tree=True, max_ui_elements=10)
+    with Image.open(shown["screenshot_path"]) as picture:
+        assert picture.getpixel((20, 20)) == (0, 0, 0)
+    assert newest_picture("t1", [tmp_path]) == tmp_path / "t1_a.png"
+
+    def unreadable(*args):
+        raise OSError("no controls")
+
+    monkeypatch.setattr(screen, "_elements", unreadable)
+    shown = screen.WindowsScreen().observe(tmp_path / "t2_a.png", include_ui_tree=True, max_ui_elements=10)
+    assert shown["screenshot_path"].endswith("t2_a_unchecked.png") and newest_picture("t2", [tmp_path]) is None
