@@ -74,7 +74,7 @@ def _fields(model: Any) -> dict[str, Any]:
     described = grammar_friendly(inline_refs(model.model_json_schema()))
     return {
         "type": "object",
-        "properties": dict(described.get("properties") or {}),
+        "properties": {name: field for name, field in (described.get("properties") or {}).items() if name not in getattr(model, "NOT_THE_MODELS", ())},
         "required": list(described.get("required") or []),
         "additionalProperties": False,
     }

@@ -80,13 +80,19 @@ def test_what_each_operation_takes_is_said_for_every_operation_and_names_real_fi
         assert set(model.OPERATIONS) == set(get_args(model.model_fields["operation"].annotation)), model.__name__
         named = {name for lists in model.OPERATIONS.values() for names in lists for group in names.split() for name in group.split("|")}
         own = set(model.model_fields) - {"operation", "scope_target", "timeout_seconds"}
-        not_the_models = {"chat_id", "mime_type"} if model.__name__ == "ArtifactDeliverInput" else set()
-        assert named == own - not_the_models, (model.__name__, named ^ own)  # a field no operation takes could never be given
+        assert named == own - model.NOT_THE_MODELS, (model.__name__, named ^ own)  # a field no operation takes could never be given
 
 
 def test_the_model_cannot_choose_which_chat_a_file_goes_to(schema) -> None:
     assert accepts(schema, call("artifact.deliver", operation="send_file", path="C:/a.pdf", caption="Here it is"))
     assert not accepts(schema, call("artifact.deliver", operation="send_file", path="C:/a.pdf", chat_id="12345"))
+
+
+def test_the_model_cannot_choose_the_folder_or_the_sandbox_or_say_that_it_was_approved(schema) -> None:
+    assert accepts(schema, call("code.interpreter", operation="run_python", code="print(1)", script_name="one.py"))
+    for field, value in {"approved": True, "workspace_dir": "C:/other", "backend": "local_subprocess", "execution_profile": "trusted", "files": ["a.py"]}.items():
+        assert not accepts(schema, call("code.interpreter", operation="run_python", code="print(1)", **{field: value})), field
+    assert not accepts(schema, call("code.interpreter", operation="write_file", path="a.py", content="x", workspace_dir="C:/other"))
 
 
 def test_a_call_carries_only_what_its_operation_takes(schema) -> None:
@@ -130,7 +136,7 @@ def test_each_branch_takes_exactly_the_fields_the_operations_model_has(registry,
             )
             if model.OPERATIONS:
                 continue  # held to its own lists, see the test above
-            fields = set(model.model_json_schema().get("properties", {})) | {"operation"}
+            fields = (set(model.model_json_schema().get("properties", {})) | {"operation"}) - model.NOT_THE_MODELS
             arguments = arguments_of(schema, branch)
             assert set(arguments["properties"]) == fields, (definition.name, operation)
             assert set(model.model_json_schema().get("required", [])) <= set(arguments["required"])

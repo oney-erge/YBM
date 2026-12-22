@@ -46,6 +46,13 @@ def clean_env(env_file: str | Path = ".env") -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if not _SECRET_NAME.search(name) and name.upper() not in private}
 
 
+def program_env() -> dict[str, str]:
+    """What a program is started with. A Python program also says which values it held where an error stopped it (program_start/sitecustomize.py)."""
+    env = clean_env()
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).parent / "program_start"), env.get("PYTHONPATH")]))
+    return env
+
+
 def refusal(command: str, *, may_push: bool, may_install: bool) -> str | None:
     """Why this command is not run, or None: a push and an install have their own switches, and a command is no way around them."""
     if not may_push and _PUSH.search(command):
@@ -158,7 +165,7 @@ def start(command: str, cwd: Path, task_id: str = "") -> tuple[str, Program]:
     log = cwd / f".{name}.log"
     with log.open("wb") as output:
         process = subprocess.Popen(
-            command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=clean_env(),
+            command, shell=True, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=program_env(),
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
             start_new_session=sys.platform != "win32",
         )

@@ -485,3 +485,17 @@ def test_the_next_piece_sees_the_files_that_the_ones_before_it_made(tmp_path):
     done = task.model_copy(update={"metadata": work_order.end_piece(task.metadata, work_order.DONE, "Sorted 12 receipts.")})
     asked = work_order.view(done)
     assert "What it gave: Sorted 12 receipts." in _format_history(done.metadata["operator_history"]) and f"{rows}: 1 rows under the header" in asked and "39.65" in asked
+
+
+def test_what_only_reads_or_works_something_out_is_part_of_the_piece_that_uses_it():
+    """Live 12/22: the 9B split "read the letters and make a list" into reading and writing; the second piece had one line of what the first one read, and the list was invented."""
+    def drafted(*pieces: tuple[str, str]) -> list[tuple[str, str]]:
+        rows = [{"title": title, "objective": f"{title}.", "leaves": leaves} for title, leaves in pieces]
+        return [(piece.title, piece.objective) for piece in work_order.parse_pieces(json.dumps({"pieces": rows}))]
+
+    assert drafted(("Read the letters", ""), ("Write guests.csv", "guests.csv"), ("Count the guests", "")) == []  # one thing, done as one
+    assert drafted(("Read the page", ""), ("Look for the file", "")) == []
+    assert drafted(("Read the receipts", ""), ("Write the table", "C:/a/summary.csv"), ("Check the sums", ""), ("Sort the photos", "C:/a/photos")) == [
+        ("Write the table", "Read the receipts. Write the table. Check the sums."), ("Sort the photos", "Sort the photos."),
+    ]
+    assert drafted(("Make the form", "C:/app/index.html"), ("Add the export", "index.html")) == []  # both are the same file

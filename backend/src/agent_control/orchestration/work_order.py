@@ -45,14 +45,15 @@ _WHOLE_REQUEST = frozenset({"orchestration_intent", "expected_postconditions"})
 DRAFT_SYSTEM_PROMPT = """You write down the pieces of work in one request, for a helper that does them one after the other with tools.
 The helper can read, write, move and rename files, read web pages, use the programs on the screen, and write and run programs.
 
-Return ONLY JSON: {"pieces": [{"title": "...", "objective": "..."}]}
+Return ONLY JSON: {"pieces": [{"title": "...", "objective": "...", "leaves": "..."}]}
 
 Rules:
 - A piece is something with a result of its own: files sorted, a table written, a program that runs, a question answered.
-- Reading or collecting is NOT a piece: it belongs to the piece that uses what was read. "Read the files and write a table" is one thing.
 - When the request is one thing, or many of the same small thing (read all these files and make one list), return {"pieces": []}.
 - title: three to six words.
 - objective: one complete instruction with the exact folders, file names, addresses, columns and formats from the request. Add nothing that was not asked for.
+- leaves: what is new, moved or changed on the computer because of this piece, by name. "" when nothing is: it only reads, looks, counts or works something out.
+- A program with everything it needs is one piece.
 - Keep the order in which the work has to be done. At most 8 pieces.
 - Telling the person the result is NOT a piece: the helper does that at the end, from what the pieces gave."""
 
@@ -87,6 +88,8 @@ def parse_pieces(raw: str | None) -> list[Piece]:
         return []
     pieces: list[Piece] = []
     seen: set[str] = set()
+    left: list[str] = []
+    waiting = ""  # what only reads or works something out belongs to the piece that uses it: "read the letters" and "write the list" are one thing
     for item in items[:PIECES_MAX]:
         if not isinstance(item, dict):
             return []
@@ -95,7 +98,15 @@ def parse_pieces(raw: str | None) -> list[Piece]:
         if not title or not objective or objective.casefold() in seen:
             return []
         seen.add(objective.casefold())
-        pieces.append(Piece(title=title, objective=objective))
+        leaves = " ".join(str(item.get("leaves", title) or "").split()).casefold().replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if leaves and leaves not in left:
+            pieces.append(Piece(title=title, objective=f"{waiting}{objective}"))
+            left.append(leaves)
+            waiting = ""
+        elif pieces:
+            pieces[-1] = Piece(title=pieces[-1].title, objective=f"{pieces[-1].objective} {objective}")
+        else:
+            waiting += f"{objective} "
     return pieces if len(pieces) >= 2 else []
 
 

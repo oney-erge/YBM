@@ -348,6 +348,7 @@ class CodeInterpreterAdapter:
         self.artifacts = artifacts
         self._backends = self._build_backends()
         self._last_backend_failures: dict[str, str] = {}
+        self._failed_programs: dict[str, str] = {}
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
         if not self.config.enabled:
@@ -403,6 +404,8 @@ class CodeInterpreterAdapter:
         generation_repaired = False
         regenerated_from_failure = False
 
+        started_from = self._failed_programs.pop(str(workspace), "")  # the last program of this task that failed, with what it said
+
         async def _generate(previous_attempt: str) -> "GeneratedPythonScript":
             return await self.provider.generate_structured(
                 prompt_text("base/code_interpreter_system.md"),
@@ -418,7 +421,7 @@ class CodeInterpreterAdapter:
             )
 
         try:
-            generated = await _generate("")
+            generated = await _generate(started_from)
             generated = generated.model_copy(update={"code": _clean_generated_code(generated.code)})
         except Exception:
             fallback = _fallback_generated_script(objective)
@@ -485,6 +488,8 @@ class CodeInterpreterAdapter:
                     updated = request.model_copy(update={"input": {**request.input, "code": generated.code}})
                     output = await self._run_python(updated, generated=True)
 
+        if int(output.get("returncode") or 0) != 0:
+            self._failed_programs[str(workspace)] = _previous_attempt_block(generated.code, str(output.get("stderr") or ""), kind="runtime_error")
         output["generation_summary"] = generated.summary
         output["expected_files"] = generated.expected_files
         if generation_repaired:
@@ -1151,12 +1156,18 @@ def _previous_attempt_block(prev_code: str, error_text: str, *, kind: str) -> st
     if len(code_snippet) > 1800:
         code_snippet = code_snippet[:1800] + "\n# ... (truncated)"
     label = "parse error" if kind == "parse_error" else "runtime error"
+    way = (
+        "The values where it stopped are the real data. Read them, and change the program to fit them: which keys there are, what is a list and what is one item, "
+        "whether there are more pages.\n"
+        if VALUES_HEADING in error_snippet else
+        "DO NOT regenerate the same script. Take a different approach: use a different\n"
+        "library, a different algorithm, or simpler defensive defaults. If the previous\n"
+        "attempt depended on a non-standard package that wasn't installed, switch to the\n"
+        "Python standard library only.\n"
+    )
     return (
         f"Previous attempt to write code for this objective FAILED with a {label}.\n"
-        f"DO NOT regenerate the same script. Take a different approach: use a different\n"
-        f"library, a different algorithm, or simpler defensive defaults. If the previous\n"
-        f"attempt depended on a non-standard package that wasn't installed, switch to the\n"
-        f"Python standard library only.\n"
+        f"{way}"
         f"\n"
         f"Previous code:\n"
         f"```python\n{code_snippet}\n```\n"
@@ -1338,7 +1349,7 @@ async def _run_command(args: list[str] | str, *, cwd: Path, timeout: int) -> Pro
     process = await run(
         *([args] if isinstance(args, str) else args),
         cwd=str(cwd),
-        env=programs.clean_env(),
+        env=programs.program_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.DEVNULL,
@@ -1520,12 +1531,17 @@ def _summary(returncode: int, stdout: str, stderr: str, created: list[str], inst
         prefix = f"Python completed successfully and created {len(created)} file(s)."
         text = stdout.strip()
         return f"{prefix} {text[:500]}" if text else prefix
-    text = (stderr or stdout).strip()
+    text, _, values = (stderr or stdout).strip().partition(f"\n{VALUES_HEADING}")
+    text = text.strip()
     # The last line of a traceback says why. It comes first here, because the start of an error is what every short form of it keeps.
     why = f": {text.splitlines()[-1].strip()[:200]}" if "Traceback" in text else "."
+    if values:  # they say where it stopped and why better than the frames do
+        return f"Python failed with exit code {returncode}{why}\n{VALUES_HEADING}{values.rstrip()[:700]}\n[That is the real data: write the program for it.]"
     return f"Python failed with exit code {returncode}{why}" + (f" {_failure_text(text, installable)}" if text else "")
 
 
+#: What the start-up hook of a program prints above the values (program_start/sitecustomize.py).
+VALUES_HEADING = "The values where it stopped"
 _MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'|Missing optional dependency '([\w.-]+)'")
 _FAILURE_TEXT_CHARS = 500
 #: A module's import name where the package that provides it is named differently.

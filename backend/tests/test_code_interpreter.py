@@ -992,3 +992,71 @@ async def test_a_place_outside_the_folder_of_the_task_is_answered_with_the_tool_
     adapter = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(tmp_path / "code"), allow_commands=True))
     refused = await adapter.execute(_request(tmp_path, "write_file", path="../../elsewhere.py", content="print(1)\n"))
     assert refused.status.value == "failed" and "filesystem.manage write_text_file" in str(refused.error_message)
+
+
+# --- a program that ends in an error shows the values it stopped at (delivery suite, 12/22: "string indices must be integers", eighteen times in one task) ---
+
+STOPS = """import json
+TOKEN = "very-private-token-1"
+def names(text):
+    data = json.loads(text)
+    for item in data:
+        print(item["name"])
+names('{"page": 1, "pages": 3, "api_key": "very-private-token-2", "items": [{"name": "Lamp"}, {"name": "Chair"}]}')
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_program_that_ends_in_an_error_says_which_values_it_held_and_hides_secrets(tmp_path) -> None:
+    adapter = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(tmp_path / "code"), allow_commands=True))
+    failed = await adapter.execute(_request(tmp_path, "run_python", code=STOPS))
+    said = str(failed.error_message)
+    assert "TypeError: string indices must be integers" in said.splitlines()[0]
+    assert 'line 6: print(item["name"])' in said and "item = 'page'" in said and "'items': [{'name': 'Lamp'}, {'name': 'Chair'}]" in said and "'pages': 3" in said
+    assert "write the program for it" in said and "very-private" not in said and len(said) < 950  # what the history of a step has room for
+    # The same for a program that was written to a file and is run by its command, and nothing is added when it works.
+    folder = tmp_path / "code" / "task_code"
+    (folder / "shop.py").write_text(STOPS, encoding="utf-8")
+    (folder / "fine.py").write_text("import sys\nprint('fine', 'program_start' in ' '.join(sys.path))\n", encoding="utf-8")
+    ran = await adapter.execute(_request(tmp_path, "run_command", command="python shop.py"))
+    assert "The values where it stopped (shop.py, line 6" in str(ran.output) + str(ran.error_message)
+    fine = await adapter.execute(_request(tmp_path, "run_command", command="python fine.py"))
+    assert "fine False" in str(fine.output) and "values where" not in str(fine.output)
+
+
+def test_the_values_are_short_and_come_from_the_programs_own_code() -> None:
+    from agent_control.tools.program_start import sitecustomize as start
+
+    def raised(action) -> list[str]:
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001 - whatever it was
+            return start.values(exc.__traceback__)
+        return []
+
+    big = {"rows": [{"n": n, "text": "x" * 5_000} for n in range(1_000)]}
+    import json
+
+    said = raised(lambda: json.loads(big))
+    assert said[0].startswith("The values where it stopped (test_code_interpreter.py") and "json.loads(big)" in said[0]  # not a line inside the json module
+    assert any(line.startswith("  big = {'rows': [{") for line in said) and sum(map(len, said)) < 700
+
+
+@pytest.mark.asyncio
+async def test_the_next_program_of_a_task_starts_from_the_one_that_failed(tmp_path) -> None:
+    class Writer(FakeScriptProvider):
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+        async def generate_structured(self, system_prompt, user_prompt, output_model, **_ignored_kwargs):
+            self.asked.append(user_prompt)
+            return output_model.model_validate({"summary": "x", "code": STOPS if len(self.asked) < 3 else "print('Lamp')", "expected_files": []})
+
+    adapter = CodeInterpreterAdapter(CodeInterpreterAdapterConfig(workspace_root=str(tmp_path / "code"), require_approval_for_untrusted_run_python=False), provider=(writer := Writer()))
+    first = await adapter.execute(_request(tmp_path, "generate_and_run", objective="Print the names"))
+    assert first.status == ToolResultStatus.FAILED and len(writer.asked) == 2  # it was already written again once, with the values in view
+    assert "FAILED" not in writer.asked[0] and "'items': [{'name': 'Lamp'}" in writer.asked[1] and "Read them, and change the program to fit them" in writer.asked[1]
+    second = await adapter.execute(_request(tmp_path, "generate_and_run", objective="Print the names of the items"))
+    assert second.status == ToolResultStatus.SUCCEEDED and "'items': [{'name': 'Lamp'}" in writer.asked[2]
+    await adapter.execute(_request(tmp_path, "generate_and_run", objective="Print them again"))
+    assert "FAILED" not in writer.asked[3]  # it worked: the next one starts afresh

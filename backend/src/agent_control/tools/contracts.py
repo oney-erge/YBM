@@ -17,6 +17,8 @@ class ToolInputModel(BaseModel):
     #: For a model that several operations share: what each operation needs and what else it takes, as two lists of field names; "path|artifact_id" is one of them.
     #: The Operator's reply is held to it while it is written (tools/call_schema.py), and a call without what it needs is refused here.
     OPERATIONS: ClassVar[dict[str, tuple[str, str]]] = {}
+    #: Fields that are set by YBM or by a setting, never by the model: its reply cannot hold them.
+    NOT_THE_MODELS: ClassVar[frozenset[str]] = frozenset()
 
     scope_target: str | None = None
     timeout_seconds: int | None = Field(default=None, ge=1)
@@ -183,7 +185,8 @@ class ArtifactDeliverInput(ToolInputModel):
     path: str | None = None
     artifact_type: str | None = None
     caption: str | None = None
-    # Not the model's to choose, so no operation names them: the chat is the one the request came from.
+    # The chat is the one the request came from.
+    NOT_THE_MODELS = frozenset({"chat_id", "mime_type"})
     chat_id: str | None = None
     mime_type: str | None = None
 
@@ -858,7 +861,12 @@ class WorkspaceWebAppPreviewOutput(WorkspaceLaunchStaticOutput):
     pass
 
 
+#: One folder for a task (path_utils.workspace_dir_for_task), and where and how code runs is the owner's setting.
+_THE_OWNERS = frozenset({"workspace_dir", "backend", "execution_profile", "session_id", "persist_session", "allowed_packages", "files", "approved"})
+
+
 class CodeInterpreterRunPythonInput(ToolInputModel):
+    NOT_THE_MODELS = _THE_OWNERS
     operation: Literal["run_python"] = "run_python"
     code: str = Field(min_length=1)
 
@@ -887,6 +895,7 @@ class CodeInterpreterRunPythonInput(ToolInputModel):
 
 
 class CodeInterpreterGenerateAndRunInput(ToolInputModel):
+    NOT_THE_MODELS = _THE_OWNERS
     operation: Literal["generate_and_run"] = "generate_and_run"
     objective: str = Field(min_length=1)
     context: str | None = None
@@ -927,6 +936,7 @@ class CodeInterpreterRepairScriptInput(CodeInterpreterGenerateAndRunInput):
 
 
 class CodeInterpreterInspectStateInput(ToolInputModel):
+    NOT_THE_MODELS = _THE_OWNERS
     operation: Literal["inspect_state"] = "inspect_state"
     workspace_dir: str | None = None
     max_files: int = Field(default=200, ge=1, le=5000)
@@ -937,6 +947,7 @@ class CodeInterpreterHealthInput(ToolInputModel):
 
 
 class _RunFolderInput(ToolInputModel):
+    NOT_THE_MODELS = _THE_OWNERS
     # A file's text is kept exactly: stripping it would cut the last newline and break an edit that starts with spaces.
     model_config = ConfigDict(extra="allow", str_strip_whitespace=False, validate_assignment=True)
 
