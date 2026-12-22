@@ -114,3 +114,47 @@ async def test_batch_coalesces_equivalent_validated_effects(tmp_path, requires_a
     assert [entry["status"] for entry in result.metadata["operator_history"]] == [
         "succeeded", "already_done", "succeeded",
     ]
+
+
+def test_the_approve_button_of_a_batch_answers_the_batch_not_one_of_its_calls(tmp_path) -> None:
+    from datetime import timedelta
+
+    from agent_control.channels.telegram_notifications import TelegramTaskNotifier
+    from agent_control.schemas import ApprovalRequest, TaskStatus, utc_now
+
+    repos, _ = make_repos(tmp_path)
+    task = repos.tasks.create("two things")
+    made = [
+        ApprovalRequest(
+            task_id=task.id, capability=Capability.TERMINAL_RUN, risk_level=RiskLevel.HIGH, summary=summary, action_payload={},
+            expires_at=utc_now() + timedelta(minutes=15),
+        )
+        for summary in ("batch", "one call")
+    ]
+    for approval in made:
+        repos.approvals.create(approval)
+    waiting = repos.tasks.update_metadata(task.id, {"operator_pending_batch": {"approval_id": made[0].id}}, TaskStatus.AWAITING_APPROVAL)
+    notifier = TelegramTaskNotifier.__new__(TelegramTaskNotifier)
+    notifier.approvals = repos.approvals
+
+    keyboard = notifier._pending_approval_keyboard(waiting)
+
+    assert keyboard["inline_keyboard"][0][0]["callback_data"] == f"approval:{made[0].id}:approve"
+
+
+def test_a_click_is_never_one_of_a_batch(tmp_path) -> None:
+    from agent_control.config import ComputerUseAdapterConfig
+    from agent_control.schemas import ToolCallRequest
+    from agent_control.tools.computer_use import ComputerUseAdapter
+
+    repos, audit = make_repos(tmp_path)
+    executor = ToolExecutor(
+        PolicyEngine(AppSettings(_env_file=None), audit), repos, audit, adapters={"computer.use": ComputerUseAdapter(ComputerUseAdapterConfig())},
+    )
+    click = ToolCallRequest(
+        task_id="t", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+        input={"operation": "act", "action": {"type": "click", "element": 1}},
+    )
+
+    assert executor.one_at_a_time(click)
+    assert not executor.one_at_a_time(click.model_copy(update={"input": {"operation": "observe"}}))

@@ -492,6 +492,18 @@ class CodeInterpreterAdapter:
             output["regenerated_from_failure"] = True
         return output
 
+    def warning(self, request: ToolCallRequest) -> str:
+        """What a command would do that its words do not say: run a script that deletes files. The executor then asks, whatever
+        would otherwise have let the call through."""
+        command = str(request.input.get("command") or "")
+        if request.input.get("operation") not in ("run_command", "start_program") or not command or not self.config.allow_file_deletion:
+            return ""
+        try:
+            folder = self._workspace(request)
+        except ValueError:
+            return ""
+        return "it runs a script that deletes files" if command_deletes_files(command, folder) and not command_deletes_files(command) else ""
+
     async def _build_step(self, request: ToolCallRequest, operation: str) -> dict[str, Any]:
         """One step of building something in the run's folder: a file written, edited or read, a command run, a program started or stopped."""
         workspace = self._workspace(request)
@@ -525,9 +537,9 @@ class CodeInterpreterAdapter:
             refused = programs.refusal(command, may_push=self.may_push, may_install=bool(self.installable))
             if refused is None and not self.config.allow_file_deletion and command_deletes_files(command, workspace):
                 refused = "deleting files is switched off, so this command was not run; move them instead"
-            # A script that deletes was not seen when the call was judged, so nobody was asked for it as a delete.
-            if refused is None and command_deletes_files(command, workspace) and not command_deletes_files(command):
-                refused = "this runs a script that deletes files; delete them with a command of its own, so that the person is asked"
+            # A script that deletes runs only after a person was asked about that: the executor puts `warning` on the call, and asks.
+            if refused is None and self.warning(request) and not request.input.get("warning"):
+                refused = "this runs a script that deletes files, and nobody was asked about that"
             if refused:
                 raise ValueError(refused)
             if operation == "run_command":
@@ -671,7 +683,7 @@ class CodeInterpreterAdapter:
             raise ValueError(f"code exceeds configured limit of {self.config.max_code_chars} characters")
         _validate_python(
             code, allowed_imports=set(self.config.allowed_imports), blocked_imports=set(self.config.blocked_imports),
-            allow_deletion=self.config.allow_file_deletion,
+            allow_deletion=self.config.allow_file_deletion and not generated,  # generated code is not what anybody was asked about
         )
         workspace = self._workspace(request)
         workspace.mkdir(parents=True, exist_ok=True)
@@ -939,22 +951,75 @@ _SHELL_DELETE = re.compile(
     re.IGNORECASE,
 )
 _PYTHON_INLINE = re.compile(r"""\s-c\s+(?:"((?:\\.|[^"\\])*)"|'([^']*)')""")
-_PYTHON_FILE = re.compile(r"""[^\s"'|;&<>]+\.py\b""")
+#: Programs that take a command in quotes: after one of these, a quote hides nothing.
+_SHELLS = frozenset({"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "wsl"})
+_SHELL_SCRIPTS = frozenset({".bat", ".cmd", ".ps1", ".sh"})
+_NODE_SCRIPTS = frozenset({".js", ".mjs", ".cjs"})
+_NODE_DELETES = ("unlink", "rmsync", "rmdir", ".rm(")
+
+
+def _command_words(command: str) -> list[str]:
+    """The words of a command without their quotes; a quoted command gives its own words too."""
+    try:
+        words = [word.strip("\"'") for word in shlex.split(command, posix=False)]
+    except ValueError:  # a quote that is never closed
+        words = command.split()
+    return [*words, *(part.strip("\"'") for word in words if " " in word for part in word.split())]
+
+
+def _through_a_shell(command: str) -> bool:
+    spaced = command.translate(str.maketrans({character: " " for character in "&|;()\"'"}))
+    return any(word.lower().replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".exe") in _SHELLS for word in spaced.split())
+
+
+def _says_delete(command: str) -> bool:
+    """The delete is in the command's own words; through a shell, also inside its quotes."""
+    if _SHELL_DELETE.search(command):
+        return True
+    return _through_a_shell(command) and bool(_SHELL_DELETE.search(command.replace('"', " ").replace("'", " ")))
+
+
+def _named_scripts(command: str, folder: Path) -> list[Path]:
+    """The scripts of the run folder that a command runs: by path, as a module (`-m`), or by name from a folder further down."""
+    words = _command_words(command)
+    wanted: list[str] = []
+    for position, word in enumerate(words):
+        if position and words[position - 1] == "-m":
+            wanted += [f"{word.replace('.', '/')}.py", f"{word.replace('.', '/')}/__main__.py"]
+        elif Path(word).suffix.lower() in {".py", ".pyw"} | _SHELL_SCRIPTS | _NODE_SCRIPTS:
+            wanted.append(word)
+    found: list[Path] = []
+    for name in wanted:
+        try:
+            direct = _safe_child_path(folder, name)
+            found += [direct] if direct.is_file() else list(folder.rglob(Path(name).name))[:5]
+        except (OSError, ValueError):
+            continue
+    return [path for path in dict.fromkeys(found) if path.is_file()]
+
+
+def _file_deletes(script: Path) -> bool:
+    text = script.read_text(encoding="utf-8", errors="replace")[:200_000]
+    suffix = script.suffix.lower()
+    if suffix in _SHELL_SCRIPTS:
+        return bool(_SHELL_DELETE.search(text))
+    if suffix in _NODE_SCRIPTS:
+        return any(word in text.lower() for word in _NODE_DELETES)
+    return bool(script_deletes_files(text))
 
 
 def command_deletes_files(command: str, folder: Path | None = None) -> bool:
-    """Whether a command deletes files: in its own words, in Python given with -c, or in a script of the run folder that it names.
+    """Whether a command deletes files: in its own words, in Python given with -c, or in a script of the run folder that it runs.
     A second line, not a sandbox: a program can delete in ways nobody can read from its command."""
-    if _SHELL_DELETE.search(command):
+    if _says_delete(command):
         return True
     if any(script_deletes_files(double.replace('\\"', '"') or single) for double, single in _PYTHON_INLINE.findall(command)):
         return True
-    for named in _PYTHON_FILE.findall(command) if folder else ():
+    for script in _named_scripts(command, folder) if folder else ():
         try:
-            script = _safe_child_path(folder, named)
-            if script.is_file() and script_deletes_files(script.read_text(encoding="utf-8", errors="replace")):
+            if _file_deletes(script):
                 return True
-        except (OSError, ValueError):
+        except OSError:
             continue
     return False
 

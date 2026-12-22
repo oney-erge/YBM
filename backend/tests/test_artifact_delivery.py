@@ -88,6 +88,22 @@ async def test_artifact_delivery_sends_screenshot_from_task_metadata(tmp_path) -
     assert artifacts[0].uri == str(screenshot.resolve())
 
 @pytest.mark.asyncio
+async def test_a_picture_that_was_not_checked_for_password_boxes_is_not_sent_even_by_its_path(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    screenshot = tmp_path / "screen_unchecked.png"
+    screenshot.write_bytes(b"png")
+    task = repos.tasks.create("send it", metadata={"source_chat_id": "100"})
+    client = FakeTelegramClient()
+    adapter = ArtifactDeliveryAdapter(repos.artifacts, repos.tasks, telegram_client=client, allowed_roots=[str(tmp_path)])
+
+    result = await adapter.execute(ToolCallRequest(
+        task_id=task.id, tool_name="artifact.deliver", capability=Capability.TELEGRAM_SEND, risk_level=RiskLevel.LOW,
+        input={"operation": "send_screenshot", "path": str(screenshot)},
+    ))
+
+    assert result.status == ToolResultStatus.FAILED and "password" in result.error_message and client.photos == []
+
+@pytest.mark.asyncio
 async def test_artifact_delivery_on_a_whatsapp_task_fails_with_a_channel_aware_message(tmp_path) -> None:
     """artifact.deliver is Telegram-only in this version (docs/archive/UI_UX_AUDIT.md
     Phase 16's disclosed scope) - a WhatsApp-sourced task must fail with a

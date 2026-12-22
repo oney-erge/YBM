@@ -203,10 +203,11 @@ class TelegramTaskNotifier:
         pending = [a for a in self.approvals.list_for_task(task.id) if a.status == ApprovalStatus.PENDING]
         if not pending:
             return None
-        # The operator loop stashes exactly one pending tool call at a time
-        # (metadata["operator_pending_call"]), so there is always at most one
-        # approval to act on here even if list_for_task returns older ones.
-        return _approval_inline_keyboard(pending[-1].id)
+        # The one the task is waiting on, from its own record: a batch is created before the approvals of its calls, so the
+        # newest is one call of it, and approving that would not answer the batch.
+        waiting = task.metadata.get("operator_pending_batch") or task.metadata.get("operator_pending_call") or {}
+        wanted = str(waiting.get("approval_id") or "") if isinstance(waiting, dict) else ""
+        return _approval_inline_keyboard(next((item.id for item in pending if item.id == wanted), pending[-1].id))
 
 
 def _get_screenshot_path(task: TaskRecord) -> str | None:

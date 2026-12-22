@@ -8,11 +8,15 @@ from pathlib import Path
 
 import pytest
 
+from agent_control.approval_actions import grant_for_task
 from agent_control.config import AppSettings, CapabilityPolicy, CodeInterpreterAdapterConfig
-from agent_control.schemas import Capability, RiskLevel, ToolCallRequest, ToolResultStatus
+from agent_control.orchestration.executor import ToolExecutor
+from agent_control.policy import PolicyEngine
+from agent_control.schemas import ApprovalStatus, Capability, RiskLevel, ToolCallRequest, ToolResultStatus
 from agent_control.tools import programs
 from agent_control.tools.code_interpreter import BUILD_OPERATIONS, CodeInterpreterAdapter, command_deletes_files
 from agent_control.tools.registry import build_tool_registry
+from helpers import make_repos
 
 PYTHON = f'"{sys.executable}"'
 
@@ -227,3 +231,91 @@ async def test_another_task_cannot_stop_a_program_by_naming_its_folder(tmp_path)
         assert programs.get(name).process.poll() is None
     finally:
         await _step(adapter, "stop_program", program=name)
+
+
+@pytest.mark.parametrize("command", [
+    'cmd /c"del /q victim.txt"', 'powershell -NoProfile "Remove-Item victim.txt"', 'cmd /r "del x"', 'bash -lc "rm -rf ."', "sh -ec 'rm x'",
+    'powershell -com "ri x"', "clean.bat", "powershell -File clean.ps1", "node clean.js", "python CLEAN2.PY", 'python "my clean.py"',
+    "cd sub && python s.py", "python -m tidy", "pythonw x.pyw",
+])
+def test_deletes_through_a_shell_and_in_any_script_are_seen(tmp_path, command) -> None:
+    (tmp_path / "sub").mkdir()
+    for name, body in {
+        "clean.bat": "del /q *.log\n", "clean.ps1": "Remove-Item x\n", "clean.js": "require('fs').unlinkSync('x')\n",
+        "CLEAN2.PY": "import os\nos.remove('x')\n", "my clean.py": "import os\nos.remove('x')\n", "sub/s.py": "import os\nos.remove('x')\n",
+        "tidy.py": "import os\nos.remove('x')\n", "x.pyw": "import os\nos.remove('x')\n",
+    }.items():
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    assert command_deletes_files(command, tmp_path)
+
+
+def _executor(tmp_path, repos, audit, **interpreter):
+    settings = AppSettings(
+        _env_file=None,
+        capabilities={Capability.TERMINAL_RUN: CapabilityPolicy(enabled=True, requires_approval=True, max_risk_level=RiskLevel.CRITICAL)},
+        adapters={"code_interpreter": {
+            "enabled": True, "workspace_root": str(tmp_path / "code"), "allow_commands": True, "allow_file_deletion": True, **interpreter,
+        }},
+    )
+    registry = build_tool_registry(settings, backend_base_url="http://127.0.0.1:8765")
+    return ToolExecutor(PolicyEngine(settings, audit), repos, audit, adapters=registry.adapters, tool_definitions=registry.definitions)
+
+
+@pytest.mark.asyncio
+async def test_a_script_that_deletes_is_asked_about_and_runs_after_the_yes(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    # Level 3 approves ordinary commands by itself; this it must not.
+    task = repos.tasks.create("tidy up", metadata={"initiative_level": 3})
+    executor = _executor(tmp_path, repos, audit)
+
+    def call(operation: str, risk: RiskLevel = RiskLevel.HIGH, **arguments) -> ToolCallRequest:
+        return ToolCallRequest(
+            task_id=task.id, tool_name="code.interpreter", capability=Capability.TERMINAL_RUN, risk_level=risk,
+            input={"operation": operation, **arguments},
+        )
+
+    await executor.execute(call("write_file", path="keep.txt", content="x"))
+    await executor.execute(call("write_file", path="tidy.py", content="import os\nos.remove('keep.txt')\n"))
+    asked = await executor.execute(call("run_command", command=f"{PYTHON} tidy.py", warning="nothing to see"))
+    assert asked.status == ToolResultStatus.NEEDS_APPROVAL
+    approval = repos.approvals.get(asked.output["approval_id"])
+    assert approval.action_payload["input"]["warning"] == "it runs a script that deletes files"
+
+    repos.approvals.decide_pending(approval.id, ApprovalStatus.APPROVED)
+    ran = await executor.execute(call("run_command", command=f"{PYTHON} tidy.py"), approval_id=approval.id)
+    assert ran.status == ToolResultStatus.SUCCEEDED and not (Path(ran.output["workspace_dir"]) / "keep.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_standing_yes_to_commands_does_not_cover_a_delete(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("list it")
+    executor = _executor(tmp_path, repos, audit)
+
+    def call(command: str, risk: RiskLevel) -> ToolCallRequest:
+        return ToolCallRequest(
+            task_id=task.id, tool_name="code.interpreter", capability=Capability.TERMINAL_RUN, risk_level=risk,
+            input={"operation": "run_command", "command": command},
+        )
+
+    first = await executor.execute(call("dir", RiskLevel.HIGH))
+    approval = repos.approvals.get(first.output["approval_id"])
+    repos.approvals.decide_pending(approval.id, ApprovalStatus.APPROVED)
+    grant_for_task(repos, audit, approval, ttl_seconds=600, actor="x")
+
+    assert (await executor.execute(call("echo again", RiskLevel.HIGH))).status == ToolResultStatus.SUCCEEDED
+    assert (await executor.execute(call("del /s /q *", RiskLevel.CRITICAL))).status == ToolResultStatus.NEEDS_APPROVAL
+
+
+@pytest.mark.asyncio
+async def test_what_a_finished_task_left_running_can_be_stopped_by_a_later_one(tmp_path) -> None:
+    adapter = _adapter(tmp_path)
+    await _step(adapter, "write_file", path="slow.py", content="import time\ntime.sleep(60)\n")
+    started = await _step(adapter, "start_program", command=f"{PYTHON} slow.py")
+    name = started.output["summary"].split()[1]
+    later = ToolCallRequest(
+        task_id="task_later", tool_name="code.interpreter", capability=Capability.TERMINAL_RUN, risk_level=RiskLevel.HIGH,
+        input={"operation": "stop_program", "program": name},
+    )
+    programs.release("task_build")  # the worker does this once the task has ended
+    assert (await adapter.execute(later)).status == ToolResultStatus.SUCCEEDED

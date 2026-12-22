@@ -71,9 +71,12 @@ class ComputerUseAdapter:
         if request.input.get("operation") != "act" or not isinstance(action, dict) or not observation:
             return ""
         try:
-            return _spends(screen.to_pixels(action, observation), observation)[0]
+            return self._spends(screen.to_pixels(action, observation), observation)[0]
         except ValueError:  # an action the screen cannot take; the call itself says why
             return ""
+
+    def _spends(self, pixels: dict[str, Any], observation: dict[str, Any]) -> tuple[str, str | None]:
+        return _spends(pixels, observation, getattr(self.backend, "names_at", None))
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
         if not self.config.enabled:
@@ -116,7 +119,7 @@ class ComputerUseAdapter:
         if _can_press(pixels):
             # Looked at again just before: the screen may no longer be what it was when this was asked for or approved.
             approved = str(request.input.get("lands_on") or "")
-            name, reason = _spends(pixels, await self._look(request.task_id, True))
+            name, reason = self._spends(pixels, await self._look(request.task_id, True))
             if (approved or reason) and approved != name:
                 money = f", and that spends money ({reason})" if reason else ""
                 raise RuntimeError(f"not done: what is there now is '{name}'{money}; look again and ask with operation act")
@@ -173,9 +176,9 @@ class ComputerUseAdapter:
             except ValueError as exc:
                 record.refused(screen.describe(action, observation), str(exc))
                 continue
-            name, reason = _spends(pixels, observation)
+            name, reason = self._spends(pixels, observation)
             if not reason and _can_press(pixels):  # and on the screen as it is now, not as it was when the model was asked
-                name, reason = _spends(pixels, await self._look(request.task_id, include_ui_tree))
+                name, reason = self._spends(pixels, await self._look(request.task_id, include_ui_tree))
             if reason:  # money waits for the owner at every level, and a goal's clicks are not approved one by one
                 return stop(f"I stopped before pressing '{name}': {reason}. Spending money needs your yes; ask for that one step (operation act).")
             if not self.should_continue(request.task_id):
@@ -302,43 +305,72 @@ class _Record:
         self._lines.append(line)
 
 
-_ENTER_KEYS = frozenset({"enter", "return", "space"})
+#: Enter (which can send a form whatever has the keyboard) and Space (which presses what has it), under every name pyautogui takes.
+_ENTER_KEYS = frozenset({"enter", "return", "\n", "\r"})
+_SPACE_KEYS = frozenset({"space", " "})
 #: Not a button's name; it has the word the money check knows, so that pressing in a window that cannot be read is asked about.
 _UNREADABLE = "purchase check impossible: the buttons of this window cannot be read"
 
 
+def _keys(pixels: dict[str, Any]) -> set[str]:
+    return {str(key).lower() for key in pixels.get("keys") or []} if pixels.get("type") == "hotkey" else set()
+
+
+def _typed(pixels: dict[str, Any]) -> str:
+    return str(pixels.get("text") or "") if pixels.get("type") == "type" else ""
+
+
 def _can_press(pixels: dict[str, Any]) -> bool:
-    """Whether an action can set off a button: a click, a drag, Enter or Space, or typed text with a new line in it."""
-    kind = str(pixels.get("type") or "")
-    if kind in ("click", "double_click", "drag"):
+    """Whether an action can set off a button: a click, a drag, Enter or Space, or typed text with a new line or a space in it."""
+    if pixels.get("type") in ("click", "double_click", "drag"):
         return True
-    if kind == "type":
-        return any(break_ in str(pixels.get("text") or "") for break_ in "\r\n")
-    return kind == "hotkey" and bool({str(key).lower() for key in pixels.get("keys") or []} & _ENTER_KEYS)
+    return bool(_keys(pixels) & (_ENTER_KEYS | _SPACE_KEYS)) or any(character in _typed(pixels) for character in "\r\n ")
+
+
+def _reaches_further(pixels: dict[str, Any]) -> bool:
+    """Whether keys may press a button other than the one with the keyboard: Enter sends a form, and a tab moves on before a space."""
+    typed = _typed(pixels)
+    return bool(_keys(pixels) & _ENTER_KEYS) or "\r" in typed or "\n" in typed or ("\t" in typed and " " in typed)
 
 
 def _money(name: str) -> str | None:
     return payment_in("computer.use", {"operation": "act", "target": name}) if name else None
 
 
-def _spends(pixels: dict[str, Any], observation: dict[str, Any]) -> tuple[str, str | None]:
-    """What an action (in screen pixels) would press, and why that spends money (None when it does not)."""
+def _labels_a_button(item: dict[str, Any], buttons: list[dict[str, Any]]) -> bool:
+    """Whether a piece of text stands inside a button: then it is that button's label."""
+    box = item.get("rectangle")
+    if not box:
+        return False
+    x, y = (box["left"] + box["right"]) / 2, (box["top"] + box["bottom"]) / 2
+    return any(other["left"] <= x <= other["right"] and other["top"] <= y <= other["bottom"] for other in buttons)
+
+
+def _spends(pixels: dict[str, Any], observation: dict[str, Any], under: Callable[[int, int], list[str]] | None = None) -> tuple[str, str | None]:
+    """What an action (in screen pixels) would press, and why that spends money (None when it does not). `under` names what is under a
+    point in any window; the element list holds the front window only."""
     if not _can_press(pixels):
         return "", None
     controls = observation.get("controls", observation.get("ui_tree")) or []
-    elsewhere: list[str] = []
+    elsewhere: list[dict[str, Any]] = []
     if pixels.get("type") in ("click", "double_click", "drag"):
-        points = [(pixels.get("x"), pixels.get("y")), (pixels.get("to_x"), pixels.get("to_y"))]
-        names = [name for x, y in points if x is not None for name in screen.controls_at(x, y, controls)]
+        points = [(x, y) for x, y in ((pixels.get("x"), pixels.get("y")), (pixels.get("to_x"), pixels.get("to_y"))) if x is not None]
+        names = [name for x, y in points for name in screen.controls_at(x, y, controls)]
+        names += [name for x, y in points for name in (under(x, y) if under else [])]
         names += [str(pixels["named"])] if pixels.get("named") else []
     else:
         names = [observation["focused"]] if observation.get("focused") else []
-        elsewhere = [screen.name_of(item) for item in controls]  # a key can send a form whatever has the keyboard
+        elsewhere = controls if _reaches_further(pixels) else []
     for name in names:
         if reason := _money(name):
             return name, reason
-    for name in elsewhere:
-        if reason := order_in(name):
+    buttons = [item["rectangle"] for item in elsewhere if item.get("control_type") == "Button" and item.get("rectangle")]
+    for item in elsewhere:
+        kind = item.get("control_type")
+        if kind == "Text" and not _labels_a_button(item, buttons):
+            continue  # what a page only says ("Enter the security code we texted") presses nothing
+        name = screen.name_of(item)
+        if reason := order_in(name, button=kind in ("Button", "Text")):
             return name, reason
     if observation.get("elements_problem"):
         return _UNREADABLE, _money(_UNREADABLE)

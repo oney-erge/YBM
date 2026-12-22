@@ -91,6 +91,27 @@ class WindowsScreen:
             observation["elements_problem"] = problem
         return observation
 
+    def names_at(self, x: int, y: int) -> list[str]:
+        """The names of what is under a point in whatever window is there, and of what holds it: the element list is the front window's only."""
+        try:
+            from ctypes import wintypes
+
+            from pywinauto.uia_defines import IUIA
+
+            _dpi_aware()
+            uia = IUIA()
+            element = uia.iuia.ElementFromPoint(wintypes.POINT(int(x), int(y)))
+            names: list[str] = []
+            for _ in range(3):
+                if not element or uia.known_control_type_ids.get(element.CurrentControlType) in ("Window", "Pane", "Document"):
+                    break  # a page's title is not the name of a button
+                names += [name] if (name := " ".join(str(element.CurrentName or "").split())) else []
+                element = uia.iuia.ControlViewWalker.GetParentElement(element)
+            return names
+        except Exception:  # noqa: BLE001 - the element list is still read
+            logger.debug("element under a point unavailable", exc_info=True)
+            return []
+
     def point(self, across: float, down: float) -> tuple[int, int]:
         """The screen pixel at a place on a picture of the whole desktop, given as parts of its width and height. A pointer
         left in a corner of the main screen stops all input (pyautogui's fail-safe), so a place in a corner lands just inside it."""
@@ -444,7 +465,10 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> tuple[list[dict[s
     cache = automation.CreateCacheRequest()
     for prop in (ids.UIA_NamePropertyId, ids.UIA_ControlTypePropertyId, ids.UIA_BoundingRectanglePropertyId, ids.UIA_IsOffscreenPropertyId, ids.UIA_IsPasswordPropertyId):
         cache.AddProperty(prop)
-    wanted = automation.CreatePropertyCondition(ids.UIA_IsControlElementPropertyId, True)
+    # Only what is on the screen: thousands of scrolled-past rows must not use up the number read before a button further down is reached.
+    wanted = automation.CreateAndCondition(
+        automation.CreatePropertyCondition(ids.UIA_IsControlElementPropertyId, True), automation.CreatePropertyCondition(ids.UIA_IsOffscreenPropertyId, False),
+    )
     found = automation.ElementFromHandle(handle).FindAllBuildCache(ids.TreeScope_Descendants, wanted, cache)
     actable: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []

@@ -167,8 +167,8 @@ def start(command: str, cwd: Path, task_id: str = "") -> tuple[str, Program]:
 
 
 def get(name: str, task_id: str | None = None) -> Program:
-    """The program by its name; with a task, only one that task started."""
-    mine = {key: value for key, value in _RUNNING.items() if task_id is None or value.task_id == task_id}
+    """The program by its name; with a task, only one that task started, or one that a finished task left running."""
+    mine = {key: value for key, value in _RUNNING.items() if task_id is None or value.task_id in (task_id, "")}
     program = mine.get(name)
     if program is None:
         running = ", ".join(f"{key} ({value.command[:40]})" for key, value in mine.items()) or "none"
@@ -191,6 +191,13 @@ def stop(name: str, task_id: str | None = None) -> Program:
 def owners() -> set[str]:
     """The tasks that have a program kept."""
     return {program.task_id for program in _RUNNING.values() if program.task_id}
+
+
+def release(task_id: str) -> None:
+    """What a task that has ended left running is the owner's: a later task may look at it or stop it."""
+    for program in _RUNNING.values():
+        if program.task_id == task_id:
+            program.task_id = ""
 
 
 def stop_for(task_id: str) -> None:

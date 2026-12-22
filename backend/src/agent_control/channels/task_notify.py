@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_control.human_text import clip_exact, describe_action, humanize, progress_phrase
+from agent_control.human_text import clip_exact, describe_action, humanize, outside_exact, progress_phrase
 from agent_control.orchestration.autonomy import is_code_work
 from agent_control.error_text import explain_for_user, explain_tool_input_error, readable_reason
 from agent_control.text import trim_text as _trim
@@ -32,7 +32,7 @@ def format_task_message(task: TaskRecord) -> str:
     separately by `AuditLogger.append`; a task's answer reaches the user through
     here regardless of which tool produced it.
     """
-    return humanize(redact_text(_format_task_message(task)))
+    return humanize(outside_exact(_format_task_message(task), redact_text))  # a command masks its own secrets (human_text.exact)
 
 
 def _format_task_message(task: TaskRecord) -> str:
@@ -442,17 +442,22 @@ def _failure_lines(task: TaskRecord) -> list[str]:
 def _pending_actions(task: TaskRecord) -> list[str]:
     """The step or steps waiting for approval, each as a sentence, from the task's own record."""
     batch = task.metadata.get("operator_pending_batch")
-    calls = batch.get("calls") if isinstance(batch, dict) else None
+    # Of a batch, the calls that are waiting for the answer, riskiest first; the others run either way.
+    calls = (batch.get("asking") or batch.get("calls")) if isinstance(batch, dict) else None
     if not calls and isinstance(task.metadata.get("operator_pending_call"), dict):
         calls = [task.metadata["operator_pending_call"]]
     actions: list[str] = []
     for call in calls or []:
         if isinstance(call, dict) and call.get("tool_name"):
             tool_input = call.get("tool_input") if isinstance(call.get("tool_input"), dict) else {}
-            if call.get("lands_on"):
-                tool_input = {**tool_input, "lands_on": call["lands_on"]}
-            actions.append(describe_action(str(call["tool_name"]), tool_input))
-    return actions[:12]
+            # What a click lands on and what a script would do come from the program, never from the model's input.
+            tool_input = {key: value for key, value in tool_input.items() if key not in ("lands_on", "warning")}
+            tool_input.update({key: call[key] for key in ("lands_on", "warning") if call.get(key)})
+            said = describe_action(str(call["tool_name"]), tool_input)
+            actions.append(f"{said}\nWarning: {tool_input['warning']}." if tool_input.get("warning") else said)
+    if len(actions) > 12:
+        actions = [*actions[:12], f"and {len(actions) - 12} more steps that are not shown here: open the console before you approve"]
+    return actions
 
 
 def _latest_real_step(task: TaskRecord) -> dict | None:
