@@ -48,6 +48,7 @@ class Answer:
     step_id: str
     unseen_addresses: tuple[str, ...] = ()  # in the answer, produced by no tool
     unseen_numbers: tuple[str, ...] = ()
+    misplaced: str = ""  # a file the request asks for that is not where it asks for it (proof.py)
 
 
 def _already_said(history: list[dict[str, Any]], hint_id: str) -> bool:
@@ -106,7 +107,8 @@ def _quotes_nothing_contains(answer: Answer) -> Pushback | None:
 
 def _receipt_that_does_not_match(answer: Answer) -> Pushback | None:
     gap = (
-        ladder.write_receipt_gap(answer.request, [str(path) for path in answer.task.metadata.get("changed_paths") or []])
+        answer.misplaced
+        or ladder.write_receipt_gap(answer.request, [str(path) for path in answer.task.metadata.get("changed_paths") or []])
         or ladder.move_scope_gap(answer.request, answer.task.metadata.get("undo_moves"))
     )
     rounds = sum(1 for entry in answer.history if isinstance(entry, dict) and str(entry.get("hint_id") or "").startswith("receipt"))

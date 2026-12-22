@@ -610,6 +610,8 @@ async def test_code_interpreter_generation_prompt_demands_relative_paths(tmp_pat
     # otherwise the absolute path shown for reference invites copying.
     assert "current working directory" in system_prompt.lower()
     assert "never" in system_prompt.lower()
+    # A folder of the person that the objective names is another matter: "relative always" put every file asked for there into the run's folder (12/22).
+    assert "by exactly that path" in system_prompt
     # The user prompt still shows the path (useful context) but must label it
     # as reference-only rather than as something to paste into the script.
     assert "reference only" in user_prompt.lower()

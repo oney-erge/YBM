@@ -910,10 +910,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 steps_used(history) >= self.audit_min_tool_calls and not answer_copied_from_results and absence is None
                 and not (len(real_steps) <= 1 and only_receipted_writes(real_steps))
             )
+            readable = getattr(self.executor.adapters.get("filesystem.manage"), "resolve_allowed", None)
             unseen_addresses, unseen = self._values_no_tool_produced(asked, history, final_answer, answer_copied_from_results)
             # What a script can tell is wrong with the answer (answer_checks.py): the model is sent back with the reason, or the answer goes on.
             pushback = answer_checks.check_answer(answer_checks.Answer(
                 asked, history, final_answer, request_text, real_steps, step_id, tuple(unseen_addresses), tuple(unseen),
+                proof.misplaced(latest, asked.objective, readable),
             ))
             if pushback is not None:
                 history.append(pushback.entry)
@@ -952,7 +954,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                     )
                     audit_evidence = operator_audit_evidence(done_here, content_entry, raw_output)
                     if proof.changed_something(done_here) and (
-                        found := proof.facts(latest, asked.objective, getattr(self.executor.adapters.get("filesystem.manage"), "resolve_allowed", None))
+                        found := proof.facts(latest, asked.objective, readable)
                     ):
                         audit_evidence = f"{proof.HEADING}\n{found}\n\nThe steps:\n{audit_evidence}"
                     try:

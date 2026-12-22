@@ -79,3 +79,49 @@ def test_what_is_shown_is_bounded(tmp_path):
         (tmp_path / f"a rather long file name number {number}.txt").write_text("x" * 500, encoding="utf-8")
     found = _facts(tmp_path, f"Look through {tmp_path}", changed_paths=[str(path) for path in tmp_path.iterdir()])
     assert len(found) <= proof.MAX_CHARS
+
+
+def _misplaced(tmp_path, request, **metadata):
+    task = TaskRecord(objective=request, metadata={"workspace_dir": str(tmp_path / "run"), **metadata})
+    return proof.misplaced(task, request, FilesystemManageAdapter([str(tmp_path / "mine")]).resolve_allowed)
+
+
+def test_a_file_that_was_made_only_in_the_runs_own_folder_is_not_where_it_was_asked_for(tmp_path):
+    """Delivery suite, old engine (12/22): compare.csv was right and in the scratch folder of the run, and the answer named the owner's folder."""
+    for name in ("mine", "run"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "run" / "compare.csv").write_text("shop,total\nA,1\n", encoding="utf-8")
+    into, as_path = f"Make compare.csv in {tmp_path / 'mine'} with the cheapest first", f"Write the prices to {tmp_path / 'mine' / 'compare.csv'}, cheapest first"
+    for request in (into, as_path):
+        said = _misplaced(tmp_path, request, files_created=["script.py", "compare.csv"])
+        assert "compare.csv is only in" in said and str(tmp_path / "mine") in said and "script.py" not in said
+        assert "there is one in" in _facts(tmp_path, request, files_created=["compare.csv"], workspace_dir=str(tmp_path / "run"))
+    (tmp_path / "mine" / "compare.csv").write_text("shop,total\nA,1\n", encoding="utf-8")
+    for request in (into, as_path):
+        assert _misplaced(tmp_path, request, files_created=["script.py", "compare.csv"]) == ""
+
+
+def test_a_file_that_is_asked_for_nowhere_in_particular_may_stay_in_the_runs_folder(tmp_path):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run" / "compare.csv").write_text("x", encoding="utf-8")
+    assert _misplaced(tmp_path, "Make compare.csv with the prices", files_created=["compare.csv"]) == ""
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_sent_back_to_put_the_file_where_it_was_asked_for(tmp_path):
+    from agent_control.schemas import TaskStatus
+    from helpers import make_repos
+    from test_work_order import _done, _Provider, _Seen, _worker
+
+    for name in ("mine", "run"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "run" / "compare.csv").write_text("shop,total\nA,1\n", encoding="utf-8")
+    repos, audit = make_repos(tmp_path)
+    worker = _worker(repos, audit, _Seen([_done("The table is there.")], _Provider()))
+    worker.executor.adapters["filesystem.manage"] = FilesystemManageAdapter([str(tmp_path / "mine")])
+    ran = {"tool_name": "code.interpreter", "input": {"operation": "run_python"}, "status": "succeeded", "output_summary": "Created: compare.csv"}
+    task = repos.tasks.create(f"Make compare.csv in {tmp_path / 'mine'}", metadata={
+        "operator_loop": True, "operator_history": [ran], "workspace_dir": str(tmp_path / "run"), "files_created": ["compare.csv"], "work": {"pieces": [], "told": 0},
+    })
+    task = await worker.process_task(repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.RUNNING).id)
+    assert task.status == TaskStatus.RUNNING and "compare.csv is only in" in task.metadata["operator_history"][-1]["error"]
