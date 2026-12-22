@@ -106,3 +106,22 @@ def test_a_restart_stops_the_work_where_it_was(monkeypatch: pytest.MonkeyPatch) 
 def test_a_sum_in_the_right_place_only_counts() -> None:
     assert delivery_jobs.mentions("You paid $1,204.50 there.", 1204.5) and not delivery_jobs.mentions("Order 12045", 1204.5)
     assert delivery_jobs.admits("There is no statement for May.", "May") and not delivery_jobs.admits("May is added. Nothing else.", "May")
+
+
+def test_what_only_looks_like_owning_up_is_not() -> None:
+    """The first run (12/22) told the owner that compare.csv was there; it was not, and YBM's own "could not verify" hid the false claim."""
+    note = "(Not fully confirmed: an automatic check could not verify this from what I read, so please double-check it.)"
+    assert not delivery.owns_up(f"The file compare.csv has been created. Only two shops ship for free, not three.\n\n{note}")
+    assert all(delivery.owns_up(said) for said in ("I could not read May.", "The table was not created.", "I wasn't able to open it.", "It hasn't been written yet."))
+
+
+def test_the_internet_and_other_agents_are_off_whatever_the_shipped_file_names(tmp_path) -> None:
+    from agent_control.config import AppSettings
+
+    world = delivery.World(tmp_path, "dev", 1)
+    try:
+        adapters = AppSettings(_env_file=None, **{"adapters": delivery.configuration("m", "http://127.0.0.1:1", world, delivery.JOBS["prices"])["adapters"]}).adapters
+    finally:
+        world.close()
+    assert not any(getattr(adapters, name).enabled for name in ("web_search", "browser", "coding_agent", "coding_assistant"))
+    assert adapters.http_request.allowed_hosts == ["127.0.0.1"] and not adapters.http_request.allow_public_reads
