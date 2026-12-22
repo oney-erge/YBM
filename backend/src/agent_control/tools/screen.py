@@ -36,6 +36,8 @@ _dpi_ready = False
 
 #: When the assistant last used the mouse or keyboard (time.monotonic), so that its own input is not taken for the person coming back.
 LAST_ACTED: float | None = None
+#: While an action is under way, whatever input there is counts as the assistant's own.
+ACTING = False
 
 
 class WindowsScreen:
@@ -85,9 +87,17 @@ class WindowsScreen:
 
     def execute_action(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         """Do one action whose positions are already screen pixels."""
-        global LAST_ACTED
+        global LAST_ACTED, ACTING
         _dpi_aware()
-        LAST_ACTED = time.monotonic()
+        if str(action.get("type") or action.get("action") or "wait") == "wait":
+            return self._do(action, config)  # it touches nothing
+        LAST_ACTED, ACTING = time.monotonic(), True
+        try:
+            return self._do(action, config)
+        finally:
+            LAST_ACTED, ACTING = time.monotonic(), False  # a long typing is ours until it ends
+
+    def _do(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         kind = str(action.get("type") or action.get("action") or "wait")
         if kind == "wait":
             seconds = float(action.get("seconds") or config.step_delay_seconds or 1)

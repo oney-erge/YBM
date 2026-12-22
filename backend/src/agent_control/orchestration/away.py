@@ -144,6 +144,8 @@ class AwayKeeper:
 def _seconds_since_own_input() -> float | None:
     from agent_control.tools import screen
 
+    if screen.ACTING:
+        return 0.0
     return None if screen.LAST_ACTED is None else time.monotonic() - screen.LAST_ACTED
 
 
