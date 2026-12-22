@@ -440,6 +440,10 @@ adapters:
     #   blocked_imports: []
     #   require_approval_for_untrusted_run_python: false
     # A script that searches several drives needs a longer limit than the 60 seconds above, for example timeout_seconds: 300.
+    # To let it build things: write and edit files in the run's folder, run shell commands there and keep a program (a web
+    # server) running. A command runs on your computer with your rights, without the environment's secrets, and asks first
+    # unless require_approval_for_untrusted_run_python is false. Git pushes, installs and deletes keep their own switches.
+    allow_commands: false
     default_backend: "local_subprocess"
     backends:
       - "local_subprocess"

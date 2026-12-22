@@ -973,6 +973,51 @@ class CodeInterpreterHealthInput(ToolInputModel):
     operation: Literal["health"] = "health"
 
 
+class _RunFolderInput(ToolInputModel):
+    # A file's text is kept exactly: stripping it would cut the last newline and break an edit that starts with spaces.
+    model_config = ConfigDict(extra="allow", str_strip_whitespace=False, validate_assignment=True)
+
+    workspace_dir: str | None = None
+
+
+class CodeInterpreterWriteFileInput(_RunFolderInput):
+    operation: Literal["write_file"] = "write_file"
+    path: str = Field(min_length=1)
+    content: str
+
+
+class CodeInterpreterEditFileInput(_RunFolderInput):
+    operation: Literal["edit_file"] = "edit_file"
+    path: str = Field(min_length=1)
+    find: str = Field(min_length=1)
+    replace: str
+
+
+class CodeInterpreterReadFileInput(_RunFolderInput):
+    operation: Literal["read_file"] = "read_file"
+    path: str = Field(min_length=1)
+
+
+class CodeInterpreterRunCommandInput(_RunFolderInput):
+    operation: Literal["run_command"] = "run_command"
+    command: str = Field(min_length=1)
+
+
+class CodeInterpreterStartProgramInput(_RunFolderInput):
+    operation: Literal["start_program"] = "start_program"
+    command: str = Field(min_length=1)
+
+
+class CodeInterpreterProgramOutputInput(_RunFolderInput):
+    operation: Literal["program_output"] = "program_output"
+    program: str = Field(min_length=1)
+
+
+class CodeInterpreterStopProgramInput(_RunFolderInput):
+    operation: Literal["stop_program"] = "stop_program"
+    program: str = Field(min_length=1)
+
+
 class MCPClientInput(ToolInputModel):
     operation: Literal["discover", "list_tools", "call_tool", "health", "install_server"] = "list_tools"
     server: str | None = None

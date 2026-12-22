@@ -217,3 +217,15 @@ done again. A task that has checked in also goes behind one that has checked in 
 job no longer gives way to a task that only waits for an approval. The two tasks share the browser and the screen, so the long one may find another page on its next
 step. **What it replaces and deletes.** The job runner's second list of task states. Otherwise nothing yet: the old limit stays behind the default so that both can be run on the same cases, and is deleted with the old
 loop (PLAN.md section 4.3). **Measured.** Unit tests (`test_check_ins.py`). Not run live: whether a 9B task that passes 12 steps then finishes is not known.
+
+### E4.1. Building something that runs (2026-12-22)
+
+**What failed.** The assistant could run one Python script for 60 seconds and nothing else: it could not change part of a file it had written, run a build or a test
+command, or start a server and look at what it serves, so it could not make an app without a coding agent. **Home.** "What it can do": `code.interpreter` (the run's
+folder and its approval already live there), with `tools/programs.py` for what keeps running. **What it adds.** With `adapters.code_interpreter.allow_commands` (off by
+default): `write_file`, `edit_file`, `read_file`, `run_command`, `start_program`, `program_output`, `stop_program`; a command and a start ask first like running code
+does, and Full access or away mode do not answer for that. Commands get no secrets from the environment or `.env`, and so do the scripts `run_python` runs, which
+inherited all of them before. A push, an install and a delete are refused on the command's text unless their own settings allow them; this is a second line, not a
+sandbox. At most three programs run at once, and all are stopped when the worker stops. The steps are a starter skill (`skills/starter/build-a-program.md`).
+**What it replaces and deletes.** Nothing. **Measured.** Unit tests (`test_programs.py`). Not run with a model: whether a 9B builds a working app with these is not
+known, and the planned `builder` suite of 8 apps and 2 connectors is not written.
