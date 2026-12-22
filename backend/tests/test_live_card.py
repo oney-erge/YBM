@@ -158,3 +158,14 @@ async def test_a_task_with_no_bubble_is_not_reported_on_every_few_seconds(tmp_pa
         now[0] = 100.0 + seconds
         await TelegramTaskNotifier(bot, cards=cards, shown=shown, clock=lambda: now[0]).notify(task)
     assert bot.calls == [("message", "one"), ("message", "three")]
+
+
+@pytest.mark.asyncio
+async def test_a_picture_that_could_not_be_checked_is_not_sent_at_the_end_either(tmp_path, monkeypatch) -> None:
+    bot = _Bot()
+    monkeypatch.setattr("agent_control.channels.telegram_notifications.format_task_message", lambda task: "Done.")
+    task = _Task(TaskStatus.COMPLETED)
+    task.metadata["screenshot_path"] = str(_shot(tmp_path, "task_1", "1_unchecked", (4, 4)))
+    await TelegramTaskNotifier(bot).notify(task)
+    assert not [kind for kind, _ in bot.calls if kind == "photo"]
+    assert any("could not check it" in str(text) for kind, text in bot.calls if kind == "message")
