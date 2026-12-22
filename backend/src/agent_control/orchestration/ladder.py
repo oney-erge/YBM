@@ -7,8 +7,8 @@ history and knows facts. Everything here is plain code over that history, shown 
 stuck and audit checks already use), never as a change to its prompt.
 
 The rungs, in order: the tool for the job, a wider built-in search (system.inventory walks every folder it may read and says how
-much it covered), a short Python script run on this computer (code.interpreter), an offer to hand the task to Claude Code (only
-with the user's yes), and an honest "I could not". Nothing in this module runs a tool.
+much it covered), a short Python script run on this computer (code.interpreter), and an honest "I could not". Nothing in this
+module runs a tool.
 """
 
 from __future__ import annotations
@@ -27,6 +27,9 @@ from agent_control.tools.system_inventory import NOT_ANYWHERE_MARK
 CODE_TOOL = "code.interpreter"
 FILESYSTEM_TOOL = "filesystem.manage"
 INVENTORY_TOOL = "system.inventory"
+DOCUMENT_TOOL = "document.manage"
+EACH_OPERATION = "ask_each"
+_PAGE_READERS = frozenset({"http.request", "browser.open", "browser.control"})
 
 NOT_FOUND_ERROR = re.compile(
     r"does not exist|doesn't exist|not found|no such file|could not find|couldn't find|cannot find|can't find|unable to find|"
@@ -303,11 +306,38 @@ def form_hint(request: str, steps: list[dict[str, Any]], given: set[str]) -> Hin
     return None
 
 
+EACH_TEXT = (
+    "You are reading the {what} one after another, and what you read first is gone before you have read the last. If the request needs something from every one of them, run "
+    "document.manage ask_each once: source_paths is {where}, question says what to find in one of them (with every rule the person gave), columns are the columns of the "
+    "table. It reads them all, writes the table where you say, and adds up the amounts. If you need only this one, or each one says which comes next, go on as you were."
+)
+EACH_FILE_TEXT = EACH_TEXT.format(what="files of one folder", where="the folder")
+EACH_PAGE_TEXT = EACH_TEXT.format(what="pages of one website", where="the page that lists them, with linked_pages true")
+
+
+def each_hint_text(steps: list[dict[str, Any]]) -> str:
+    """What to say when three files of the same folder, or three pages of the same part of a website, were opened one by one."""
+    seen: dict[str, set[str]] = {}
+    for step in steps:
+        tool_input = step.get("input")
+        if step.get("status") != "succeeded" or not isinstance(tool_input, dict):
+            continue
+        is_page = step.get("tool_name") in _PAGE_READERS
+        place = str(tool_input.get("url") or "") if is_page else str(tool_input.get("path") or "") if _operation(step) in _CONTENT_READS else ""
+        if place:
+            around, _, name = _norm(place).rpartition("\\")
+            seen.setdefault(around, set()).add(name)
+            if len(seen[around]) >= 3:
+                return EACH_PAGE_TEXT if is_page else EACH_FILE_TEXT
+    return ""
+
+
 TALLY_TEXT = (
     "You are adding up what several files hold, and a model that adds in its head gets it wrong (4 + 5 + 6 came out as 12). Do not add or "
     "count by yourself. Run code.interpreter once: a short Python program that reads the files (os.walk covers every subfolder), works the "
     "total out and prints it, and answer with the number it printed."
 )
+TALLY_EACH_TEXT = " When the files do not all have the same layout, a program cannot find the numbers: run document.manage ask_each on the folder instead, it reads each file and adds up."
 _CONTENT_READS = frozenset({"read_file", "extract_text", "inspect_document", "describe_file"})
 
 
@@ -324,6 +354,7 @@ def next_hint(
     *,
     code_enabled: bool,
     inventory_enabled: bool = False,
+    each_enabled: bool = False,
 ) -> Hint | None:
     """The one thing worth telling the model now, or None. Each hint is given once per task."""
     if not steps:
@@ -354,8 +385,11 @@ def next_hint(
             "rest. A Python program run with code.interpreter can skip folders it cannot open.",
         )
     used_code = any(step.get("tool_name") == CODE_TOOL for step in steps)
+    each_open = each_enabled and not any(_operation(step) == EACH_OPERATION for step in steps)
     if code_enabled and not used_code and "tally" not in given and tally_hint_due(request, steps):
-        return Hint("tally", TALLY_TEXT)
+        return Hint("tally", TALLY_TEXT + (TALLY_EACH_TEXT if each_open else ""))
+    if each_open and "each" not in given and (each := each_hint_text(steps)):
+        return Hint("each", each)
     incomplete_walk = any(
         found_nothing(step)
         and ("does not prove" in str(step.get("output_summary") or "") or SEARCH_STOPPED_MARK in str(step.get("output_summary") or ""))

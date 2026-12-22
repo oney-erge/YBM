@@ -136,6 +136,13 @@ class LocalWorkspaceAdapter:
                         f" The workspace has a page at {elsewhere[0]}, but the server only serves index.html in the top folder of the "
                         "workspace, so that is not what is shown. Write the page again with the path index.html and no folder in it."
                     )
+        programs = sorted(path.relative_to(workspace_dir).as_posix() for path in workspace_dir.rglob("*.py") if "node_modules" not in path.parts)
+        if programs:
+            # Live 12/22: a server was written into the workspace and "launched" sixteen times, and nothing ever ran it.
+            launched["page_check"] = (
+                f"{launched.get('page_check') or ''} This only shows the files as they are: it does not run {programs[0]}, so a form saves nothing and an address the program "
+                "would answer is not there. A program is run by code.interpreter: write_file it there, then start_program."
+            ).strip()
         return launched
 
     def _materialize_static_app(self, request: ToolCallRequest) -> dict[str, Any]:
@@ -683,7 +690,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             provides=('workspace', 'project', 'folder', 'preview', 'scaffold', 'sandbox',),
             capability=Capability.FILESYSTEM_WRITE,
             enabled=enabled,
-            description=f"manage task workspaces under {settings.adapters.workspace.root_dir}",
+            description=f"manage task workspaces under {settings.adapters.workspace.root_dir}: write files and show a page made of files (it runs no program)",
             operations=("prepare", "write_files", "materialize_static_app", "launch_static", "web_app_preview"),
             operation_schemas={
                 "prepare": WorkspacePrepareInput,

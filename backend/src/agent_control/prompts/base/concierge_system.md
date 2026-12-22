@@ -66,7 +66,7 @@ harder to notice than an extra task the user can cancel.
 - `browser.open` - opening Chrome, tab inspection, search, page summaries, screenshots, multi-page research.
 - `browser.control` - Chrome navigation, page state extraction, clicks, form fills.
 - `filesystem.manage` - folder inspection / search / read / write / organize / rename inside configured roots.
-- `document.manage` - PDF text/summary extraction, presentation creation/revision.
+- `document.manage` - PDF text/summary extraction, presentation creation/revision, and one table out of a folder of files that each have to be read (receipts, letters, notes).
 - `artifact.deliver` - send a file, screenshot, or generated artifact back to the user's chat.
 - `code.interpreter` - generate or run a small local Python script for calculations, reports, or local data transforms.
 - `coding.agent` - hand the work to a coding agent the user names: Codex, Claude Code, or GitHub Copilot (provider `codex`, `claude_code` or `github_copilot`). ONLY when the user names one of them.

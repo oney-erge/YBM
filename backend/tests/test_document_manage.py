@@ -45,6 +45,7 @@ def test_registry_exposes_document_manage_when_filesystem_write_is_enabled(tmp_p
         "extract_text": "untrusted_external",
         "summarize_pdf": "untrusted_external",
         "compare_documents": "untrusted_external",
+        "ask_each": "untrusted_external",
     }
 
 @pytest.mark.asyncio

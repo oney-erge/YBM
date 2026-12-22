@@ -31,6 +31,7 @@ CALLERS = {
     "persona_learning.py": "agent_control.persona_learning",
     "plans/planner.py": "agent_control.plans.planner",
     "skill_learning.py": "agent_control.skill_learning",
+    "tools/ask_each.py": "agent_control.tools.ask_each",
     "tools/code_interpreter.py": "agent_control.tools.code_interpreter",
 }
 #: The classes in agent_control.schemas that a structured call asks for.

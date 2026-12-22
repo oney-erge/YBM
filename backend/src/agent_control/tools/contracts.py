@@ -179,7 +179,7 @@ class ArtifactDeliverInput(ToolInputModel):
 class DocumentManageInput(ToolInputModel):
     operation: Literal[
         "inspect_document", "extract_text", "summarize_pdf", "compare_documents", "create_presentation", "update_presentation",
-        "create_document", "create_spreadsheet",
+        "create_document", "create_spreadsheet", "ask_each",
     ] = "inspect_document"
     path: str | None = None
     artifact_id: str | None = None
@@ -192,6 +192,14 @@ class DocumentManageInput(ToolInputModel):
     # create_spreadsheet: the rows, each a list of cells (the first row is the header), and whether to add a "Total" row that sums the number columns.
     rows: list[list[str | int | float | None]] | None = Field(default=None, max_length=2000)
     total_row: bool = False
+    # ask_each: what to find in every file of the folder (or every web page) in source_paths, the columns of the table, and the order of its rows. For a web page,
+    # `linked_pages` reads the pages it links to instead of the page itself, and `link_contains` says which of them.
+    question: str | None = Field(default=None, max_length=1200)
+    columns: list[str] = Field(default_factory=list, max_length=8)
+    sort_by: str | None = None
+    descending: bool = False
+    linked_pages: bool = False
+    link_contains: str | None = None
     # create_document: the text as a list of lines, when it is easier than one string with newlines (a model often writes it that way).
     lines: list[str] | None = Field(default=None, max_length=500)
 
@@ -214,6 +222,11 @@ class DocumentManageInput(ToolInputModel):
             raise ValueError("create_document requires at least one of 'title', 'content', or 'instructions'")
         if op == "create_spreadsheet" and not (self.rows and any(self.rows)):
             raise ValueError("create_spreadsheet requires 'rows': a list of rows, each a list of cells, the first row the header")
+        if op == "ask_each":
+            if not (self.source_paths or self.path):
+                raise ValueError("ask_each requires 'source_paths': the folder (or the files) to go through")
+            if not (self.question or "").strip() or not any(column.strip() for column in self.columns):
+                raise ValueError("ask_each requires 'question' (what to find in each file) and 'columns' (the columns of the table)")
         if op == "compare_documents":
             if len(self.source_paths) < 2:
                 raise ValueError("compare_documents requires at least two source_paths")

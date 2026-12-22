@@ -36,6 +36,16 @@ def test_the_same_call_failing_the_same_way_twice_is_stuck_whatever_the_numbers_
     assert retry.stuck([_failed(), _failed(tool="web.search", error="boom")]) is None  # two different tools failing is not the same call
 
 
+def test_the_same_error_three_times_with_a_success_between_is_stuck():
+    """Live 12/22: write_file worked, the run failed with the same error, write_file worked, and so on for 130 steps."""
+    loop = [_worked(), _failed(error="blocked import: urllib")] * 3
+    assert "three times" in retry.stuck(loop)
+    assert retry.stuck(loop[:4]) is None and retry.stuck([*loop, _worked()]) is None  # twice, or a step that worked last
+    apart = [_failed(error="blocked import: urllib"), *[_worked() for _ in range(8)], *loop[:4]]
+    assert retry.stuck(apart) is None  # long ago is not a loop
+    assert retry.stuck([_failed(error="a"), _worked(), _failed(error="b"), _worked(), _failed(error="c")]) is None
+
+
 def test_two_empty_lookups_or_three_failures_or_a_sub_task_out_of_steps_are_stuck():
     assert "found nothing" in retry.stuck([_empty("a"), _empty("b")])
     assert "three steps" in retry.stuck([_failed(tool="a", error="x"), _failed(tool="b", error="y"), _failed(tool="c", error="z")])

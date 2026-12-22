@@ -77,6 +77,10 @@ def _shape(step: dict[str, Any]) -> str:
     return "".join("#" if ch.isdigit() else ch for ch in str(step.get("error") or "")[:80].lower())
 
 
+#: How many steps back the same error is looked for.
+SAME_ERROR_WITHIN = 8
+
+
 def stuck(history: list[dict[str, Any]]) -> str | None:
     """Why the task is going nowhere, from its own steps, or None. Plain code: the model is asked only after this says so."""
     steps = work_steps(history)
@@ -85,6 +89,10 @@ def stuck(history: list[dict[str, Any]]) -> str | None:
     last, before = steps[-1], steps[-2]
     if _bad(last) and _bad(before) and last.get("tool_name") == before.get("tool_name") and _shape(last) == _shape(before):
         return "the same call failed with the same error twice"
+    # The same error again and again with something harmless between (write the file, run it, write the file, run it): live 12/22, 130 steps and four minutes of it.
+    alike = [step for step in steps[-SAME_ERROR_WITHIN:] if _bad(step) and step.get("tool_name") == last.get("tool_name") and _shape(step) == _shape(last)]
+    if _bad(last) and len(alike) >= 3:
+        return "the same error came back three times"
     if ladder.found_nothing(last) and ladder.found_nothing(before):
         return "two lookups in a row found nothing"
     if len(steps) >= 3 and all(_bad(step) for step in steps[-3:]):

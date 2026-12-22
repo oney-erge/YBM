@@ -227,7 +227,11 @@ def tool_output_text(result: ToolCallResult) -> str:
         return mcp_output_text(output)
     if _looks_like_http_output(output):
         if output.get("json") is not None:
-            return json.dumps(output["json"], ensure_ascii=False, indent=2, default=str)
+            # What was counted and the status come first, and the data without the white space: a list of sixty things was cut off in the middle (live 12/22).
+            data = json.dumps(output["json"], ensure_ascii=False, separators=(",", ":"), default=str)
+            return "\n\n".join(part for part in (str(output.get("summary") or ""), data) if part)
+        if output.get("text") and not output.get("ok", True) and not output.get("page_title"):
+            return f"{output.get('summary') or ''}\n\n{output['text']}".strip()  # "busy" with no status beside it read like the answer
         if output.get("text"):
             if output.get("page_title") or "The page text starts:" in str(output.get("summary") or ""):
                 # An HTML page: what a person would read (the exact title, the visible text) comes first. The model sees only

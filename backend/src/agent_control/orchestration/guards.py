@@ -472,9 +472,11 @@ class GuardStage:
         }
         code = self.executor.tool_definitions.get(ladder.CODE_TOOL) if self.executor is not None else None
         inventory = self.executor.tool_definitions.get(ladder.INVENTORY_TOOL) if self.executor is not None else None
+        documents = self.executor.tool_definitions.get(ladder.DOCUMENT_TOOL) if self.executor is not None else None
         hint = ladder.next_hint(
             users_own_words(task), steps, given,
             code_enabled=bool(code is not None and code.enabled), inventory_enabled=bool(inventory is not None and inventory.enabled),
+            each_enabled=bool(documents is not None and documents.enabled),
         )
         if hint is not None:
             history.append({

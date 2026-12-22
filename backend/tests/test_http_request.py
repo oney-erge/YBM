@@ -365,3 +365,25 @@ async def test_redirects_stop_after_five_hops_and_other_methods_never_follow(mon
 
     await _adapter(post_handler, allowed_hosts=["www.site.org"]).execute(_get("https://www.site.org/", method="POST"))
     assert posted == ["POST"]
+
+
+def test_a_json_answer_is_counted_by_code() -> None:
+    from agent_control.tools.http_request import json_counts
+
+    orders = [{"id": n, "state": "open" if n % 3 else "shipped", "paid": n % 2 == 0, "note": f"note {n}"} for n in range(9)]
+    assert json_counts({"orders": orders, "page": 1}) == "orders 9 (state: open 6, shipped 3; paid: True 5, False 4)"
+    assert json_counts([1, 2, 3]) == "items 3"
+    assert json_counts({"a": {"b": [{"kind": "x"}, {"kind": "x"}]}}) == "b 2"  # one kind says nothing
+    assert json_counts({"name": "x"}) == "" and json_counts(None) == ""
+
+
+def test_the_status_and_the_counts_come_before_the_data() -> None:
+    from agent_control.orchestration.task_record import tool_output_text
+    from agent_control.schemas import ToolCallResult, ToolResultStatus
+
+    def said(**output) -> str:
+        return tool_output_text(ToolCallResult(request_id="r", status=ToolResultStatus.SUCCEEDED, output={"operation": "request", **output}))
+
+    text = said(status_code=200, ok=True, json={"orders": [{"id": 1}, {"id": 2}]}, text="", summary="HTTP GET x returned 200. Counted: orders 2.")
+    assert text == 'HTTP GET x returned 200. Counted: orders 2.\n\n{"orders":[{"id":1},{"id":2}]}'
+    assert said(status_code=503, ok=False, json=None, text="busy, try again", summary="HTTP GET x returned 503.") == "HTTP GET x returned 503.\n\nbusy, try again"

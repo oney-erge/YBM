@@ -773,6 +773,7 @@ def _source_content_satisfied(task: TaskRecord) -> bool:
             "inspect_document",
             "extract_text",
             "summarize_pdf",
+            "ask_each",
         }:
             return True
         if tool_name == "filesystem.manage" and operation in {

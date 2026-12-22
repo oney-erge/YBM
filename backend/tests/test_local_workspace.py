@@ -423,3 +423,19 @@ def test_a_page_somewhere_the_server_will_not_serve_is_found(tmp_path) -> None:
     (tmp_path / "node_modules" / "x").mkdir(parents=True)
     (tmp_path / "node_modules" / "x" / "doc.html").write_text("ignored")
     assert _pages_not_served(tmp_path) == ["bill/app/index.html"]
+
+
+@pytest.mark.asyncio
+async def test_a_launch_says_that_it_runs_no_program(tmp_path) -> None:
+    """Live 12/22: a web server was written into the workspace and launched sixteen times; each launch said it had worked, and nothing ever ran it."""
+    adapter = LocalWorkspaceAdapter(WorkspaceAdapterConfig(root_dir=str(tmp_path / "workspaces"), web_port_start=8890, open_browser=False))
+    workspace = tmp_path / "workspaces" / "task_program"
+    workspace.mkdir(parents=True)
+    (workspace / "index.html").write_text("<!doctype html><html><body><form><input name='what'><button>Add</button></form></body></html>", encoding="utf-8")
+    (workspace / "server.py").write_text("print('never run')", encoding="utf-8")
+    request = ToolCallRequest(
+        task_id="task_program", tool_name="workspace.manage", capability=Capability.FILESYSTEM_WRITE, input={"operation": "launch_static", "objective": "a tracker"}, timeout_seconds=30,
+    )
+    result = await adapter.execute(request)
+    _stop_process(int(result.output["server_pid"]))
+    assert "does not run server.py" in result.output["page_check"] and "start_program" in result.output["page_check"]
