@@ -96,6 +96,7 @@ from agent_control.plans.runner import PlanRunner
 from agent_control.plans.stage import StageOutcome
 from agent_control.policy.access_hints import blocked_access_hint
 from agent_control.recovery import RetryPolicy
+from agent_control.tools import programs
 from agent_control.schemas import (
     AuditEventType,
     Capability,
@@ -308,6 +309,11 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 self.runtime_refresh(self)
             except Exception:  # noqa: BLE001 - a bad config edit must never stop the worker
                 logger.exception("worker_runtime_refresh_failed")
+        # A program a task left running (a server it built) is stopped when that task is cancelled: Stop means stop.
+        for task_id in programs.owners():
+            owner = self.repositories.tasks.get(task_id)
+            if owner is None or owner.status == TaskStatus.CANCELLED:
+                programs.stop_for(task_id)
         if self.plan_runner is not None:
             try:
                 await self.plan_runner.tick()

@@ -21,7 +21,8 @@ from agent_control.storage.repositories import Repositories
 DEFAULT_GRANT_MAX_OPERATIONS = 200
 
 
-def _children(repositories: Repositories, approval: ApprovalRequest) -> list[ApprovalRequest]:
+def approval_children(repositories: Repositories, approval: ApprovalRequest) -> list[ApprovalRequest]:
+    """The approvals a batch stands for."""
     payload = approval.action_payload if isinstance(approval.action_payload, dict) else {}
     found: list[ApprovalRequest] = []
     for entry in payload.get("batch") or []:
@@ -36,14 +37,14 @@ def decide_with_children(repositories: Repositories, approval: ApprovalRequest, 
     """Decide an approval and, for a batch, every call it stands for (so none is left pending or approved by accident)."""
     if not repositories.approvals.decide_pending(approval.id, status):
         return False
-    for child in _children(repositories, approval):
+    for child in approval_children(repositories, approval):
         repositories.approvals.decide_pending(child.id, status)
     return True
 
 
 def _grant_targets(repositories: Repositories, approval: ApprovalRequest) -> list[tuple[str, ApprovalRequest]]:
     """One (tool name, approval) per distinct tool the decision covers."""
-    children = _children(repositories, approval)
+    children = approval_children(repositories, approval)
     sources = children or [approval]
     targets: dict[str, ApprovalRequest] = {}
     for source in sources:

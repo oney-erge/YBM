@@ -57,7 +57,7 @@ A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins
 
 ### Building a program
 
-With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assistant can build something that runs: it writes the files in the run's folder (under `.agent_control/code_interpreter`), runs or starts it, looks at what it does and fixes it. Each command is shown to you before it runs, unless you switched the approval for running code off. A command runs on your computer with your rights; it is not sandboxed. Secrets in the environment and in `.env` are not passed to it, and Git pushes, package installs and deletes stay behind their own settings, checked on the command's text, which is a second line and not a guarantee. The skill "Build a program or an app and try it" (in the console's starter skills) gives the model the steps.
+With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assistant can build something that runs: it writes the files in the run's folder (under `.agent_control/code_interpreter`), runs or starts it, looks at what it does and fixes it. Each command is shown to you before it runs, unless you switched the approval for running code off or set the level or access so that it does not ask. A command runs on your computer with your rights; it is not sandboxed. Secrets in the environment and in `.env` are not passed to it, and Git pushes, package installs and deletes stay behind their own settings, checked on the command's text, which is a second line and not a guarantee. The skill "Build a program or an app and try it" (in the console's starter skills) gives the model the steps.
 
 ### When a task goes wrong
 

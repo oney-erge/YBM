@@ -362,6 +362,17 @@ def describe_action(tool: str, tool_input: dict[str, Any] | None) -> str:
         prompt = " ".join(str(data.get("prompt") or "").split())
         return f"Start {name}" + (f" on: {prompt[:100]}" if prompt else "")
     if tool == "code.interpreter":
+        command, path = " ".join(str(data.get("command") or "").split())[:300], str(data.get("path") or "")
+        if operation == "run_command":
+            return f"Run this command on your computer: {command}"
+        if operation == "start_program":
+            return f"Start this on your computer and leave it running: {command}"
+        if operation in {"write_file", "edit_file"}:
+            return f"{'Write' if operation == 'write_file' else 'Change'} the file {path}".rstrip()
+        if operation == "read_file":
+            return f"Read the file {path}".rstrip()
+        if operation in {"program_output", "stop_program"}:
+            return "Read what a program printed" if operation == "program_output" else "Stop a program it started"
         return "Run a short Python script"
     if tool == "ability.acquire":
         from agent_control.tools.ability_acquire import approval_sentence
