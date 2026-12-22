@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import asyncio
 from dataclasses import dataclass, field
+from itertools import islice
 import logging
 import os
 from pathlib import Path
@@ -982,17 +983,17 @@ def _says_delete(command: str) -> bool:
 def _named_scripts(command: str, folder: Path) -> list[Path]:
     """The scripts of the run folder that a command runs: by path, as a module (`-m`), or by name from a folder further down."""
     words = _command_words(command)
-    wanted: list[str] = []
+    wanted: list[tuple[str, bool]] = []  # the name, and whether to look for it further down too (`cd sub && python s.py`)
     for position, word in enumerate(words):
-        if position and words[position - 1] == "-m":
-            wanted += [f"{word.replace('.', '/')}.py", f"{word.replace('.', '/')}/__main__.py"]
+        if position and words[position - 1] == "-m":  # a module is the folder's only where it lies; `-m http.server` is not ours
+            wanted += [(f"{word.replace('.', '/')}.py", False), (f"{word.replace('.', '/')}/__main__.py", False)]
         elif Path(word).suffix.lower() in {".py", ".pyw"} | _SHELL_SCRIPTS | _NODE_SCRIPTS:
-            wanted.append(word)
+            wanted.append((word, True))
     found: list[Path] = []
-    for name in wanted:
+    for name, deeper in wanted:
         try:
             direct = _safe_child_path(folder, name)
-            found += [direct] if direct.is_file() else list(folder.rglob(Path(name).name))[:5]
+            found += [direct] if direct.is_file() else list(islice(folder.rglob(Path(name).name), 5)) if deeper else []
         except (OSError, ValueError):
             continue
     return [path for path in dict.fromkeys(found) if path.is_file()]

@@ -120,7 +120,9 @@ class ComputerUseAdapter:
             # Looked at again just before: the screen may no longer be what it was when this was asked for or approved.
             approved = str(request.input.get("lands_on") or "")
             name, reason = self._spends(pixels, await self._look(request.task_id, True))
-            if (approved or reason) and approved != name:
+            # A click must still land on what it was asked for; for keys a changed name matters only where money is involved.
+            pointed = pixels.get("type") in ("click", "double_click", "drag")
+            if approved != name and (reason or (approved and (pointed or _money(approved)))):
                 money = f", and that spends money ({reason})" if reason else ""
                 raise RuntimeError(f"not done: what is there now is '{name}'{money}; look again and ask with operation act")
         result = await asyncio.to_thread(self.backend.execute_action, pixels, self.config)
