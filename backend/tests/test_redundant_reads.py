@@ -159,3 +159,11 @@ async def test_a_task_finishes_when_the_model_writes_done_as_a_tool(tmp_path) ->
     result = await worker.process_task(task.id)
 
     assert result.status == TaskStatus.COMPLETED and result.metadata["synthesized_answer"] == "Four."
+
+
+def test_a_plan_that_moves_nothing_is_not_made_twice() -> None:
+    plan = {"operation": "organize_plan", "root": "C:\\receipts", "strategy": "by_type"}
+    made = {"tool_name": "filesystem.manage", "input": plan, "status": "succeeded", "output_summary": "Planned 12 move(s)"}
+    assert redundant_read([made], "filesystem.manage", dict(plan)) == (1, made)
+    moved = {"tool_name": "filesystem.manage", "input": {"operation": "apply_manifest"}, "status": "succeeded"}
+    assert redundant_read([made, moved], "filesystem.manage", dict(plan)) is None  # the folder is another one now

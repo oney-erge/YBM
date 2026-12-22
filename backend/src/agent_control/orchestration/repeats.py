@@ -106,7 +106,10 @@ def already_done_summary(step_number: int, entry: dict[str, Any], *, read: bool 
 # task status are left out on purpose: asking again can be exactly what the user wants.
 _STABLE_READS: dict[str, frozenset[str]] = {
     "filesystem.manage": frozenset(
-        {"read_file", "inspect_folder", "search", "describe_folder", "find_by_description", "resolve_desktop_item", "collect_folder_snapshot"}
+        {
+            "read_file", "inspect_folder", "search", "describe_folder", "find_by_description", "resolve_desktop_item", "collect_folder_snapshot",
+            "organize_plan", "rename_plan",  # a plan moves nothing: the same plan of the same folder (live 12/22: asked for six times)
+        }
     ),
     "document.manage": frozenset({"inspect_document", "extract_text", "summarize_pdf"}),
     "knowledge.search": frozenset({"search", "list_sources"}),

@@ -915,7 +915,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # What a script can tell is wrong with the answer (answer_checks.py): the model is sent back with the reason, or the answer goes on.
             pushback = answer_checks.check_answer(answer_checks.Answer(
                 asked, history, final_answer, request_text, real_steps, step_id, tuple(unseen_addresses), tuple(unseen),
-                proof.misplaced(latest, asked.objective, readable),
+                proof.misplaced(latest, asked.objective, readable), users_own_words(latest),
             ))
             if pushback is not None:
                 history.append(pushback.entry)

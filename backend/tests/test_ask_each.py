@@ -328,3 +328,29 @@ def test_a_cell_may_be_a_bare_number() -> None:
     schema = ask_each.answer_schema(["name", "people"])["properties"]["rows"]["items"]["properties"]
     assert {"type": "number"} in schema["people"]["anyOf"]
     assert ask_each.EachAnswer.model_validate({"rows": [{"people": 5, "total": 12.5, "none": None}]}).rows == [{"people": "5", "total": "12.5", "none": ""}]
+
+
+def _listing(*names: str) -> dict:
+    shown = "\n".join([f"Found {len(names)} item(s) under C:\\letters.", "", "Entries:", *[f"- [file] {name} (125 bytes, modified 2026-12-22 22:16 UTC)" for name in names]])
+    return {"tool_name": "filesystem.manage", "input": {"operation": "inspect_folder", "root": "C:\\letters"}, "status": "succeeded", "output_summary": shown}
+
+
+def _page(html: str) -> dict:
+    return {"tool_name": "http.request", "input": {"url": "http://127.0.0.1/"}, "status": "succeeded", "output_summary": f"HTTP GET returned 200.\n\n--- page source ---\n{html}"}
+
+
+def test_a_folder_of_texts_brings_the_call_as_soon_as_it_is_listed() -> None:
+    """Live 12/22: the 9B listed 12 receipts and asked six times for a plan by type; four notes were read in one go, before the word after the third could be said."""
+    hint = _hint([_listing("a (1).txt", "b.txt", "c.eml", "table.csv")])
+    assert hint is not None and hint.id == "listed" and "these 3 files" in hint.text and "document.manage ask_each" in hint.text
+    assert _hint([_listing("a.txt", "b.txt", "c.csv", "d.xlsx", "e.png")]) is None  # tables and pictures are not read by asking
+    assert _hint([_listing("a.txt", "b.txt", "c.txt")], given={"listed"}) is None
+    assert _hint([_listing("a.txt", "b.txt", "c.txt")], each_enabled=False) is None
+
+
+def test_a_page_that_links_to_pages_of_one_kind_brings_it_too() -> None:
+    shops = "".join(f"<li><a href='/shop/{n}'>Shop {n}</a></li>" for n in range(5))
+    hint = _hint([_page(f"<nav><a href='/about'>About</a></nav><ul>{shops}</ul>")])
+    assert hint is not None and hint.id == "listed" and "links to 5 pages" in hint.text and "linked_pages true" in hint.text
+    assert _hint([_page("<a href='/about'>About</a><a href='/news'>News</a><a href='/contact'>Contact</a>")]) is None  # the menu of a site
+    assert _hint([_page("<a href='/shop/1'>one</a><a href='/shop/1'>again</a><a href='/shop/2'>two</a>")]) is None

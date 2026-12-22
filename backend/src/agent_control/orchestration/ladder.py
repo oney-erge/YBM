@@ -14,6 +14,7 @@ module runs a tool.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import Any
@@ -306,13 +307,43 @@ def form_hint(request: str, steps: list[dict[str, Any]], given: set[str]) -> Hin
     return None
 
 
-EACH_TEXT = (
-    "You are reading the {what} one after another, and what you read first is gone before you have read the last. If the request needs something from every one of them, run "
-    "document.manage ask_each once: source_paths is {where}, question says what goes into each column for one of them, what to write when the answer is no, and every rule the person gave, columns are the columns of the "
-    "table. It reads them all, writes the table where you say, and adds up the amounts. If you need only this one, or each one says which comes next, go on as you were."
+_EACH_CALL = (
+    "If the request needs something that stands inside every one of them (a date, an amount, a name, what somebody said), run document.manage ask_each once: source_paths is "
+    "{where}, question says what goes into each column for one of them, what to write when the answer is no, and every rule the person gave, columns are the columns of the "
+    "table. It reads them all, writes the table where you say, sorts it and adds up the amounts, and gives the rows with the {what} each is from. "
 )
-EACH_FILE_TEXT = EACH_TEXT.format(what="files of one folder", where="the folder")
-EACH_PAGE_TEXT = EACH_TEXT.format(what="pages of one website", where="the page that lists them, with linked_pages true")
+_EACH_FILE_CALL, _EACH_PAGE_CALL = _EACH_CALL.format(where="the folder", what="file"), _EACH_CALL.format(where="the page that lists them, with linked_pages true", what="page")
+_READING = "You are reading the {what} one after another, and what you read first is gone before you have read the last. "
+_ONLY_ONE = "If you need only this one, or each one says which comes next, go on as you were."
+EACH_FILE_TEXT = _READING.format(what="files of one folder") + _EACH_FILE_CALL + _ONLY_ONE
+EACH_PAGE_TEXT = _READING.format(what="pages of one website") + _EACH_PAGE_CALL + _ONLY_ONE
+FILES_LISTED_TEXT = (
+    "So far you have the names of these {count} files, not what is in them. " + _EACH_FILE_CALL + "Do not guess it from the names, and do not write a program that looks for "
+    "patterns in the text. If the request is only about the files themselves (names, sizes, where they are), or about one of them, go on as you were."
+)
+PAGES_LISTED_TEXT = (
+    "This page links to {count} pages of one kind, and you have not read them. " + _EACH_PAGE_CALL + "If you need only one of them, or something else on this page, go on as you were."
+)
+#: Files that people write for people: what they say has to be read. A table (.csv, .xlsx) or a program is for code.
+_WRITTEN_FOR_PEOPLE = frozenset({".txt", ".md", ".eml", ".html", ".htm", ".pdf", ".docx", ".rtf"})
+_LISTED_FILE = "- [file] "
+
+
+def listed_hint_text(step: dict[str, Any]) -> str:
+    """What to say when a step has just listed several texts, or a page that links to several pages of one kind. The way to go about it is chosen here: a small
+    model asks for all of them at once in its next step (live 12/22: four notes, five shops), and a word after the third comes too late."""
+    if step.get("status") != "succeeded":
+        return ""
+    shown = str(step.get("output_summary") or "")
+    if _operation(step) == "inspect_folder":
+        names = [line.removeprefix(_LISTED_FILE).rsplit(" (", 1)[0] for line in shown.splitlines() if line.startswith(_LISTED_FILE)]
+        texts = [name for name in names if PureWindowsPath(name).suffix.casefold() in _WRITTEN_FOR_PEOPLE]
+        return FILES_LISTED_TEXT.format(count=len(texts)) if len(texts) >= 3 else ""
+    if step.get("tool_name") in _PAGE_READERS:
+        around = Counter(link.rpartition("/")[0] for link in {piece[1:].split(piece[0], 1)[0] for piece in shown.split("href=")[1:] if piece[:1] in {"'", '"'}})
+        links = max((count for part, count in around.items() if part.strip("./")), default=0)
+        return PAGES_LISTED_TEXT.format(count=links) if links >= 3 else ""
+    return ""
 
 
 def each_hint_text(steps: list[dict[str, Any]]) -> str:
@@ -388,6 +419,8 @@ def next_hint(
     each_open = each_enabled and not any(_operation(step) == EACH_OPERATION for step in steps)
     if code_enabled and not used_code and "tally" not in given and tally_hint_due(request, steps):
         return Hint("tally", TALLY_TEXT + (TALLY_EACH_TEXT if each_open else ""))
+    if each_open and "listed" not in given and (listed := listed_hint_text(last)):
+        return Hint("listed", listed)
     if each_open and "each" not in given and (each := each_hint_text(steps)):
         return Hint("each", each)
     incomplete_walk = any(
