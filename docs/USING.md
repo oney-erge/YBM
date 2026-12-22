@@ -53,7 +53,7 @@ Projects are held, not just remembered. Ask "which projects am I working on?" an
 
 ### Long tasks
 
-A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins` above 0 in `config.yaml`, a task that is still getting somewhere is given another 12 instead, that many times, and each time a short note goes to the chat; `/stop` ends it. A task whose latest steps only failed, found nothing or repeated earlier calls ends as before. Money, approvals and the clock for one step (`limits.task_budget_seconds`) are unchanged.
+A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins` above 0 in `config.yaml`, a task that is still getting somewhere is given another 12 instead, that many times, and each time a short note goes to the chat; `/stop` ends it. A task whose latest steps only failed, found nothing or repeated earlier calls ends as before. Money, approvals and the clock for one step (`limits.task_budget_seconds`) are unchanged. A message that arrives after a task has checked in is taken first; the long task goes on after it.
 
 ### When a task goes wrong
 

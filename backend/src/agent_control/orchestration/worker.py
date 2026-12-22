@@ -353,8 +353,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             await self._maybe_learn_preference(processed)
             await self._maybe_learn_skill(processed)
             # Once the task is terminal, drop the claim so it can't be
-            # accidentally re-claimed by a stale lookup. Best-effort.
-            if processed.status in {
+            # accidentally re-claimed by a stale lookup. Best-effort. A task that
+            # has checked in may wait while a newer one runs, and a claim left to
+            # expire meanwhile would read as an interrupted run.
+            if processed.metadata.get("check_ins") or processed.status in {
                 TaskStatus.COMPLETED,
                 TaskStatus.FAILED,
                 TaskStatus.BLOCKED,

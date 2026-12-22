@@ -33,9 +33,8 @@ SendFile = Callable[[dict[str, str], str, str], Awaitable[None]]
 class DeliveryUnavailable(RuntimeError):
     """No send was attempted because the destination is unavailable."""
 
-#: A task in one of these states is the person waiting: jobs give way.
-_ACTIVE = [TaskStatus.RECEIVED, TaskStatus.INTERPRETING, TaskStatus.RUNNING, TaskStatus.RETRYING, TaskStatus.AWAITING_APPROVAL]
-#: A task being worked on keeps the computer awake too (jobs/awake.py); one waiting for the person does not, since that wait can last hours.
+#: A task being worked on: the person is waiting, so jobs give way, and it keeps the computer awake (jobs/awake.py). A task that waits for
+#: the person (an approval, an answer) does neither, since that wait can last hours.
 _WORKING = [TaskStatus.RECEIVED, TaskStatus.INTERPRETING, TaskStatus.RUNNING, TaskStatus.RETRYING]
 UNIT_SECONDS = 240.0  # a unit that takes longer than this is counted as failed: a model that hangs must not stop the worker taking tasks
 MAX_ERRORS_IN_A_ROW = 8
@@ -89,7 +88,7 @@ class JobRunner:
             # Live 11/20: the laptop went into connected standby mid-task (a plan revision waited 27 minutes, an answer 7), and its standby drops the network.
             long_job = any(job.kind != "watch" for job in self.repositories.jobs.list(statuses=[JobStatus.RUNNING], limit=20))
             self.awake.want(long_job or bool(self.repositories.tasks.list_by_statuses(_WORKING, limit=1)))
-        if self._unit_lock.locked() or self.repositories.tasks.list_by_statuses(_ACTIVE, limit=1):
+        if self._unit_lock.locked() or self.repositories.tasks.list_by_statuses(_WORKING, limit=1):
             return 0
         # The worker runs max_parallel_tasks loops, each calling tick(). Without this, two of them read the same saved state and did the same unit
         # twice: live on 11/14 a section was written twice and the report and its closing message were sent twice, ten seconds apart.

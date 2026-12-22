@@ -78,6 +78,28 @@ async def test_the_number_of_check_ins_is_bounded(tmp_path) -> None:
     assert len(calls) == 6 and len(phone.lines) == 1
 
 
+@pytest.mark.asyncio
+async def test_a_newer_task_goes_ahead_of_one_that_has_checked_in(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    long_task = repos.tasks.create("read all of it")
+    worker = TaskWorker(
+        repos, audit, executor=_executor(_settings(), audit, repos),
+        operator=QueueOperator([_call("part 0"), _call("part 1"), _call("part 2"),
+                                OperatorDecision(action=OperatorAction.DONE, final_answer="Hello."), _call("part 3")]),
+        operator_max_steps=3, operator_check_ins=5,
+    )
+    for _ in range(4):  # three calls, then the check-in
+        await worker.process_next()
+    question = repos.tasks.create("say hello")
+
+    first = await worker.process_next()  # the newer task, not the long one
+    assert first.id == question.id and first.status == TaskStatus.COMPLETED
+
+    again = await worker.process_next()
+    assert again.id == long_task.id and again.status == TaskStatus.RUNNING
+    assert not [e for e in repos.audit.list_for_task(long_task.id) if "interrupted" in str(e.payload.get("error", ""))]
+
+
 def test_only_a_new_call_that_worked_counts_as_getting_somewhere() -> None:
     step = {"tool_name": "web.search", "input": {"query": "a"}, "status": "succeeded", "output_summary": "one result"}
     other = {**step, "input": {"query": "b"}}

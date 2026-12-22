@@ -213,5 +213,7 @@ has no approval at each step until E3. **What it replaces and deletes.** Nothing
 **Home.** "After a failure": `orchestration/retry.py` says whether the latest window of steps got somewhere (a call that had not worked before worked and found
 something); the worker's step gate asks it before it ends a task. **What it adds.** `operator.check_ins` (default 0): how many times a task at the limit gets another
 `max_steps`, with a note in the chat. The note lists the calls that already worked, and stays in the model's view when the history is cut, so the first steps are not
-done again. **What it replaces and deletes.** Nothing yet: the old limit stays behind the default so that both can be run on the same cases, and is deleted with the old
+done again. A task that has checked in also goes behind one that has checked in less, between steps, so a newer request does not wait for long work; and a
+job no longer gives way to a task that only waits for an approval. The two tasks share the browser and the screen, so the long one may find another page on its next
+step. **What it replaces and deletes.** The job runner's second list of task states. Otherwise nothing yet: the old limit stays behind the default so that both can be run on the same cases, and is deleted with the old
 loop (PLAN.md section 4.3). **Measured.** Unit tests (`test_check_ins.py`). Not run live: whether a 9B task that passes 12 steps then finishes is not known.
