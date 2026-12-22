@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from agent_control.config import ComputerUseAdapterConfig
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest
 from agent_control.tools import screen
+from agent_control.channels.live_card import newest_picture
 from agent_control.tools.computer_use import ComputerUseAdapter
 
 TWO_MONITORS = [{"index": 0, "left": -1920, "top": 0, "width": 4480, "height": 1440}]
@@ -188,3 +189,69 @@ async def test_one_action_says_what_it_changed_when_both_pictures_are_taken_at_o
     result = await ComputerUseAdapter(config, backend=Switch()).execute(request)
     assert result.output["final_summary"].endswith("After it, the screen changed around (150, 120).")
 
+
+@pytest.mark.asyncio
+async def test_a_goal_stops_before_a_click_that_spends_money(tmp_path) -> None:
+    class Shop(_Desk):
+        def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+            return {**super().observe(screenshot_path, include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements),
+                    "ui_tree": [_element("Place your order", 100, 100, 200, 140)]}
+
+    for click in ({"type": "click", "element": 1}, {"type": "click", "x": 150, "y": 120}):
+        desk = Shop()
+        output = await _work(tmp_path, desk, _Says({"action": click}))
+        assert desk.actions == [] and "needs your yes" in output["final_summary"]
+
+
+@pytest.mark.asyncio
+async def test_pressing_an_order_button_by_its_number_is_judged_by_its_name(tmp_path) -> None:
+    from agent_control.orchestration.autonomy import payment_reason
+
+    class Shop(_Desk):
+        def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+            return {**super().observe(screenshot_path, include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements),
+                    "ui_tree": [_element("Place your order", 100, 100, 200, 140)]}
+
+    desk = Shop()
+    adapter = ComputerUseAdapter(ComputerUseAdapterConfig(enabled=True, screenshot_dir=str(tmp_path / "shots"), step_delay_seconds=0), backend=desk)
+
+    def request(**action) -> ToolCallRequest:
+        return ToolCallRequest(task_id="t", tool_name="computer.use", capability=Capability.DESKTOP_CONTROL, risk_level=RiskLevel.CRITICAL,
+                               input={"operation": "act", "action": action})
+
+    unseen = await adapter.execute(request(type="click", element=1))  # nothing looked at yet, so no approval could have named the button
+    assert unseen.status.value == "failed" and desk.actions == []
+
+    asked = request(type="click", element=1)
+    assert payment_reason(asked) is None
+    named = adapter.lands_on(asked)
+    assert named == "Place your order"
+    approved = asked.model_copy(update={"input": {**asked.input, "lands_on": named}})
+    assert "place your order" in payment_reason(approved)
+    assert (await adapter.execute(approved)).status.value == "succeeded" and len(desk.actions) == 1
+
+
+def test_a_picture_is_covered_before_it_has_its_name_and_is_kept_home_when_the_boxes_cannot_be_read(tmp_path, monkeypatch) -> None:
+    from PIL import Image
+
+    def capture(path):
+        Image.new("RGB", (100, 100), "white").save(path, format="PNG")
+        assert not list(tmp_path.glob(f"{path.name[:2]}_*.png"))  # nothing the live card could send yet
+        return [{"index": 0, "left": 0, "top": 0, "width": 100, "height": 100}]
+
+    monkeypatch.setattr(screen, "_capture", capture)
+    monkeypatch.setattr(screen, "_dpi_aware", lambda: None)
+    monkeypatch.setattr(screen, "_windows", lambda: (["Sign in"], "Sign in", 1))
+    monkeypatch.setattr(screen, "_elements", lambda *args: ([], [{"left": 10, "top": 10, "right": 50, "bottom": 30}]))
+    monkeypatch.setattr(screen.WindowsScreen, "cursor", lambda self: None)
+    shown = screen.WindowsScreen().observe(tmp_path / "t1_a.png", include_ui_tree=True, max_ui_elements=10)
+    with Image.open(shown["screenshot_path"]) as picture:
+        assert picture.getpixel((20, 20)) == (0, 0, 0)
+    assert newest_picture("t1", [tmp_path]) == tmp_path / "t1_a.png"
+
+    def unreadable(*args):
+        raise OSError("no controls")
+
+    monkeypatch.setattr(screen, "_elements", unreadable)
+    shown = screen.WindowsScreen().observe(tmp_path / "t2_a.png", include_ui_tree=True, max_ui_elements=10)
+    assert shown["screenshot_path"].endswith("t2_a_unchecked.png") and newest_picture("t2", [tmp_path]) is None

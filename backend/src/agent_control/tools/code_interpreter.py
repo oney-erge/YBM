@@ -497,6 +497,7 @@ class CodeInterpreterAdapter:
         workspace = self._workspace(request)
         workspace.mkdir(parents=True, exist_ok=True)
         returncode, stdout, script_path = 0, "", None
+        before = _file_snapshot(workspace, max_files=self.config.max_files_listed)
         if operation in {"write_file", "edit_file", "read_file"}:
             target = _safe_child_path(workspace, str(request.input["path"]))
             name = str(target.relative_to(workspace))
@@ -519,7 +520,7 @@ class CodeInterpreterAdapter:
         elif operation in {"run_command", "start_program"}:
             command = str(request.input["command"])
             refused = programs.refusal(command, may_push=self.may_push, may_install=bool(self.installable))
-            if refused is None and not self.config.allow_file_deletion and _SHELL_DELETE.search(command):
+            if refused is None and not self.config.allow_file_deletion and command_deletes_files(command, workspace):
                 refused = "deleting files is switched off, so this command was not run; move them instead"
             if refused:
                 raise ValueError(refused)
@@ -529,21 +530,25 @@ class CodeInterpreterAdapter:
                 returncode, stdout = result.returncode, (result.stdout + result.stderr)[-self.config.max_output_chars :]
                 summary = f"The command ended with exit code {returncode}.\n{stdout[-_TAIL_SHOWN:]}"
             else:
-                key, program = programs.start(command, workspace)
+                key, program = programs.start(command, workspace, request.task_id or "")
                 await asyncio.sleep(3)  # long enough for a server to say where it listens, or to fail
                 returncode, stdout = program.process.poll() or 0, program.tail()
                 state = "is running" if program.process.poll() is None else f"ended with exit code {returncode}"
                 summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
         else:
             key = str(request.input["program"])
-            program = programs.stop(key) if operation == "stop_program" else programs.get(key)
+            program = programs.stop(key, workspace) if operation == "stop_program" else programs.get(key, workspace)
             code = program.process.poll()
             stdout = program.tail()
             state = "was stopped" if operation == "stop_program" else "is running" if code is None else f"ended with exit code {code}"
             summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
+        after = _file_snapshot(workspace, max_files=self.config.max_files_listed)
         return {
             "workspace_dir": str(workspace), "script_path": script_path, "stdout": stdout, "stderr": "", "returncode": returncode,
             "summary": summary, "generated": False, "backend": None, "execution_profile": "build", "sandboxed": False,
+            # What the step made or changed is the record an answer's "I wrote it" is checked against.
+            "files_created": sorted(set(after) - set(before)),
+            "files_modified": sorted(name for name in set(after) & set(before) if after[name] != before[name]),
         }
 
     def _inspect_state(self, request: ToolCallRequest) -> dict[str, Any]:
@@ -920,7 +925,27 @@ class CodeInterpreterAdapter:
 _DELETING_METHODS = frozenset({"unlink", "rmtree", "rmdir", "removedirs", "send2trash", "trash"})
 _DELETING_MODULE_NAMES = {"os": {"remove", "unlink", "rmdir", "removedirs"}, "shutil": {"rmtree"}, "pathlib": set()}
 _SHELL_CALLS = frozenset({"run", "call", "Popen", "check_call", "check_output", "system", "popen"})
-_SHELL_DELETE = re.compile(r"(?:^|[\s;&|(])(?:rm|del|erase|rd|rmdir|Remove-Item|ri)(?=[\s;&|)]|$)", re.IGNORECASE)
+#: A quote counts as a space: `cmd /c "del x"` and `powershell -Command "Remove-Item x"` delete like the bare command.
+_SHELL_DELETE = re.compile(r"""(?:^|[\s;&|({"'])(?:rm|del|erase|rd|rmdir|Remove-Item|ri)(?=[\s;&|)}"']|$)""", re.IGNORECASE)
+_PYTHON_INLINE = re.compile(r"""\s-c\s+(?:"((?:\\.|[^"\\])*)"|'([^']*)')""")
+_PYTHON_FILE = re.compile(r"""[^\s"'|;&<>]+\.py\b""")
+
+
+def command_deletes_files(command: str, folder: Path | None = None) -> bool:
+    """Whether a command deletes files: in its own words, in Python given with -c, or in a script of the run folder that it names.
+    A second line, not a sandbox: a program can delete in ways nobody can read from its command."""
+    if _SHELL_DELETE.search(command):
+        return True
+    if any(script_deletes_files(double.replace('\\"', '"') or single) for double, single in _PYTHON_INLINE.findall(command)):
+        return True
+    for named in _PYTHON_FILE.findall(command) if folder else ():
+        try:
+            script = _safe_child_path(folder, named)
+            if script.is_file() and script_deletes_files(script.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def script_deletes_files(code: str) -> list[str]:
@@ -1238,12 +1263,21 @@ async def _run_command(args: list[str] | str, *, cwd: Path, timeout: int) -> Pro
         creationflags=creationflags,
         start_new_session=start_new_session,
     )
+    group = programs.Group(process.pid)
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError as exc:
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        group.kill()
         await _terminate_process_tree(process)
-        await process.communicate()
+        try:
+            await asyncio.wait_for(process.communicate(), timeout=10)
+        except asyncio.TimeoutError:
+            logger.warning("a stopped command still holds its output: %s", process.pid)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise TimeoutError from exc
+    finally:
+        group.close()
     duration = time.perf_counter() - started
     return ProcessExecutionResult(
         returncode=process.returncode or 0,
@@ -1643,7 +1677,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             risk_resolver=lambda value: (
                 RiskLevel.CRITICAL
                 if settings.adapters.code_interpreter.allow_file_deletion
-                and (script_deletes_files(str(value.get("code") or "")) or _SHELL_DELETE.search(str(value.get("command") or "")))
+                and (script_deletes_files(str(value.get("code") or "")) or command_deletes_files(str(value.get("command") or "")))
                 else _CODE_OPERATION_RISKS.get(str(value.get("operation") or "run_python"), RiskLevel.HIGH)
             ),
             operation_risks={

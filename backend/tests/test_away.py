@@ -9,6 +9,7 @@ import pytest
 from agent_control.config import AppSettings, CapabilityPolicy, TelegramConfig
 from agent_control.jobs.awake import ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, KeepAwake
 from agent_control.orchestration import away
+from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of, grants_itself, may_ask_to_hand_over
 from agent_control.orchestration.executor import StaticToolAdapter, ToolExecutor
 from agent_control.policy import PolicyEngine
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest, ToolResultStatus, utc_now
@@ -108,3 +109,12 @@ def test_slash_away_and_slash_back(tmp_path, monkeypatch) -> None:
     assert send("/back").startswith("Away mode is off")
     assert away.current(CHAT) is None and send("/back") == "Away mode was not on."
     assert send("/away soon") == "Say how many hours, for example /away 6."
+
+
+def test_away_stops_questions_and_approves_nothing_outside_the_chosen_groups() -> None:
+    call = ToolCallRequest(task_id="t", tool_name="filesystem", capability=Capability.FILESYSTEM_WRITE, risk_level=RiskLevel.HIGH, input={"operation": "write"})
+    away_now = {"initiative_level": 2, "away": True}
+    assert autonomy_of(away_now) == AUTONOMOUS and not may_ask_to_hand_over(away_now)
+    assert not grants_itself(away_now, call)
+    assert autonomy_of({**away_now, "away": False}) == 2  # after /back the task asks again
+    assert grants_itself({"initiative_level": 3, "away": False}, call)

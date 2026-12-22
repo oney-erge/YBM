@@ -1,7 +1,7 @@
 """Away mode: for some hours the assistant does not stop to ask, keeps the computer awake, and asks again when the time is up or the person returns.
 
 It changes no setting. While it is on for a chat:
-- a new task from that chat runs at the autonomous level (worker.py);
+- a task from that chat does not stop to ask a question (worker.py). It approves nothing more because of that;
 - the access groups chosen in `channels.telegram.away_groups` are used without an approval, critical calls included (executor.py);
 - the computer and its screen are kept awake, so that it does not lock itself (`AwayKeeper`).
 Policy still decides what is allowed at all, money still waits, and an operation that always asks still asks. The state is one small file, written by the
@@ -144,6 +144,8 @@ class AwayKeeper:
 def _seconds_since_own_input() -> float | None:
     from agent_control.tools import screen
 
+    if screen.ACTING:
+        return 0.0
     return None if screen.LAST_ACTED is None else time.monotonic() - screen.LAST_ACTED
 
 

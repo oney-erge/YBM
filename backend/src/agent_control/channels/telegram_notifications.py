@@ -70,6 +70,8 @@ def _options_keyboard(task: TaskRecord) -> dict[str, Any] | None:
 #: Telegram allows an edit about once a second per chat; two seconds keeps well inside that and is
 #: still quicker than anyone reads.
 PROGRESS_EDIT_INTERVAL_SECONDS = 2.0
+#: A task with no bubble to change gets a new message each time it is reported on, and with a live card that is every few seconds.
+PROGRESS_MESSAGE_INTERVAL_SECONDS = 25.0
 _PROGRESS_STATUSES = {TaskStatus.RUNNING, TaskStatus.RETRYING}
 _FINISHED_STATUSES = {TaskStatus.COMPLETED, TaskStatus.BLOCKED, TaskStatus.FAILED, TaskStatus.CANCELLED}
 
@@ -114,6 +116,11 @@ class TelegramTaskNotifier:
             # Progress is one bubble that changes, not a new message per step.
             await self._edit_progress(chat_id, anchor, task.id, message_text)
             return
+        if task.status in _PROGRESS_STATUSES and self.cards is not None:
+            now, last = self._clock(), self._progress_shown.get(task.id)
+            if last is not None and (last[1] == message_text or now - last[0] < PROGRESS_MESSAGE_INTERVAL_SECONDS):
+                return
+            self._progress_shown[task.id] = (now, message_text)
 
         reply_markup = (
             self._pending_approval_keyboard(task) or _claude_code_offer_keyboard(task) or _options_keyboard(task) or _undo_keyboard(task)

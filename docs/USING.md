@@ -57,7 +57,7 @@ A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins
 
 ### Building a program
 
-With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assistant can build something that runs: it writes the files in the run's folder (under `.agent_control/code_interpreter`), runs or starts it, looks at what it does and fixes it. Each command is shown to you before it runs, unless you switched the approval for running code off. A command runs on your computer with your rights; it is not sandboxed. Secrets in the environment and in `.env` are not passed to it, and Git pushes, package installs and deletes stay behind their own settings, checked on the command's text, which is a second line and not a guarantee. The skill "Build a program or an app and try it" (in the console's starter skills) gives the model the steps.
+With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assistant can build something that runs: it writes the files in the run's folder (under `.agent_control/code_interpreter`), runs or starts it, looks at what it does and fixes it. Each command is shown to you before it runs, unless you switched the approval for running code off or set the level or access so that it does not ask. A command runs on your computer with your rights; it is not sandboxed. Secrets in the environment and in `.env` are not passed to it, and Git pushes, package installs and deletes stay behind their own settings, checked on the command's text, which is a second line and not a guarantee. The skill "Build a program or an app and try it" (in the console's starter skills) gives the model the steps.
 
 ### When a task goes wrong
 
@@ -201,11 +201,11 @@ Telegram adds real channel intake. You need a BotFather token and your Telegram 
 4. Send `what tasks are running right now?` to your bot, then `/tasks`.
 5. Confirm the reply comes back in the same chat and **Tasks** shows the task completing.
 
-**The live card.** With `channels.telegram.live_card: true`, a task that uses the screen or a browser shows one message with a picture of what it is looking at, changed while it works, with Pause and Stop under it. It does not make the phone buzz, and it goes away when the answer arrives. Password fields are blacked out on the desktop. The pictures pass through Telegram's servers, and a chat with a bot is not end-to-end encrypted, so it is off until you turn it on.
+**The live card.** With `channels.telegram.live_card: true`, a task that uses the screen or a browser shows one message with a picture of what it is looking at, changed while it works, with Pause and Stop under it. It does not make the phone buzz, and it goes away when the answer arrives. Password boxes of the window in front are blacked out before the picture can be sent; if the window's controls cannot be read, the desktop picture is not sent at all. The pictures pass through Telegram's servers, and a chat with a bot is not end-to-end encrypted, so it is off until you turn it on.
 
 **Away mode.** `/away` (or `/away 6` for six hours) is for work that should not stop while you are out. Until the time is up, you send `/back`, or you use the computer's mouse or keyboard again:
 
-- new tasks from that chat run at level 3, so they do not stop to ask you a question;
+- tasks from that chat do not stop to ask you a question. This alone approves nothing;
 - the access groups listed in `channels.telegram.away_groups` are used without an approval, critical actions included. Choose them once, for example `[browser, desktop_control]`. With the list empty, actions that need an approval still wait for you;
 - the computer and its screen are kept awake, so it does not lock itself. Anybody at the keyboard can use it in that time.
 

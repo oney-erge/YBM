@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
 from agent_control.config import AppSettings, CapabilityPolicy, CodeInterpreterAdapterConfig
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest, ToolResultStatus
 from agent_control.tools import programs
-from agent_control.tools.code_interpreter import BUILD_OPERATIONS, CodeInterpreterAdapter
+from agent_control.tools.code_interpreter import BUILD_OPERATIONS, CodeInterpreterAdapter, command_deletes_files
 from agent_control.tools.registry import build_tool_registry
 
 PYTHON = f'"{sys.executable}"'
@@ -131,3 +133,47 @@ async def test_the_model_is_told_the_name_of_a_program_and_reads_a_long_file_a_p
         assert f"Program {name} " in started.output["terminal_output"][0]["content"]
     finally:
         await _step(adapter, "stop_program", program=name)
+
+
+@pytest.mark.parametrize("command", [
+    'cmd /c "del report.txt"', 'powershell -Command "Remove-Item report.txt"', "bash -c 'rm -rf build'",
+    f"{PYTHON} -c \"import os; os.remove('report.txt')\"", f"{PYTHON} tidy.py",
+])
+def test_a_delete_is_seen_through_quotes_and_scripts(tmp_path, command) -> None:
+    (tmp_path / "tidy.py").write_text("import shutil\nshutil.rmtree('build')\n", encoding="utf-8")
+    assert command_deletes_files(command, tmp_path)
+    assert not command_deletes_files(f"{PYTHON} -c \"print(1)\"", tmp_path) and not command_deletes_files("npm run build", tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_written_file_counts_as_a_write_and_a_command_past_its_time_is_stopped_with_its_children(tmp_path) -> None:
+    adapter = _adapter(tmp_path)
+    written = await _step(adapter, "write_file", path="slow.py", content="import time\ntime.sleep(60)\n")
+    assert written.output["files_created"] == ["slow.py"]
+    began = time.monotonic()
+    result = await _step(adapter, "run_command", command=f"{PYTHON} slow.py", timeout_seconds=2)
+    assert result.status == ToolResultStatus.TIMEOUT and time.monotonic() - began < 30
+
+    # A child left behind by a command does not outlive it, so it never gets to write its file.
+    await _step(adapter, "write_file", path="late.py", content="import time\ntime.sleep(3)\nopen('late.txt', 'w').write('x')\n")
+    child = f"start /b {PYTHON} late.py" if sys.platform == "win32" else f"{PYTHON} late.py >/dev/null 2>&1 &"
+    result = await _step(adapter, "run_command", command=child, timeout_seconds=30)
+    time.sleep(6)
+    assert result.status == ToolResultStatus.SUCCEEDED and not (Path(result.output["workspace_dir"]) / "late.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_kept_program_belongs_to_its_run_and_stops_with_its_task(tmp_path) -> None:
+    adapter = _adapter(tmp_path)
+    await _step(adapter, "write_file", path="slow.py", content="import time\ntime.sleep(60)\n")
+    started = await _step(adapter, "start_program", command=f"{PYTHON} slow.py")
+    name = started.output["summary"].split()[1]
+    other = ToolCallRequest(
+        task_id="task_other", tool_name="code.interpreter", capability=Capability.TERMINAL_RUN, risk_level=RiskLevel.HIGH,
+        input={"operation": "stop_program", "program": name},
+    )
+    assert (await adapter.execute(other)).status == ToolResultStatus.FAILED
+    program = programs.get(name)
+    assert programs.owners() == {"task_build"}
+    programs.stop_for("task_build")
+    assert program.process.poll() is not None and programs.owners() == set()

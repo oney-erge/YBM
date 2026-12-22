@@ -8,6 +8,8 @@ owner before it runs.
 from __future__ import annotations
 
 import atexit
+import ctypes
+from ctypes import wintypes
 import itertools
 import logging
 import os
@@ -53,6 +55,65 @@ def refusal(command: str, *, may_push: bool, may_install: bool) -> str | None:
     return None
 
 
+class Group:
+    """A program and everything it starts, stopped together, also after the first one has ended. On Windows that takes a job object:
+    `taskkill /T` follows parents, and a child started with `start /b` outlives its parent."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self._job = _job_of(pid) if sys.platform == "win32" else None
+
+    def kill(self) -> None:
+        if self._job:
+            ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(self._job), 1)
+        else:
+            kill_tree(self.pid)
+
+    def close(self) -> None:
+        """Whatever of the group still runs ends here."""
+        if self._job:
+            ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(self._job))
+            self._job = None
+        elif sys.platform != "win32":
+            kill_tree(self.pid)
+
+
+def _job_of(pid: int) -> int | None:
+    """A job holding this process and its later children, which ends them when it is closed; None where one cannot be made."""
+    class Basic(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t), ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("Io", ctypes.c_uint64 * 6), ("Memory", ctypes.c_size_t * 4)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = Extended()
+    limits.Basic.LimitFlags = 0x2000  # kill everything when the job is closed, also if this process dies
+    process = kernel.OpenProcess(0x0101, False, pid)  # set quota and terminate
+    made = bool(
+        process
+        and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        and kernel.AssignProcessToJobObject(job, process)
+    )
+    if process:
+        kernel.CloseHandle(process)
+    if not made:
+        kernel.CloseHandle(job)
+        return None
+    return job
+
+
 def kill_tree(pid: int) -> None:
     """Stop a program and everything it started."""
     try:
@@ -69,6 +130,10 @@ class Program:
     process: subprocess.Popen
     command: str
     log: Path
+    #: The run folder it was started in, and the task that started it: another run does not see it.
+    folder: Path
+    task_id: str
+    group: Group
 
     def tail(self) -> str:
         try:
@@ -82,8 +147,12 @@ _RUNNING: dict[str, Program] = {}
 _numbers = itertools.count(1)
 
 
-def start(command: str, cwd: Path) -> tuple[str, Program]:
-    """Start a command that keeps running (a server), with what it prints going to a file. The oldest is stopped when a fourth starts."""
+def start(command: str, cwd: Path, task_id: str = "") -> tuple[str, Program]:
+    """Start a command that keeps running (a server), with what it prints going to a file. When a fourth starts, one that has ended
+    makes room, or else the oldest is stopped."""
+    for name, running in list(_RUNNING.items()):
+        if len(_RUNNING) >= MAX_RUNNING and running.process.poll() is not None:
+            stop(name)
     while len(_RUNNING) >= MAX_RUNNING:
         stop(next(iter(_RUNNING)))
     name = f"p{next(_numbers)}"
@@ -94,28 +163,41 @@ def start(command: str, cwd: Path) -> tuple[str, Program]:
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
             start_new_session=sys.platform != "win32",
         )
-    _RUNNING[name] = Program(process, command, log)
+    _RUNNING[name] = Program(process, command, log, cwd, task_id, Group(process.pid))
     return name, _RUNNING[name]
 
 
-def get(name: str) -> Program:
-    program = _RUNNING.get(name)
+def get(name: str, folder: Path | None = None) -> Program:
+    """The program by its name; with a run folder, only one started there."""
+    mine = {key: value for key, value in _RUNNING.items() if folder is None or value.folder == folder}
+    program = mine.get(name)
     if program is None:
-        running = ", ".join(f"{key} ({value.command[:40]})" for key, value in _RUNNING.items()) or "none"
+        running = ", ".join(f"{key} ({value.command[:40]})" for key, value in mine.items()) or "none"
         raise ValueError(f"no program {name}; running: {running}")
     return program
 
 
-def stop(name: str) -> Program:
-    program = get(name)
-    if program.process.poll() is None:
-        kill_tree(program.process.pid)
-        try:
-            program.process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            logger.warning("program %s did not stop", name)
+def stop(name: str, folder: Path | None = None) -> Program:
+    program = get(name, folder)
+    program.group.kill()
+    try:
+        program.process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        logger.warning("program %s did not stop", name)
+    program.group.close()
     _RUNNING.pop(name, None)
     return program
+
+
+def owners() -> set[str]:
+    """The tasks that have a program kept."""
+    return {program.task_id for program in _RUNNING.values() if program.task_id}
+
+
+def stop_for(task_id: str) -> None:
+    for name, program in list(_RUNNING.items()):
+        if program.task_id == task_id:
+            stop(name)
 
 
 @atexit.register

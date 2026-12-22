@@ -96,6 +96,7 @@ from agent_control.plans.runner import PlanRunner
 from agent_control.plans.stage import StageOutcome
 from agent_control.policy.access_hints import blocked_access_hint
 from agent_control.recovery import RetryPolicy
+from agent_control.tools import programs
 from agent_control.schemas import (
     AuditEventType,
     Capability,
@@ -308,6 +309,11 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 self.runtime_refresh(self)
             except Exception:  # noqa: BLE001 - a bad config edit must never stop the worker
                 logger.exception("worker_runtime_refresh_failed")
+        # A program a task left running (a server it built) is stopped when that task is cancelled: Stop means stop.
+        for task_id in programs.owners():
+            owner = self.repositories.tasks.get(task_id)
+            if owner is None or owner.status == TaskStatus.CANCELLED:
+                programs.stop_for(task_id)
         if self.plan_runner is not None:
             try:
                 await self.plan_runner.tick()
@@ -598,10 +604,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
 
         history: list[dict[str, Any]] = list(latest.metadata.get("operator_history") or [])
         if "initiative_level" not in latest.metadata:
-            # A task started while the person is away runs without stopping to ask (orchestration/away.py).
-            chat = str(latest.metadata.get("source_chat_id") or "")
-            level = AUTONOMOUS if chat and away.current(chat) is not None else self.initiative_level
-            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "initiative_level": level})
+            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "initiative_level": self.initiative_level})
+        # Read again every time: away mode can start or end while a task runs, and it must not stay with the task after /back.
+        chat = str(latest.metadata.get("source_chat_id") or "")
+        is_away = bool(chat) and away.current(chat) is not None
+        if is_away != bool(latest.metadata.get("away")):
+            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "away": is_away})
         # A task is RUNNING while this loop works on it. It is not yet when the loop starts, and it is not again after a question was
         # answered (clarification.resume_clarifying_task puts it back to RECEIVED, with the loop flag still set): a call is only
         # admitted for a RUNNING task, so the first call after an answer was never run and the model was asked again, every poll.

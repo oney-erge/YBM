@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
+from agent_control.approval_actions import approval_children
 from agent_control.egress import extract_egress_hosts, record_egress
 from agent_control.orchestration import away
 from agent_control.orchestration.autonomy import grants_itself, payment_reason
@@ -64,6 +65,10 @@ class ToolExecutor:
 
     async def execute(self, request: ToolCallRequest, approval_id: str | None = None) -> ToolCallResult:
         request, validation_error = self._validated_request(request)
+        # What a click lands on is part of what the call is: the money check and the approval must see it (tools/computer_use.py).
+        lands_on = getattr(self.adapters.get(request.tool_name), "lands_on", None)
+        if lands_on is not None and not validation_error and (name := lands_on(request)):
+            request = request.model_copy(update={"input": {**request.input, "lands_on": name}})
         # Persist only a sanitized copy. The live request still reaches the
         # adapter unchanged (a credential may be required to perform the
         # operation), but task traces and the admin API must never become a
@@ -103,7 +108,7 @@ class ToolExecutor:
             if approval is None
             else None
         )
-        has_grant = grant is not None and self._grant_covers(grant, request)
+        has_grant = grant is not None and self._grant_covers(grant, request) and self._grant_is_for(grant, request)
         spends = payment_reason(request)
         if spends is not None:
             has_grant = False  # a grant ("Allow for this task") never covers money
@@ -246,6 +251,26 @@ class ToolExecutor:
         if self.away_groups is None or not request.task_id or (definition is not None and definition.requires_approval(request.input)):
             return False
         return away.allows(self.repositories.tasks.get(request.task_id), request, self.away_groups())
+
+    def _grant_is_for(self, grant: ApprovalGrant, request: ToolCallRequest) -> bool:
+        """An operation that always asks is covered only by a yes to that same operation: allowing file writes for a task
+        must not also allow commands, which are the same tool and capability."""
+        if not request.requires_approval:
+            return True
+        source = self.repositories.approvals.get(grant.granted_from_approval_id)
+        if source is None:
+            return False
+        definition = self.tool_definitions.get(request.tool_name)
+        default = definition.default_operation if definition else None
+
+        def operation(tool_input: object) -> str:
+            return str((tool_input.get("operation") if isinstance(tool_input, dict) else None) or default or "")
+
+        return any(
+            approved.action_payload.get("tool_name") == request.tool_name
+            and operation(approved.action_payload.get("input")) == operation(request.input)
+            for approved in [source, *approval_children(self.repositories, source)]
+        )
 
     @staticmethod
     def _grant_covers(grant: ApprovalGrant, request: ToolCallRequest) -> bool:
