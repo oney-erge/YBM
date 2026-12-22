@@ -497,10 +497,13 @@ class CodeInterpreterAdapter:
         workspace = self._workspace(request)
         workspace.mkdir(parents=True, exist_ok=True)
         returncode, stdout, script_path = 0, "", None
+        created, modified = set(), set()
         before = _file_snapshot(workspace, max_files=self.config.max_files_listed)
         if operation in {"write_file", "edit_file", "read_file"}:
             target = _safe_child_path(workspace, str(request.input["path"]))
             name = str(target.relative_to(workspace))
+            if operation != "read_file":
+                (modified if target.exists() else created).add(name)
             if operation == "write_file":
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(str(request.input["content"]), encoding="utf-8", newline="")
@@ -522,6 +525,9 @@ class CodeInterpreterAdapter:
             refused = programs.refusal(command, may_push=self.may_push, may_install=bool(self.installable))
             if refused is None and not self.config.allow_file_deletion and command_deletes_files(command, workspace):
                 refused = "deleting files is switched off, so this command was not run; move them instead"
+            # A script that deletes was not seen when the call was judged, so nobody was asked for it as a delete.
+            if refused is None and command_deletes_files(command, workspace) and not command_deletes_files(command):
+                refused = "this runs a script that deletes files; delete them with a command of its own, so that the person is asked"
             if refused:
                 raise ValueError(refused)
             if operation == "run_command":
@@ -537,7 +543,7 @@ class CodeInterpreterAdapter:
                 summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
         else:
             key = str(request.input["program"])
-            program = programs.stop(key, workspace) if operation == "stop_program" else programs.get(key, workspace)
+            program = programs.stop(key, request.task_id or "") if operation == "stop_program" else programs.get(key, request.task_id or "")
             code = program.process.poll()
             stdout = program.tail()
             state = "was stopped" if operation == "stop_program" else "is running" if code is None else f"ended with exit code {code}"
@@ -547,8 +553,8 @@ class CodeInterpreterAdapter:
             "workspace_dir": str(workspace), "script_path": script_path, "stdout": stdout, "stderr": "", "returncode": returncode,
             "summary": summary, "generated": False, "backend": None, "execution_profile": "build", "sandboxed": False,
             # What the step made or changed is the record an answer's "I wrote it" is checked against.
-            "files_created": sorted(set(after) - set(before)),
-            "files_modified": sorted(name for name in set(after) & set(before) if after[name] != before[name]),
+            "files_created": sorted(created | (set(after) - set(before))),
+            "files_modified": sorted((modified | {name for name in set(after) & set(before) if after[name] != before[name]}) - created),
         }
 
     def _inspect_state(self, request: ToolCallRequest) -> dict[str, Any]:
@@ -925,8 +931,13 @@ class CodeInterpreterAdapter:
 _DELETING_METHODS = frozenset({"unlink", "rmtree", "rmdir", "removedirs", "send2trash", "trash"})
 _DELETING_MODULE_NAMES = {"os": {"remove", "unlink", "rmdir", "removedirs"}, "shutil": {"rmtree"}, "pathlib": set()}
 _SHELL_CALLS = frozenset({"run", "call", "Popen", "check_call", "check_output", "system", "popen"})
-#: A quote counts as a space: `cmd /c "del x"` and `powershell -Command "Remove-Item x"` delete like the bare command.
-_SHELL_DELETE = re.compile(r"""(?:^|[\s;&|({"'])(?:rm|del|erase|rd|rmdir|Remove-Item|ri)(?=[\s;&|)}"']|$)""", re.IGNORECASE)
+#: Also in the quotes a shell takes a command in (`cmd /c "del x"`, `powershell -Command "Remove-Item x"`), and with a switch
+#: stuck to the word (`del/q`). A quoted word anywhere else (`findstr "del"`) is only text.
+_SHELL_DELETE = re.compile(
+    r"""(?:^|[\s;&|({]|(?:/c|/k|-c|-command)\s+["']|(?:powershell|pwsh)(?:\.exe)?\s+["'])"""
+    r"""(?:rm|del|erase|rd|rmdir|Remove-Item|ri)(?=[\s;&|)}"']|/[a-z?](?![\w])|$)""",
+    re.IGNORECASE,
+)
 _PYTHON_INLINE = re.compile(r"""\s-c\s+(?:"((?:\\.|[^"\\])*)"|'([^']*)')""")
 _PYTHON_FILE = re.compile(r"""[^\s"'|;&<>]+\.py\b""")
 

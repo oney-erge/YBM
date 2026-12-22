@@ -109,3 +109,68 @@ def test_deciding_an_already_decided_approval_does_nothing(repos_audit):
     approval = _single(repos, task.id)
     assert decide_with_children(repos, approval, ApprovalStatus.APPROVED)
     assert not decide_with_children(repos, approval, ApprovalStatus.APPROVED)
+
+
+@pytest.mark.asyncio
+async def test_allowing_one_operation_never_allows_another_and_two_yeses_are_both_kept(repos_audit, tmp_path):
+    from agent_control.config import AppSettings, CapabilityPolicy
+    from agent_control.orchestration.executor import StaticToolAdapter, ToolExecutor
+    from agent_control.policy import PolicyEngine
+    from agent_control.schemas import ToolResultStatus
+    from agent_control.tools.registry import build_tool_registry
+
+    repos, audit, task = repos_audit
+    settings = AppSettings(
+        _env_file=None,
+        capabilities={Capability.TERMINAL_RUN: CapabilityPolicy(enabled=True, requires_approval=True, max_risk_level=RiskLevel.HIGH)},
+        adapters={"code_interpreter": {"enabled": True, "workspace_root": str(tmp_path / "code"), "allow_commands": True}},
+    )
+    registry = build_tool_registry(settings, backend_base_url="http://127.0.0.1:8765")
+    executor = ToolExecutor(
+        PolicyEngine(settings, audit), repos, audit, adapters={"code.interpreter": StaticToolAdapter()},
+        tool_definitions=registry.definitions,
+    )
+
+    def call(operation: str) -> ToolCallRequest:
+        arguments = {"write_file": {"path": "a.txt", "content": "x"}, "run_command": {"command": "echo hi"},
+                     "start_program": {"command": "echo hi"}, "run_python": {"code": "print(1)"}}[operation]
+        return ToolCallRequest(
+            task_id=task.id, tool_name="code.interpreter", capability=Capability.TERMINAL_RUN, risk_level=RiskLevel.HIGH,
+            input={"operation": operation, **arguments},
+        )
+
+    async def status(operation: str) -> ToolResultStatus:
+        return (await executor.execute(call(operation))).status
+
+    def allow(operations: list[str]) -> None:
+        children = []
+        for operation in operations:
+            request = call(operation)
+            child = ApprovalRequest(
+                task_id=task.id, capability=request.capability, risk_level=request.risk_level, summary="child",
+                action_payload=request.model_dump(mode="json"), expires_at=utc_now() + timedelta(minutes=15),
+            )
+            repos.approvals.create(child)
+            children.append(child)
+        approval = children[0]
+        if len(children) > 1:  # the parent of a batch carries no input of its own
+            approval = ApprovalRequest(
+                task_id=task.id, capability=Capability.TERMINAL_RUN, risk_level=RiskLevel.HIGH, summary="batch",
+                action_payload={"tool_name": "code.interpreter", "batch": [
+                    {"tool_name": "code.interpreter", "risk_level": "high", "input": {}, "approval_id": child.id} for child in children
+                ]},
+                expires_at=utc_now() + timedelta(minutes=15),
+            )
+            repos.approvals.create(approval)
+        assert decide_with_children(repos, approval, ApprovalStatus.APPROVED)
+        grant_for_task(repos, audit, approval, ttl_seconds=600, actor="x")
+
+    allow(["write_file", "write_file"])
+    assert await status("write_file") != ToolResultStatus.NEEDS_APPROVAL
+    assert await status("run_python") == ToolResultStatus.NEEDS_APPROVAL
+    assert await status("run_command") == ToolResultStatus.NEEDS_APPROVAL
+
+    allow(["run_command"])
+    allow(["start_program"])
+    assert await status("run_command") != ToolResultStatus.NEEDS_APPROVAL  # the later yes did not replace the earlier one
+    assert await status("start_program") != ToolResultStatus.NEEDS_APPROVAL

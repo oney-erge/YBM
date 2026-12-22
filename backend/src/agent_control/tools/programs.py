@@ -130,8 +130,7 @@ class Program:
     process: subprocess.Popen
     command: str
     log: Path
-    #: The run folder it was started in, and the task that started it: another run does not see it.
-    folder: Path
+    #: The task that started it: another task does not see it, whatever folder it names.
     task_id: str
     group: Group
 
@@ -163,13 +162,13 @@ def start(command: str, cwd: Path, task_id: str = "") -> tuple[str, Program]:
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
             start_new_session=sys.platform != "win32",
         )
-    _RUNNING[name] = Program(process, command, log, cwd, task_id, Group(process.pid))
+    _RUNNING[name] = Program(process, command, log, task_id, Group(process.pid))
     return name, _RUNNING[name]
 
 
-def get(name: str, folder: Path | None = None) -> Program:
-    """The program by its name; with a run folder, only one started there."""
-    mine = {key: value for key, value in _RUNNING.items() if folder is None or value.folder == folder}
+def get(name: str, task_id: str | None = None) -> Program:
+    """The program by its name; with a task, only one that task started."""
+    mine = {key: value for key, value in _RUNNING.items() if task_id is None or value.task_id == task_id}
     program = mine.get(name)
     if program is None:
         running = ", ".join(f"{key} ({value.command[:40]})" for key, value in mine.items()) or "none"
@@ -177,8 +176,8 @@ def get(name: str, folder: Path | None = None) -> Program:
     return program
 
 
-def stop(name: str, folder: Path | None = None) -> Program:
-    program = get(name, folder)
+def stop(name: str, task_id: str | None = None) -> Program:
+    program = get(name, task_id)
     program.group.kill()
     try:
         program.process.wait(timeout=10)
