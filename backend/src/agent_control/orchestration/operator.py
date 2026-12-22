@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from agent_control.llm.providers import LLMProvider
 from agent_control.orchestration import retry
+from agent_control.orchestration.check_entries import CHECK_ENTRY_CHECK_IN
 from agent_control.prompts import prompt_text, render_prompt
 from agent_control.schemas import OperatorDecision
 from agent_control.task_inbox import NOTE_ENTRY_NAME
@@ -236,6 +237,8 @@ def _format_history(history: list[dict]) -> str:
         return "(none yet - this is the first step)"
     failed_before, history = retry.compact_before_approach(history)
     recent = history[-_MAX_HISTORY_ENTRIES:]
+    # What a check-in wrote down stays in view when its entry, or the room for it, is gone, or a long task does its first steps again.
+    note = next((str(e.get("error")) for e in reversed(history) if e.get("tool_name") == CHECK_ENTRY_CHECK_IN), "")
     lines = []
     if failed_before:
         # A change of approach (orchestration/retry.py): what came before it is a short list, not the transcript a model would copy.
@@ -252,6 +255,8 @@ def _format_history(history: list[dict]) -> str:
                 f"{index}. THE PERSON ADDED, while you were working: \"{_history_field(entry.get('output_summary') or '')}\"\n"
                 "   That changes what they want. Your answer has to reflect it."
             )
+            continue
+        if tool_name == CHECK_ENTRY_CHECK_IN:
             continue
         line = f"{index}. {tool_name} ({status})"
         tool_input = entry.get("input")
@@ -278,10 +283,12 @@ def _format_history(history: list[dict]) -> str:
                 line += f"\n   output: {output_field}"
         lines.append(line)
     formatted = "\n".join(lines)
-    if len(formatted) <= _MAX_HISTORY_PROMPT_CHARS:
-        return formatted
+    carried = f"{note}\n" if note else ""
+    room = _MAX_HISTORY_PROMPT_CHARS - len(carried)
+    if len(formatted) <= room:
+        return carried + formatted
     prefix = "[earlier history detail truncated to fit the operator prompt]\n"
-    return prefix + formatted[-(_MAX_HISTORY_PROMPT_CHARS - len(prefix)) :]
+    return carried + prefix + formatted[-(room - len(prefix)) :]
 
 
 def _history_field(value: object) -> str:

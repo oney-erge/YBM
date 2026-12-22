@@ -294,6 +294,9 @@ class OperatorConfig(StrictBaseModel):
     # execution path as of 2026-07-28 (the old plan-once-then-replan path and
     # its keyword-driven recovery were deleted, not just defaulted off).
     max_steps: int = Field(default=12, ge=1, le=50)
+    # How many times a task that is still getting somewhere gets another `max_steps` instead of ending, with a note in the chat
+    # each time. 0: it ends at `max_steps`.
+    check_ins: int = Field(default=0, ge=0, le=100)
     # How much the assistant does without asking: 1 Ask, 2 Balanced (the default), 3 Autonomous (never asks, grants routine approvals itself; a payment and a
     # critical-risk call still wait for the owner). Capabilities stay as configured; this never turns one on.
     autonomy_level: int | None = Field(default=None, ge=1, le=3)

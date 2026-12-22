@@ -159,8 +159,8 @@ def _noted_while_deciding(task: TaskRecord, seen: list[dict[str, Any]]) -> bool:
 
 
 class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, ReplyStage, PlanningStage, RecordsStage, GuardStage):
-    # Default per-task wall-clock budget. A single task that exceeds this is
-    # forcibly transitioned to FAILED so the worker can move on to the queue.
+    # Default wall-clock budget for one tick (one decision and its call). A tick that exceeds it fails the task, so that
+    # one hung step cannot hold the worker.
     # Override globally via ``settings.limits.task_budget_seconds`` (config) or
     # per-task via ``task.metadata["task_budget_seconds"]``.
     DEFAULT_TASK_BUDGET_SECONDS: float = 600.0
@@ -182,6 +182,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         task_budget_seconds: float | None = None,
         operator: OperatorLoopService | None = None,
         operator_max_steps: int = 12,
+        operator_check_ins: int = 0,
         initiative_level: int = 2,
         auto_close_blocked_hours: int = 0,
         auditor: AuditorService | None = None,
@@ -238,6 +239,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         # execution path. See orchestration/operator.py.
         self.operator = operator
         self.operator_max_steps = operator_max_steps
+        self.operator_check_ins = operator_check_ins
         self.initiative_level = initiative_level
         self.auto_close_blocked_hours = auto_close_blocked_hours
         self._last_stale_sweep: float | None = None  # the first poll sweeps (monotonic time can be small on a fresh boot)
@@ -629,10 +631,13 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         budget_limit = max(
             self.operator_max_steps + fulfillment_repair_count,
             int(latest.metadata.get("local_recovery_step_limit") or 0),
+            int(latest.metadata.get("check_in_step_limit") or 0),
         )
         budget_reached = tool_call_count >= budget_limit
         offer_pending = finish_offer_pending(history)
         if budget_reached and not offer_pending:
+            if carried_on := await self._check_in(latest, history, tool_call_count):
+                return carried_on
             fulfillment = validate_fulfillment(latest)
             repair_possible = bool(fulfillment.first_gap) and fulfillment_repair_count < 2
             if not repair_possible and not any(
