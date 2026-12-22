@@ -1038,3 +1038,46 @@ async def test_delegate_tags_its_own_tool_calls_with_a_subagent_origin(tmp_path)
     assert len(invocations) == 1
     assert invocations[0]["tool_name"] == "filesystem.manage"
     assert invocations[0]["request"]["origin"] == delegate_origin
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_a_delegated_part_stops_at_the_first_call_that_needs_a_yes(tmp_path, parallel) -> None:
+    """A local 9B asked for the same gated call six times inside one delegated part, leaving six requests open."""
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("delegate a build")
+    gated, free = RecordingAdapter("gated", delay=0.0), RecordingAdapter("free", delay=0.0)
+    settings = AppSettings(
+        _env_file=None,
+        capabilities={
+            Capability.TERMINAL_RUN: CapabilityPolicy(enabled=True, requires_approval=True, max_risk_level=RiskLevel.HIGH),
+            Capability.LLM_GENERATE: CapabilityPolicy(enabled=True, requires_approval=False, max_risk_level=RiskLevel.MEDIUM),
+        },
+    )
+    executor = ToolExecutor(
+        PolicyEngine(settings, audit), repos, audit, adapters={"gated": gated, "free": free},
+        tool_definitions={
+            "gated": ToolDefinition(name="gated", capability=Capability.TERMINAL_RUN, enabled=True, description="x"),
+            "free": ToolDefinition(name="free", capability=Capability.LLM_GENERATE, enabled=True, description="x"),
+        },
+    )
+    call = (
+        OperatorDecision(action=OperatorAction.CALL_TOOLS_PARALLEL, parallel_calls=[
+            ParallelToolCall(tool_name="gated", tool_input={}, risk_level=RiskLevel.HIGH),
+            ParallelToolCall(tool_name="free", tool_input={}, risk_level=RiskLevel.LOW),
+        ]) if parallel else OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="gated", tool_input={}, risk_level=RiskLevel.HIGH)
+    )
+    operator = QueueOperator([
+        OperatorDecision(action=OperatorAction.DELEGATE, delegate_objective="build it"),
+        call,
+        OperatorDecision(action=OperatorAction.DONE, final_answer="It could not be built."),
+    ])
+    worker = TaskWorker(repos, audit, executor=executor, operator=operator)
+
+    result = await worker.process_task(task.id)
+
+    entry = next(item for item in result.metadata["operator_history"] if item["tool_name"] == "delegate")
+    assert entry["status"] == "failed" and "approval" in entry["error"] and "call_tool" in entry["error"]
+    assert gated.started_at == []
+    assert repos.approvals.list_pending() == []
+    assert [(item.action_payload["tool_name"], item.status) for item in repos.approvals.list_for_task(task.id)] == [("gated", ApprovalStatus.CANCELLED)]
