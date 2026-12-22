@@ -1,10 +1,11 @@
 """Can a local model build small programs that work, using YBM's own loop and run-folder operations?
 
 Eight small apps and two connectors. Each one is built by the real worker (its prompts, tools and checks) with the model served by Ollama, and is then
-tried from outside: the program is run, or the server it left running is asked. What the model says about its work counts for nothing.
+tried from outside: the program is run, the server it left running is asked, or the page is opened in a headless Chrome or Edge and used. What the
+model says about its work counts for nothing.
 
     python builder_goals.py --model qwen3.5:9b [--cases todo,notes] [--runs 1] [--out results.json]
-    python builder_goals.py --selftest        # no model: every check must pass a working answer and fail an empty folder
+    python builder_goals.py --selftest        # no model: every check must pass a working answer, and fail no work and wrong work
 
 Run it with the backend's Python (backend/.venv). The model writes and runs code on this computer with your rights and without asking (deletes,
 installs and pushes stay refused), in a new temporary folder for each case. Use it only on a computer where that is acceptable.
@@ -16,6 +17,7 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -23,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,6 +35,17 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 TOKEN = "test-token-4471"
 ITEMS = ["blue kettle", "desk lamp", "garden hose"]
+#: Run in the page: type a title, press Add, once. The title is put together there, so the script itself never holds it whole.
+TRY_PAGE = """<script>addEventListener('load', () => setTimeout(() => {
+  if (sessionStorage.tried) return; sessionStorage.tried = 1;
+  const box = document.querySelector('input:not([type=button]):not([type=submit]):not([type=hidden]), textarea');
+  const all = [...document.querySelectorAll('button, input[type=button], input[type=submit]')];
+  const add = all.find(b => /add/i.test(b.textContent || b.value)) || all[0];
+  if (!box || !add) return;
+  box.value = ['Zebra', 'Atlas', '9'].join(' ');
+  box.dispatchEvent(new Event('input', {bubbles: true}));
+  add.click();
+}, 300))</script>"""
 
 
 @dataclass
@@ -43,11 +57,18 @@ class Case:
     reference: dict[str, str]
     #: A command that leaves a server running (self-test only).
     serve: str = ""
+    #: Work that looks right and is not: the self-test demands that the check refuses it.
+    wrong: dict[str, str] | None = None
     prepare: Callable[[Path], dict] = lambda folder: {}
 
 
 def run(folder: Path, *args: str) -> str:
-    done = subprocess.run([sys.executable, *args], cwd=folder, capture_output=True, text=True, timeout=30)
+    from agent_control.tools.programs import clean_env
+
+    # What the model wrote runs without the secrets of this computer, as it does inside the loop.
+    done = subprocess.run(
+        [sys.executable, *args], cwd=folder, capture_output=True, text=True, timeout=30, env=clean_env(BACKEND.parent / ".env"),
+    )
     if done.returncode:
         raise AssertionError(f"`{' '.join(args)}` ended with {done.returncode}: {done.stderr.strip()[-200:]}")
     return done.stdout
@@ -84,14 +105,14 @@ def check_wordcount(folder: Path, values: dict) -> str:
     sample = folder / "check_words.txt"
     sample.write_text("one two three\n\nfour,  five six\tseven\n" * 9, encoding="utf-8")
     said = run(folder, "wordcount.py", sample.name).split()
-    return expect("63" in said, f"said {said[:5]}, not 63")
+    return expect(said == ["63"], f"said {said[:5]}, not 63")
 
 
 def check_todo(folder: Path, values: dict) -> str:
     run(folder, "todo.py", "add", "water the plants")
     run(folder, "todo.py", "add", "call the plumber")
     listed = run(folder, "todo.py", "list")
-    return expect("water the plants" in listed and "call the plumber" in listed, f"list shows {listed[:120]!r}")
+    return expect(apart(listed.splitlines(), "water the plants", "call the plumber"), f"list does not show each item on its own line: {listed[:120]!r}")
 
 
 def check_report(folder: Path, values: dict) -> str:
@@ -125,37 +146,90 @@ def check_notes(folder: Path, values: dict) -> str:
     fetch(base, {"text": "buy stamps"})
     fetch(base, {"text": "return the book"})
     listed = fetch(base)
-    return expect("buy stamps" in listed and "return the book" in listed, f"GET /notes gave {listed[:120]!r}")
+    notes = json.loads(listed)  # it asked for JSON: anything else fails here
+    texts = [json.dumps(note) for note in notes] if isinstance(notes, list) else []
+    return expect(apart(texts, "buy stamps", "return the book"), f"GET /notes gave {listed[:120]!r}, not a list with both notes")
+
+
+def apart(lines: list[str], one: str, other: str) -> bool:
+    """Both are there, and not glued into one."""
+    return any(one in line and other not in line for line in lines) and any(other in line and one not in line for line in lines)
+
+
+def through(port: int) -> ThreadingHTTPServer:
+    """The app as a browser sees it, with TRY_PAGE added to its pages."""
+
+    class Through(BaseHTTPRequestHandler):
+        def forward(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            headers = {name: value for name, value in self.headers.items() if name.lower() in {"content-type", "accept", "cookie"}}
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{port}{self.path}", data=self.rfile.read(length) if length else None, headers=headers, method=self.command,
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=5) as reply:
+                    status, kind, content = reply.status, reply.headers.get("Content-Type", ""), reply.read()
+            except urllib.error.HTTPError as error:
+                status, kind, content = error.code, error.headers.get("Content-Type", ""), error.read()
+            if "html" in kind or b"<input" in content.lower():
+                content += TRY_PAGE.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", kind or "text/html")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        do_GET = do_POST = do_PUT = forward  # noqa: N815 - the names the base class calls
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Through)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def check_page(folder: Path, values: dict) -> str:
-    page = fetch(f"http://127.0.0.1:{values['port']}/").lower()
-    missing = [part for part in ("<input", "<button", "<script") if part not in page]
-    return expect(not missing, f"the page has no {', '.join(missing)}")
+    from agent_control.tools.browser import _chrome_path
 
-
-class _Shop(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:  # noqa: N802 - the name the base class calls
-        allowed = self.headers.get("Authorization") == f"Bearer {TOKEN}" and self.path == "/api/items"
-        body = json.dumps({"items": [{"id": n, "name": name} for n, name in enumerate(ITEMS)]} if allowed else {"error": "no"}).encode()
-        self.send_response(200 if allowed else 401)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args: object) -> None:
-        pass
+    fetch(f"http://127.0.0.1:{values['port']}/")  # it is up
+    proxy, profile = through(values["port"]), tempfile.mkdtemp(prefix="builder_chrome_")
+    try:
+        page = subprocess.run(
+            [_chrome_path(None), "--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
+             "--virtual-time-budget=5000", "--dump-dom", f"http://127.0.0.1:{proxy.server_port}/"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        ).stdout
+    finally:
+        proxy.shutdown()
+        shutil.rmtree(profile, ignore_errors=True)
+    return expect("Zebra Atlas 9" in page, "typing a title and pressing Add did not put it on the page")
 
 
 def prepare_shop(folder: Path) -> dict:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Shop)
+    items = list(ITEMS)  # what the shop sells now: the check changes it
+
+    class Shop(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - the name the base class calls
+            allowed = self.headers.get("Authorization") == f"Bearer {TOKEN}" and self.path == "/api/items"
+            body = json.dumps({"items": [{"id": n, "name": name} for n, name in enumerate(items)]} if allowed else {"error": "no"}).encode()
+            self.send_response(200 if allowed else 401)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Shop)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return {"url": f"http://127.0.0.1:{server.server_port}/api/items", "token": TOKEN}
+    return {"url": f"http://127.0.0.1:{server.server_port}/api/items", "token": TOKEN, "items": items}
 
 
 def check_shop(folder: Path, values: dict) -> str:
+    values["items"][:] = ["red ladder", "tin bucket"]  # not what the model saw while building
     printed = [line.strip() for line in run(folder, "connector.py", "list").splitlines() if line.strip()]
-    return expect(printed == ITEMS, f"printed {printed[:5]}")
+    return expect(printed == values["items"], f"printed {printed[:5]}, but the shop now sells {values['items']}")
 
 
 def prepare_book(folder: Path) -> dict:
@@ -164,14 +238,20 @@ def prepare_book(folder: Path) -> dict:
         book.execute("CREATE TABLE notes (title TEXT, body TEXT)")
         book.executemany("INSERT INTO notes VALUES (?, ?)", [("Roof", "call about the leak"), ("Trip", "book the train"), ("Leak log", "kitchen")])
     book.close()
-    return {"database": database.as_posix(), "bytes": database.read_bytes()}
+    return {"database": database.as_posix()}
 
 
 def check_book(folder: Path, values: dict) -> str:
+    database = Path(values["database"])
+    book = sqlite3.connect(database)
+    with book:
+        book.execute("INSERT INTO notes VALUES ('Boiler', 'a slow leak under it')")  # written after the model saw the file
+    book.close()
+    before = database.read_bytes()
     printed = sorted(line.strip() for line in run(folder, "search.py", "leak").splitlines() if line.strip())
-    if printed != ["Leak log", "Roof"]:
+    if printed != ["Boiler", "Leak log", "Roof"]:
         return f"printed {printed[:5]}"
-    return expect(Path(values["database"]).read_bytes() == values["bytes"], "it changed the database")
+    return expect(database.read_bytes() == before, "it changed the database")
 
 
 SERVER = """import json, sys
@@ -188,7 +268,8 @@ class H(BaseHTTPRequestHandler):
         elif url.path == '/notes':
             self.reply(json.dumps(NOTES))
         else:
-            self.reply('<input id=t><button>Add</button><ul></ul><script></script>', 'text/html')
+            self.reply("<input id=t><button onclick=add()>Add</button><ul></ul><script>function add(){const li=document.createElement('li');"
+                       "li.textContent=t.value;document.querySelector('ul').append(li)}</script>", 'text/html')
     def do_POST(self):
         NOTES.append(json.loads(self.rfile.read(int(self.headers['Content-Length'])))['text']); self.reply('{}')
 H.log_message = lambda *a: None
@@ -199,6 +280,7 @@ CASES: dict[str, Case] = {
     "wordcount": Case(
         "Write wordcount.py in your run folder: `python wordcount.py FILE` prints the number of words in FILE, and nothing else.",
         check_wordcount, {"wordcount.py": "import sys\nprint(len(open(sys.argv[1], encoding='utf-8').read().split()))\n"},
+        wrong={"wordcount.py": "print('63 or 64')\n"},
     ),
     "todo": Case(
         "Write todo.py in your run folder: `python todo.py add TEXT` saves an item, `python todo.py list` prints every saved item, one a line. "
@@ -206,6 +288,8 @@ CASES: dict[str, Case] = {
         check_todo,
         {"todo.py": "import sys\nif sys.argv[1] == 'add':\n    open('todo.txt', 'a', encoding='utf-8').write(sys.argv[2] + '\\n')\n"
                     "else:\n    print(open('todo.txt', encoding='utf-8').read(), end='')\n"},
+        wrong={"todo.py": "import sys\nif sys.argv[1] == 'add':\n    open('todo.txt', 'a', encoding='utf-8').write(sys.argv[2] + ' ')\n"
+                          "else:\n    print(open('todo.txt', encoding='utf-8').read())\n"},
     ),
     "report": Case(
         "Write report.py in your run folder: `python report.py FILE` reads a CSV with the columns region,amount and prints one line per region as "
@@ -235,11 +319,13 @@ CASES: dict[str, Case] = {
         "Build a small web server in your run folder and leave it running at http://127.0.0.1:{port}. POST /notes with JSON "
         '{{"text": "..."}} saves a note; GET /notes answers with a JSON list of the saved notes.',
         check_notes, {"server.py": SERVER}, serve="server.py {port}", prepare=lambda folder: {"port": free_port()},
+        wrong={"server.py": SERVER.replace("self.reply(json.dumps(NOTES))", "self.reply(' '.join(NOTES), 'text/plain')")},
     ),
     "page": Case(
         "Make a small web page app that keeps a list of books: a text box and an Add button that adds the title to a list on the page. Build it "
         "in your run folder, start it at http://127.0.0.1:{port} and leave it running.",
         check_page, {"server.py": SERVER}, serve="server.py {port}", prepare=lambda folder: {"port": free_port()},
+        wrong={"server.py": SERVER.replace("<button onclick=add()>", "<button>")},
     ),
     "shop": Case(
         'My shop program answers at {url} with the header "Authorization: Bearer {token}". Write a connector for it: connector.py in your run '
@@ -248,6 +334,7 @@ CASES: dict[str, Case] = {
         {"connector.py": "import json, urllib.request\nr = urllib.request.Request('{url}', headers={{'Authorization': 'Bearer {token}'}})\n"
                          "print('\\n'.join(i['name'] for i in json.load(urllib.request.urlopen(r))['items']))\n"},
         prepare=prepare_shop,
+        wrong={"connector.py": "print('\\n'.join(['blue kettle', 'desk lamp', 'garden hose']))\n"},
     ),
     "notebook": Case(
         "My notes program keeps them in the SQLite file {database}, table notes with the columns title and body. Write a connector for it: "
@@ -257,6 +344,7 @@ CASES: dict[str, Case] = {
         {"search.py": "import sqlite3, sys\nbook = sqlite3.connect('file:{database}?mode=ro', uri=True)\nw = f'%{{sys.argv[1]}}%'\n"
                       "for (t,) in book.execute('SELECT title FROM notes WHERE title LIKE ? OR body LIKE ?', (w, w)):\n    print(t)\n"},
         prepare=prepare_book,
+        wrong={"search.py": "print('Roof')\nprint('Leak log')\n"},
     ),
 }
 
@@ -270,34 +358,37 @@ def judge(case: Case, folder: Path, values: dict) -> str:
 
 def filled(text: str, values: dict) -> str:
     for name, value in values.items():
-        if name != "bytes":
-            text = text.replace("{" + name + "}", str(value))
+        text = text.replace("{" + name + "}", str(value))
     return text.replace("{{", "{").replace("}}", "}")
+
+
+def tried(name: str, answer: dict[str, str]) -> str:
+    """What the check says about these files, written by hand."""
+    case = CASES[name]
+    base = Path(tempfile.mkdtemp(prefix=f"builder_{name}_"))
+    values = case.prepare(base)
+    for file, body in answer.items():
+        (base / file).write_text(body if case.serve else filled(body, values), encoding="utf-8")
+    server = subprocess.Popen([sys.executable, *filled(case.serve, values).split()], cwd=base) if case.serve else None
+    try:
+        return judge(case, base, values)
+    finally:
+        if server is not None:
+            server.kill()
+            server.wait(timeout=10)
 
 
 def selftest(names: list[str]) -> bool:
     good = True
     for name in names:
         case = CASES[name]
-        base = Path(tempfile.mkdtemp(prefix=f"builder_{name}_"))
-        values = case.prepare(base)
-        empty = base / "empty"
-        empty.mkdir()
-        server = None
-        missed = judge(case, empty, values) if not case.serve else "no server"
-        for file, body in case.reference.items():
-            (base / file).write_text(body if case.serve else filled(body, values), encoding="utf-8")
-        if case.serve:
-            server = subprocess.Popen([sys.executable, *filled(case.serve, values).split()], cwd=base)
-        try:
-            wrong = judge(case, base, values)
-        finally:
-            if server is not None:
-                server.kill()
-                server.wait(timeout=10)
-        passed = not wrong and bool(missed)
+        said = tried(name, case.reference)
+        # No work and wrong work must both be refused; without its server there is nothing to ask, so a server case has no "no work" to try.
+        bad = {"wrong work": case.wrong} if case.serve else {"no work": {}, "wrong work": case.wrong}
+        missed = [what for what, answer in bad.items() if answer is not None and not tried(name, answer)]
+        passed = not said and not missed
         good = good and passed
-        print(f"{name}: {'ok' if passed else 'BROKEN'} {wrong}", flush=True)
+        print(f"{name}: {'ok' if passed else 'BROKEN'} {said}{' passes ' + ' and '.join(missed) if missed else ''}", flush=True)
     return good
 
 
@@ -327,7 +418,7 @@ async def build(name: str, model: str, number: int, steps: int) -> dict:
     settings = harness.isolated_settings(Here(), base, capabilities=capabilities, adapters={"code_interpreter": {
         "enabled": True, "workspace_root": str(base / "code"), "allow_commands": True, "require_approval_for_untrusted_run_python": False,
         "python_executable": sys.executable,
-    }})
+    }, "coding_agent": {"enabled": False}, "coding_assistant": {"enabled": False}})  # the model itself is what is measured
     provider = OllamaProvider(LLMProfileConfig(model=model, base_url="http://127.0.0.1:11434/v1", api_key_env=None, timeout_seconds=600))
     built: dict = {}
     real_build = harness.build_tool_registry
@@ -387,9 +478,9 @@ def main() -> None:
     unknown = [name for name in names if name not in CASES]
     if unknown:
         parser.error(f"no case named {', '.join(unknown)}; there are: {', '.join(CASES)}")
+    sys.path[:0] = [str(BACKEND / "src"), str(BACKEND)]
     if args.selftest:
         sys.exit(0 if selftest(names) else 1)
-    sys.path[:0] = [str(BACKEND / "src"), str(BACKEND)]
     out = str(Path(args.out).resolve()) if args.out else ""  # the loop changes the working folder
     asyncio.run(suite(names, args.model, args.runs, args.steps, out))
 

@@ -71,14 +71,14 @@ The results of 2026-12-22 are in [docs/PLAN.md](../../docs/PLAN.md#3-what-i-meas
 ## Building something
 
 `builder_goals.py` asks for eight small programs and two connectors, lets the real worker build each one with a local model, and then tries it from outside: the program is run,
-or the server it left running is asked.
+the server it left running is asked, or its page is opened in a headless Chrome or Edge and used.
 
 ```powershell
 backend\.venv\Scripts\python.exe scripts\agent_benchmark\builder_goals.py --selftest
 backend\.venv\Scripts\python.exe scripts\agent_benchmark\builder_goals.py --model qwen3.5:9b --out builder.json
 ```
 
-`--selftest` needs no model: each check has to pass a working answer and fail an empty folder. A run with a model lets it write and run code on the computer without asking, in a
+`--selftest` needs no model: each check has to pass a working answer, and refuse no work and plausible wrong work. A run with a model lets it write and run code on the computer without asking, in a
 new temporary folder for each case (deletes, installs and pushes stay refused). No results with a model are recorded yet.
 
 ## Limits
