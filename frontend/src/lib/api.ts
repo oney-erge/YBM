@@ -322,13 +322,15 @@ export const SetupDetectResponseSchema = z.object({
   })),
   in_container: z.boolean(),
   localdeploy_root_present: z.boolean(),
-  openai_key_present: z.boolean(),
+  // Cloud keys set somewhere on this computer. YBM offers them and uses none until the person picks it.
+  found_keys: z.array(z.object({ provider: z.string(), label: z.string(), env: z.string() })),
   telegram_token_present: z.boolean(),
   current_llm_profile: z.string(),
   llm_configured: z.boolean(),
   telegram_enabled: z.boolean(),
 })
 export type SetupDetect = z.infer<typeof SetupDetectResponseSchema>
+export type FoundKey = SetupDetect["found_keys"][number]
 
 export function getSetupDetect() {
   return apiFetch("/api/setup/detect", SetupDetectResponseSchema)

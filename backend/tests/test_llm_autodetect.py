@@ -39,7 +39,7 @@ def test_a_configured_localdeploy_wins_over_everything() -> None:
 
 def test_a_running_ollama_beats_a_cloud_key_so_nothing_is_spent_by_default() -> None:
     found = autodetect.detect_model(
-        read_env=_env(OPENAI_API_KEY="sk-test-value"),
+        read_env=_env(), read_own=_env(OPENAI_API_KEY="sk-test-value"),
         look=_ollama("obscure:latest", "qwen3-vl:8b-instruct"),
     )
 
@@ -59,9 +59,15 @@ def test_ollama_with_no_recognised_model_still_uses_the_first_installed_one() ->
     assert found.profile["model"] == "obscure-a:1"
 
 
-def test_a_cloud_key_in_the_environment_is_adopted_without_being_shown() -> None:
+def test_a_key_that_is_only_in_the_environment_is_offered_and_not_used() -> None:
+    environment = _env(OPENAI_API_KEY="a", GROQ_API_KEY="b")
+    assert autodetect.detect_model(read_env=environment, read_own=_env(), look=_no_ollama) is None
+    assert [spec.key for spec in autodetect.found_keys(environment)] == ["openai", "groq"]
+
+
+def test_a_cloud_key_in_ybms_own_env_file_is_used_without_being_shown() -> None:
     secret = "sk-this-must-never-be-printed-123456"
-    found = autodetect.detect_model(read_env=_env(OPENAI_API_KEY=secret), look=_no_ollama)
+    found = autodetect.detect_model(read_own=_env(OPENAI_API_KEY=secret), look=_no_ollama)
 
     assert found is not None
     assert found.source == "api_key"
@@ -76,7 +82,7 @@ def test_a_cloud_key_in_the_environment_is_adopted_without_being_shown() -> None
 
 
 def test_anthropic_uses_the_native_provider_with_no_base_url() -> None:
-    found = autodetect.detect_model(read_env=_env(ANTHROPIC_API_KEY="k"), look=_no_ollama)
+    found = autodetect.detect_model(read_own=_env(ANTHROPIC_API_KEY="k"), look=_no_ollama)
 
     assert found is not None
     assert found.profile is not None
@@ -86,7 +92,7 @@ def test_anthropic_uses_the_native_provider_with_no_base_url() -> None:
 
 def test_provider_order_is_deterministic_when_several_keys_exist() -> None:
     found = autodetect.detect_model(
-        read_env=_env(OPENAI_API_KEY="a", ANTHROPIC_API_KEY="b", GROQ_API_KEY="c"),
+        read_own=_env(OPENAI_API_KEY="a", ANTHROPIC_API_KEY="b", GROQ_API_KEY="c"),
         look=_no_ollama,
     )
 
@@ -117,7 +123,7 @@ def _manager(tmp_path, config: dict) -> ConfigManager:
 def test_auto_configure_fills_in_an_empty_default_profile(tmp_path) -> None:
     manager = _manager(tmp_path, {"llm": {"default_profile": "", "profiles": {}}, "server": {"port": 8765}})
 
-    detected = autodetect.auto_configure_llm(manager, read_env=_env(OPENAI_API_KEY="k"), look=_no_ollama)
+    detected = autodetect.auto_configure_llm(manager, read_own=_env(OPENAI_API_KEY="k"), look=_no_ollama)
 
     written = manager.read_config()
     assert detected is not None
@@ -130,7 +136,7 @@ def test_auto_configure_fills_in_an_empty_default_profile(tmp_path) -> None:
 def test_auto_configure_replaces_a_default_that_points_at_a_missing_profile(tmp_path) -> None:
     manager = _manager(tmp_path, {"llm": {"default_profile": "gone", "profiles": {"other": {"model": "m"}}}})
 
-    autodetect.auto_configure_llm(manager, read_env=_env(GROQ_API_KEY="k"), look=_no_ollama)
+    autodetect.auto_configure_llm(manager, read_own=_env(GROQ_API_KEY="k"), look=_no_ollama)
 
     written = manager.read_config()
     assert written["llm"]["default_profile"] == "onboard"
@@ -144,7 +150,7 @@ def test_auto_configure_never_overwrites_a_model_the_person_already_chose(tmp_pa
     )
     before = manager.read_config()
 
-    detected = autodetect.auto_configure_llm(manager, read_env=_env(OPENAI_API_KEY="k"), look=_ollama("x"))
+    detected = autodetect.auto_configure_llm(manager, read_own=_env(OPENAI_API_KEY="k"), look=_ollama("x"))
 
     assert detected is None
     assert manager.read_config() == before

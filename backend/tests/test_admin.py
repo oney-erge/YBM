@@ -269,7 +269,7 @@ def test_admin_setup_detect_reports_real_ollama_models_and_credential_presence(m
         "recommended": "qwen3:8b",
     }
     assert body["localdeploy_root_present"] is False
-    assert body["openai_key_present"] is False
+    assert body["found_keys"] == []
     assert body["telegram_token_present"] is True
 
 

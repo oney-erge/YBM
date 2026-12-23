@@ -57,7 +57,7 @@ from agent_control.error_text import explain_voice_failure
 from agent_control.llm import catalog as llm_catalog
 from agent_control.llm import hardware as llm_hardware
 from agent_control.llm import ollama
-from agent_control.llm.autodetect import PROFILE_NAME
+from agent_control.llm.autodetect import PROFILE_NAME, found_keys
 from agent_control.llm.providers import build_provider_for_profile
 from agent_control.observation.artifacts import ArtifactService
 from agent_control.orchestration.signals import apply_task_signal, requeue_after_approval_decision
@@ -823,7 +823,7 @@ def create_admin_router(
             "in_container": llm_hardware.in_container(),
             "local_models": ollama.offers(_hardware_probe(), found.models),
             "localdeploy_root_present": bool(read_env_value("YBM_LOCALDEPLOY_ROOT")),
-            "openai_key_present": bool(read_env_value("OPENAI_API_KEY")),
+            "found_keys": [{"provider": spec.key, "label": spec.label, "env": spec.api_key_env} for spec in found_keys()],
             "telegram_token_present": bool(read_env_value("TELEGRAM_BOT_TOKEN")),
             "current_llm_profile": loaded.llm.default_profile,
             "llm_configured": check_llm_configured(loaded),
