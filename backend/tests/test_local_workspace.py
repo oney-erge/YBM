@@ -9,6 +9,7 @@ import pytest
 
 from agent_control.config import AdapterFactoryConfig, WorkspaceAdapterConfig
 from agent_control.schemas import Capability, ToolCallRequest, ToolCallResult, ToolResultStatus
+from agent_control.tools import local_workspace
 from agent_control.tools.adapter_factory import AdapterFactoryAdapter
 from agent_control.tools.local_workspace import LocalWorkspaceAdapter, _verify_local_workspace
 
@@ -129,6 +130,22 @@ async def test_a_script_that_is_missing_is_said_and_not_made_up(tmp_path) -> Non
     _stop_process(int(result.output["server_pid"]))
     assert "script.js" in result.output["page_check"] and "styles.css" not in result.output["page_check"]
     assert not (tmp_path / "workspaces" / "task_asset" / "script.js").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_does_not_answer_is_not_called_started(tmp_path, monkeypatch) -> None:
+    """It was reported as started, only without the check of what is on it."""
+    started = []
+    start = local_workspace._start_static_server
+    monkeypatch.setattr(local_workspace, "_start_static_server", lambda *args: started.append(start(*args)) or started[-1])
+    monkeypatch.setattr(local_workspace, "fetch_page", lambda url, timeout: None)
+
+    await _call(tmp_path, "task_silent", operation="write_files", files=[{"path": "index.html", "content": "<h1>Tips</h1>"}])
+
+    result = await _call(tmp_path, "task_silent", operation="launch_static")
+
+    assert result.status == ToolResultStatus.FAILED and "did not answer" in result.error_message
+    assert started[0].wait(timeout=10) is not None
 
 
 @pytest.mark.asyncio
