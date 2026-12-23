@@ -7,6 +7,7 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The change rule holds a change to what it promised: a new entry in `docs/DESIGN.md` says what failed, its home, what it replaces and how it was measured; old code that stays for a while gets a day in the entry, and no Design change passes after that day until it is gone; and the size of `orchestration/` and `jobs/` is a third count that may only go down.
 - A task starts sooner: of the yes/no questions asked about every request, the ones no prompt needs are now answered while the model works on its first step instead of before it (9 instead of 11 questions to wait for, about 0.8 s on an 8-core laptop).
 - Waiting costs less (docs/DESIGN.md, R2). The schedules and the coding-session watcher run inside the worker instead of as two programs of their own, and the speech model no longer brings 500 MB of buffers that nothing used. `run-scheduler`, `run-coding-session-watcher` and `--no-scheduler` are gone: the setting `scheduler.enabled` turns schedules off without a restart.
 - One supervisor, in Python, starts, watches and ends the services on every system (docs/DESIGN.md, R1). On Windows four processes looked after each service, and ten PowerShells held 685 MB; now a service is one process. On Linux and macOS a service that fell stayed down; it is started again after five seconds, and one that keeps falling is given up and shown as failed. The PowerShell supervisor, seven service scripts and the command `ybm channel-enabled` are gone.

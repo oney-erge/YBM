@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,41 @@ def test_design_needs_an_entry_in_the_design_doc():
     assert rule.check(changes, _body(design=True), GOOD, GOOD) == []
 
 
+ENTRY = """### X1. One loop (2026-12-23)
+
+**What failed.** Two loops. **Home.** `orchestration/`. **What it replaces
+and deletes.** The desktop loop. {promise}**Measured.** Unit tests; not tried with a model.
+"""
+
+
+def test_a_new_entry_says_all_four_things():
+    changes = [rule.Change(P + "goals.py", "M", ["x = 1"]), rule.Change("docs/DESIGN.md", "M", ["### X1. One loop (2026-12-23)"])]
+    whole = ENTRY.format(promise="")  # the part's name broken over two lines is still there
+    assert rule.check(changes, _body(design=True), GOOD, GOOD, design=whole) == []
+    problems = rule.check(changes, _body(design=True), GOOD, GOOD, design=whole.replace("**Measured.**", ""))
+    assert len(problems) == 1 and "does not say: Measured" in problems[0]
+    older = [changes[0], rule.Change("docs/DESIGN.md", "M", ["a sentence added to an entry that was there"])]
+    assert rule.check(older, _body(design=True), GOOD, GOOD, design="### D0. The rule\n\n**What failed.** Much.\n") == []
+
+
+def test_a_promise_to_delete_holds_up_the_next_design_change_once_its_day_has_passed():
+    changes = [rule.Change(P + "goals.py", "M", ["x = 1"]), rule.Change("docs/DESIGN.md", "M", ["entry"])]
+    promised = ENTRY.format(promise="**Still to delete by 2027-02-01.** The old loop in the worker. ")
+    assert rule.check(changes, _body(design=True), GOOD, GOOD, design=promised, today=date(2027, 2, 1)) == []
+    problems = rule.check(changes, _body(design=True), GOOD, GOOD, design=promised, today=date(2027, 2, 2))
+    assert len(problems) == 1 and "The old loop in the worker" in problems[0] and "X1. One loop" in problems[0]
+    assert rule.check(changes[:1], _body(minimal=True), GOOD, GOOD, design=promised, today=date(2027, 2, 2)) == []  # a fix is never held up by it
+
+
+def test_the_engine_s_size_may_move_a_little_and_no_more():
+    limit = rule.DRIFT["engine_lines"]
+    before = {**GOOD, "engine_lines": 1000}
+    for now in (1000 - limit, 1000 + limit):
+        assert rule.check([], "", {**GOOD, "engine_lines": now}, before) == []
+    assert "went up" in rule.check([], "", {**GOOD, "engine_lines": 1001 + limit}, before)[0]
+    assert "went down" in rule.check([], "", {**GOOD, "engine_lines": 999 - limit}, before)[0]
+
+
 def test_a_count_may_go_down_only_when_it_is_written_down():
     lower = {"wording_patterns": 8, "call_rewrite_lines": 100}
     assert "went down" in rule.check([], "", lower, GOOD)[0]
@@ -110,12 +146,12 @@ def test_the_counts_read_the_tree(tmp_path):
     (tmp_path / (P + "orchestration") / "call_rewrites.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
     (tmp_path / (P + "tools")).mkdir(parents=True)
     (tmp_path / (P + "tools") / "other.py").write_text("C = re.compile('z')\n", encoding="utf-8")
-    assert rule.counts(tmp_path) == {"wording_patterns": 2, "call_rewrite_lines": 3}
+    assert rule.counts(tmp_path) == {"wording_patterns": 2, "call_rewrite_lines": 3, "engine_lines": 6}
 
 
 def test_the_baseline_in_the_repository_is_today_s_count():
     # The ratchet only means something when the file in the repository is true: a count that went down was written down in the same change.
-    assert rule.read_baseline() == {k: v for k, v in rule.counts().items()}
+    assert not rule.ratchet_problems(rule.counts(), rule.read_baseline(), label=None, baseline_changed=False)
 
 
 def test_the_diff_is_read_from_git(tmp_path, monkeypatch):
