@@ -139,39 +139,20 @@ async def test_code_interpreter_generate_and_run_uses_local_llm_provider(tmp_pat
     assert "result.txt" in result.output["files_created"]
 
 @pytest.mark.asyncio
-async def test_code_interpreter_repairs_malformed_generated_markdown_script(tmp_path) -> None:
-    adapter = CodeInterpreterAdapter(_settings(tmp_path).adapters.code_interpreter, provider=MalformedMarkdownProvider())
+@pytest.mark.parametrize("provider", [MalformedMarkdownProvider, BrokenStructuredProvider])
+@pytest.mark.parametrize("objective", [
+    "Turn these notes into a Markdown report named meeting-report.md: desktop inspection passed, browser screenshot pending.",
+    "Create an Excel workbook with the sales of each month.",
+])
+async def test_a_program_that_cannot_be_written_fails_and_nothing_is_made_in_its_place(tmp_path, provider, objective) -> None:
+    """A canned program ran instead: it wrote the request into the file, or a workbook with "alpha 2, beta 4, gamma 6", and the call was a success."""
+    adapter = CodeInterpreterAdapter(_settings(tmp_path).adapters.code_interpreter, provider=provider())
 
-    result = await adapter.execute(
-        _request(
-            tmp_path,
-            "generate_and_run",
-            objective="Turn these notes into a Markdown report named meeting-report.md: desktop inspection passed, browser screenshot pending.",
-            approved=True,
-        )
-    )
+    result = await adapter.execute(_request(tmp_path, "generate_and_run", objective=objective, approved=True))
 
-    assert result.status.value == "succeeded"
-    assert result.output["generation_repaired"] is True
-    assert "meeting-report.md" in result.output["files_created"]
-    assert "desktop inspection passed" in (tmp_path / "code" / "task_code" / "meeting-report.md").read_text(encoding="utf-8")
-
-@pytest.mark.asyncio
-async def test_code_interpreter_falls_back_when_structured_generation_fails_for_simple_file(tmp_path) -> None:
-    adapter = CodeInterpreterAdapter(_settings(tmp_path).adapters.code_interpreter, provider=BrokenStructuredProvider())
-
-    result = await adapter.execute(
-        _request(
-            tmp_path,
-            "generate_and_run",
-            objective="Run a small local script that creates route-checklist.md: inspect desktop, search files, deliver artifact.",
-            approved=True,
-        )
-    )
-
-    assert result.status.value == "succeeded"
-    assert result.output["generation_repaired"] is True
-    assert "route-checklist.md" in result.output["files_created"]
+    assert result.status.value == "failed" and result.error_message
+    folder = tmp_path / "code" / "task_code"
+    assert not [file.name for file in folder.rglob("*") if file.suffix in {".md", ".xlsx"}]
 
 @pytest.mark.asyncio
 async def test_code_interpreter_blocks_dangerous_imports_by_default(tmp_path) -> None:
@@ -457,23 +438,6 @@ async def test_docker_backend_runs_with_network_disabled_and_security_flags(tmp_
     assert "no-new-privileges" in args
     assert "--mount" in args
     assert any(str(workspace) in item for item in args)
-
-@pytest.mark.asyncio
-async def test_code_interpreter_fallback_can_create_and_load_excel_workbook(tmp_path) -> None:
-    adapter = CodeInterpreterAdapter(_settings(tmp_path).adapters.code_interpreter, provider=BrokenStructuredProvider())
-
-    result = await adapter.execute(
-        _request(
-            tmp_path,
-            "generate_and_run",
-            objective="Create a simple Python script to generate and load an Excel workbook.",
-            approved=True,
-        )
-    )
-
-    assert result.status.value == "succeeded"
-    assert "workbook.xlsx" in result.output["files_created"]
-    assert "created and loaded" in result.output["stdout"]
 
 def test_import_validation_allows_openpyxl_and_third_party() -> None:
     from agent_control.tools.code_interpreter import _validate_python

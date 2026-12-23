@@ -14,7 +14,7 @@ from agent_control.schemas import (
 # operations (organize_plan, rename_plan) deliberately do not qualify - they
 # describe a change without making it.
 _WRITE_OPERATIONS = frozenset(
-    {"write_text_file", "write_files", "materialize_static_app", "web_app_preview", "apply_manifest", "scaffold", "write_file", "edit_file"}
+    {"write_text_file", "write_files", "materialize_static_app", "apply_manifest", "scaffold", "write_file", "edit_file"}
 )
 
 
