@@ -319,3 +319,14 @@ async def test_what_a_finished_task_left_running_can_be_stopped_by_a_later_one(t
     )
     programs.release("task_build")  # the worker does this once the task has ended
     assert (await adapter.execute(later)).status == ToolResultStatus.SUCCEEDED
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_the_build_operations_are_shown_by_example_only_when_commands_are_on(tmp_path, allow) -> None:
+    """A local model copies the examples: naming the operations in the description was not enough."""
+    settings = AppSettings(_env_file=None, adapters={"code_interpreter": {
+        "enabled": True, "workspace_root": str(tmp_path), "allow_commands": allow}})
+    definitions = build_tool_registry(settings, "http://127.0.0.1:8765").definitions
+    shown = next(item for item in definitions if item.name == "code.interpreter").examples
+
+    assert [item["operation"] for item in shown][: 2 if allow else 1] == (["write_file", "start_program"] if allow else ["generate_and_run"])
