@@ -1,12 +1,8 @@
-"""MCP server exposing YBM to MCP clients (Claude Code, Codex, etc.).
+"""YBM for other agents (Claude Code, Codex and others), over MCP: `ybm-mcp`. The repository's .mcp.json registers it for Claude Code.
 
-Run from the repo root (so config/config.yaml and the SQLite DB resolve):
-
-    PYTHONPATH=backend/src python -m agent_control.mcp_server
-
-The repo-root .mcp.json registers it for Claude Code automatically. Tools
-operate on the same database the Telegram/worker stack uses, so a task
-created here is picked up by the running worker like any other task.
+It works on the same database as the running YBM, so a task made here is done like any other, under the same rules. One rule is only for here: another
+agent can ask for work, read what was done and ask for it to be undone, and it never decides for the owner. There is no way to approve anything here, and
+it answers only the questions of tasks it made itself. What waits for the owner is asked on their phone.
 """
 
 from __future__ import annotations
@@ -16,10 +12,12 @@ from functools import lru_cache
 from mcp.server.fastmcp import FastMCP
 
 from agent_control import places
+from agent_control.channels.undo_command import can_undo, start_undo
 from agent_control.clarification import objective_after_answer
-from agent_control.config import load_settings
-from agent_control.schemas import TaskRecord, TaskStatus
-from agent_control.storage import Database, Repositories
+from agent_control.config import AppSettings, load_settings
+from agent_control.schemas import ChannelType, InboundMessage, MessageKind, TaskRecord, TaskStatus
+from agent_control.storage import AuditLogger, Database, Repositories
+from agent_control.storage.redaction import redact_text
 from agent_control.tools.coding_agent import (
     load_session,
     load_sessions,
@@ -31,18 +29,18 @@ mcp = FastMCP("ybm")
 
 
 @lru_cache(maxsize=1)
-def _state() -> tuple[Repositories, str]:
+def _state() -> tuple[Repositories, AppSettings]:
     settings = load_settings()
     database = Database(settings.storage.database_url)
     database.initialize()
-    return Repositories.for_database(database), settings.adapters.coding_agent.session_root
+    return Repositories.for_database(database), settings
 
 
 @mcp.tool()
 def create_task(objective: str) -> dict:
     """Create a YBM task; the running worker plans and executes it."""
     repositories, _ = _state()
-    task = repositories.tasks.create(objective, metadata={"source_channel": "mcp"})
+    task = repositories.tasks.create(objective, metadata={"source_channel": ChannelType.MCP.value})
     return _task_brief(task)
 
 
@@ -65,11 +63,13 @@ def list_tasks(limit: int = 10) -> list[dict]:
 
 @mcp.tool()
 def answer_task_question(task_id: str, answer: str) -> dict:
-    """Answer a task that is waiting in 'clarifying' state and resume it."""
+    """Answer a question of a task you created, which is in 'clarifying' state, and let it go on."""
     repositories, _ = _state()
     task = repositories.tasks.get(task_id)
     if task is None:
         return {"error": f"task not found: {task_id}"}
+    if task.metadata.get("source_channel") != ChannelType.MCP.value:
+        return {"error": "the owner of this computer was asked, so only they can answer"}
     if task.status != TaskStatus.CLARIFYING:
         return {"error": f"task is not waiting for an answer (status: {task.status.value})"}
     repositories.tasks.update_objective(task.id, objective_after_answer(task, answer))
@@ -98,16 +98,54 @@ def answer_task_question(task_id: str, answer: str) -> dict:
 
 
 @mcp.tool()
+def task_receipt(task_id: str) -> dict:
+    """What a task really did: files changed, tools used, what was approved, what left the computer, what is uncertain, and whether it can be undone."""
+    from agent_control.admin import build_task_receipt
+
+    repositories, settings = _state()
+    return build_task_receipt(repositories, settings, task_id) or {"error": f"task not found: {task_id}"}
+
+
+@mcp.tool()
+def waiting_approvals() -> dict:
+    """What waits for the owner's yes or no. You cannot decide it, and neither can YBM: tell the owner, or look again later."""
+    from agent_control.bootstrap import admin_console_url
+
+    repositories, settings = _state()
+    waiting = [
+        {"task_id": item.task_id, "what": redact_text(item.summary), "risk": item.risk_level.value, "expires_at": item.expires_at.isoformat()}
+        for item in repositories.approvals.list_pending()
+    ]
+    on_the_phone = settings.channels.telegram.enabled and bool(repositories.tasks.owners_chat())
+    return {"waiting": waiting, "the_owner_decides_at": [*(["Telegram"] if on_the_phone else []), admin_console_url(settings, with_token=False)]}
+
+
+@mcp.tool()
+def undo_task(task_id: str) -> dict:
+    """Put the files that a task moved back where they were. That is a task of its own, and the owner is asked for it as for the move."""
+    repositories, settings = _state()
+    task = repositories.tasks.get(task_id)
+    if task is None:
+        return {"error": f"task not found: {task_id}"}
+    if not can_undo(task):
+        return {"error": "there is nothing to undo for this task"}
+    asked = InboundMessage(channel=ChannelType.MCP, kind=MessageKind.TEXT, sender_id="agent", chat_id="", text="undo that")
+    message = start_undo(repositories, AuditLogger(repositories.audit, settings.logging.redact_patterns), task, inbound=asked, conversation_id=None)
+    made = str(repositories.tasks.get(task_id).metadata.get("undo_task_id") or "")
+    return {"message": message, "undo_task_id": made or None}
+
+
+@mcp.tool()
 def coding_sessions(limit: int = 10) -> list[dict]:
     """List recent background coding-agent sessions (codex/claude_code/github_copilot)."""
-    _, session_root = _state()
+    session_root = _state()[1].adapters.coding_agent.session_root
     return [_session_brief(session) for session in load_sessions(session_root, limit=limit)]
 
 
 @mcp.tool()
 def coding_session_log(session_id: str, max_chars: int = 4000) -> str:
     """Return the tail of a coding session's live log."""
-    _, session_root = _state()
+    session_root = _state()[1].adapters.coding_agent.session_root
     session = load_session(session_root, session_id)
     if session is None:
         return f"session not found: {session_id}"
@@ -117,7 +155,7 @@ def coding_session_log(session_id: str, max_chars: int = 4000) -> str:
 @mcp.tool()
 def stop_coding_session(session_id: str) -> dict:
     """Request termination of a running coding session."""
-    _, session_root = _state()
+    session_root = _state()[1].adapters.coding_agent.session_root
     session = load_session(session_root, session_id)
     if session is None:
         return {"error": f"session not found: {session_id}"}

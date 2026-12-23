@@ -1057,11 +1057,10 @@ def create_admin_router(
     @router.get("/api/tasks/{task_id}/receipt")
     def admin_task_receipt(request: Request, task_id: str) -> dict[str, Any]:
         loaded = require_admin(request)
-        repositories = repositories_loader()
-        receipt = build_task_receipt(repositories, loaded, task_id)
+        receipt = build_task_receipt(repositories_loader(), loaded, task_id)
         if receipt is None:
             raise HTTPException(status_code=404, detail="task not found")
-        return _redact_admin_output(receipt, loaded)
+        return receipt
 
     def resolve_artifact_file(artifact_id: str, loaded: AppSettings) -> Path:
         repositories = repositories_loader()
@@ -3620,7 +3619,7 @@ def build_task_receipt(repositories: Repositories, settings: AppSettings, task_i
 
     duration_seconds = max(0.0, (task.updated_at - task.created_at).total_seconds())
 
-    return {
+    receipt = {
         "task_id": task.id,
         "objective": task.objective,
         "status": task.status.value,
@@ -3644,6 +3643,7 @@ def build_task_receipt(repositories: Repositories, settings: AppSettings, task_i
         "created_at": task.created_at.isoformat(),
         "updated_at": task.updated_at.isoformat(),
     }
+    return _redact_admin_output(receipt, settings)
 
 
 # needs_approval never reached an adapter at all; denied/cancelled were

@@ -320,6 +320,16 @@ class TaskRepository:
             ).fetchall()
         return [self._row_to_task(row) for row in rows]
 
+    def owners_chat(self) -> dict[str, str]:
+        """Where the owner last wrote from their phone, for what is theirs to know although no message of theirs started it. {} when they never did."""
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT json_extract(metadata_json, '$.source_chat_id') AS chat FROM tasks WHERE json_extract(metadata_json, '$.source_channel') = ? "
+                "AND chat IS NOT NULL ORDER BY created_at DESC LIMIT 1",
+                (ChannelType.TELEGRAM.value,),
+            ).fetchone()
+        return {"source_channel": ChannelType.TELEGRAM.value, "source_chat_id": str(row["chat"])} if row else {}
+
     def list_for_conversation(self, conversation_id: str, limit: int = 50) -> list[TaskRecord]:
         """Oldest-first (a chat transcript reads top-to-bottom), unlike
         list_recent's newest-first - used by the local web chat channel
