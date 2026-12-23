@@ -95,6 +95,19 @@ local settings and task data. Use `--no-desktop` with `ybm.sh` on a headless mac
 From a checkout, `install.sh` also accepts `--dry-run`, `--verify`, `--no-prompt`, and
 `--install-dir DIR`. `YBM_INSTALL_DIR` and `YBM_DRY_RUN=1` provide environment equivalents.
 
+## Python package
+
+From the release after 0.2.1 on, YBM is also a Python package with the console in it. With [uv](https://docs.astral.sh/uv/) installed, download `ybm-<version>-py3-none-any.whl` from the
+release and run:
+
+```bash
+uvx --from ./ybm-<version>-py3-none-any.whl ybm   # try it: runs until Ctrl+C
+uv tool install ./ybm-<version>-py3-none-any.whl  # keep it: then `ybm start`, `ybm stop`
+```
+
+Your settings, history and logs are in `.ybm` in your home folder. Set `YBM_HOME` to use another folder. For voice, write `[voice]` after the file's name, and `[desktop]` to let it
+control the screen on Windows: `uv tool install "./ybm-<version>-py3-none-any.whl[voice,desktop]"`. WhatsApp and the VS Code extension are not in the package.
+
 ## Docker for a headless server
 
 Docker runs the published `ghcr.io/oney-erge/ybm:latest` headless image. It bundles the admin

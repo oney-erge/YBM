@@ -107,6 +107,8 @@ def install_bridge_dependencies() -> tuple[bool, str]:
     channel on gets them installed here the first time the bridge starts.
     Returns ``(ok, detail)``; never raises, so the caller decides how to report.
     """
+    if not BRIDGE_DIR.is_dir():
+        return False, "the Python package comes without the WhatsApp part: install YBM with an installer or from its repository to use it"
     if shutil.which("npm") is None:
         return False, "npm was not found on PATH - install Node.js 22.22+ (https://nodejs.org)"
     use_lockfile = (BRIDGE_DIR / "package-lock.json").exists()

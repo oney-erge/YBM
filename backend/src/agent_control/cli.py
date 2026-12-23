@@ -39,7 +39,7 @@ from agent_control.config import AppSettings, backend_base_url, load_settings
 from agent_control.llm import LLMMessageClassifier, build_default_llm_provider
 from agent_control.llm.classifier import MessageClassifier
 from agent_control.abilities.context import relevant, render as render_notes, route_of
-from agent_control import gaming
+from agent_control import gaming, places
 from agent_control.llm.decision import DecisionModelClient, build_decision_classifier
 from agent_control.task_inbox import find_steerable_task
 from agent_control.llm.providers import build_major_llm_provider, build_role_llm_provider
@@ -96,7 +96,7 @@ def build_repositories() -> tuple[Repositories, AuditLogger]:
 
 
 def _frontend_dir() -> Path:
-    return Path(__file__).resolve().parents[3] / "frontend"
+    return places.shipped("frontend")
 
 
 def _run_npm_script(script: str) -> int:
@@ -803,8 +803,7 @@ async def run_calibrate() -> int:
 
     settings = load_settings()
     client = DecisionModelClient(settings.decision)
-    root = Path(__file__).resolve().parents[3]
-    results = await calibrate(root / "skills" / "starter", root / "e2e" / "calibration_cases.json", client.yes_no)
+    results = await calibrate(places.shipped("skills/starter"), places.shipped("e2e/calibration_cases.json"), client.yes_no)
     print(render(results))
     return 0 if all(result.ok for result in results) else 1
 
@@ -1098,7 +1097,11 @@ def main() -> None:
     parser = argparse.ArgumentParser("ybm")
     parser.add_argument(
         "command",
+        nargs="?",
+        default="run",
+        help="without one, `run`: set up what is missing, start everything, open the console, and end it all with Ctrl+C",
         choices=[
+            "run",
             "doctor",
             "setup",
             "onboard",
@@ -1155,10 +1158,17 @@ def main() -> None:
     )
     parser.add_argument("--out", default=None, help="output directory for `backup` (default: .agent_control/backups)")
     args = parser.parse_args()
+    args.out = os.path.abspath(args.out) if args.out else None  # a folder named from where the command was given
+    places.go_home()
 
     _configure_logging_for_command(args.command)
 
-    if args.command == "doctor":
+    if args.command == "run":
+        from agent_control.supervisor import run_foreground
+        raise SystemExit(run_setup(telegram_token=args.telegram_token, quiet=True) or run_foreground(
+            no_telegram=args.no_telegram, no_whatsapp=args.no_whatsapp, no_worker=args.no_worker, no_localdeploy=args.no_localdeploy, open_browser=True,
+        ))
+    elif args.command == "doctor":
         raise SystemExit(run_doctor(quiet=args.quiet))
     elif args.command == "setup":
         raise SystemExit(run_setup(telegram_token=args.telegram_token, quiet=args.quiet))

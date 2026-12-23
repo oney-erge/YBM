@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_control import cli, processes, supervisor
+from agent_control import cli, places, processes, supervisor
 from agent_control.supervisor import ServiceSpec
 
 LASTS = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"]
@@ -24,7 +24,7 @@ ANSWERS = "import sys, socketserver, http.server as h; socketserver.TCPServer(('
 @pytest.fixture
 def stack(tmp_path, monkeypatch):
     """A supervisor in a thread over the given services, and the end of everything it started."""
-    monkeypatch.setattr(supervisor, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(places, "home", lambda: tmp_path)
     monkeypatch.setattr(supervisor, "RESTART_DELAY", 0.2)
     threads: list[threading.Thread] = []
     codes: list[int] = []
@@ -123,7 +123,7 @@ def test_what_already_answers_is_used_and_never_ended(stack, tmp_path):
 
 
 def test_leftovers_are_ended_and_a_number_given_to_another_program_is_not_touched(tmp_path, monkeypatch):
-    monkeypatch.setattr(supervisor, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(places, "home", lambda: tmp_path)
     session = {"start_new_session": True} if os.name != "nt" else {}
     ours, another = (subprocess.Popen(LASTS, stdout=subprocess.DEVNULL, **session) for _ in range(2))
     try:
@@ -139,7 +139,7 @@ def test_leftovers_are_ended_and_a_number_given_to_another_program_is_not_touche
 
 
 def test_the_older_supervisors_are_ended_once_and_only_when_the_number_is_still_theirs(tmp_path, monkeypatch):
-    monkeypatch.setattr(supervisor, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(places, "home", lambda: tmp_path)
     lines = {11: "powershell.exe -File C:\\x\\scripts\\run_supervised.ps1 -Name worker", 12: "notepad.exe", 13: "python -m agent_control.cli run-scheduler"}
     ended: list[int] = []
     monkeypatch.setattr(supervisor.processes, "started", lambda pid: "then" if pid in lines else None)
@@ -164,7 +164,7 @@ def test_a_second_start_does_not_start_a_second_supervisor(stack, capsys):
 
 
 def test_a_log_does_not_grow_for_ever(tmp_path, monkeypatch):
-    monkeypatch.setattr(supervisor, "_repo_root", lambda: tmp_path)
+    monkeypatch.setattr(places, "home", lambda: tmp_path)
     monkeypatch.setattr(supervisor, "LOG_BYTES", 10)
     supervisor._log_path("worker").write_text("0123456789 and more\n", encoding="utf-8")
     supervisor._open_log("worker").close()

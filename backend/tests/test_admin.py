@@ -1594,7 +1594,7 @@ def test_admin_doctor_reports_not_ok_when_any_check_fails(monkeypatch, tmp_path)
 def test_admin_service_log_returns_the_tail_of_a_real_log_file(monkeypatch, tmp_path) -> None:
     """docs/archive/UI_UX_AUDIT.md Phase 9: a per-service log link from the console
     instead of needing `ybm logs <service>` in a terminal."""
-    monkeypatch.setattr("agent_control.supervisor._repo_root", lambda: tmp_path)
+    monkeypatch.setattr("agent_control.places.home", lambda: tmp_path)
     log_dir = tmp_path / ".agent_control" / "logs"
     log_dir.mkdir(parents=True)
     (log_dir / "worker.log").write_text("line 1\nline 2\nline 3\n", encoding="utf-8")
@@ -1612,7 +1612,7 @@ def test_admin_service_log_returns_the_tail_of_a_real_log_file(monkeypatch, tmp_
 
 
 def test_admin_service_log_returns_empty_when_no_log_exists_yet(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr("agent_control.supervisor._repo_root", lambda: tmp_path)
+    monkeypatch.setattr("agent_control.places.home", lambda: tmp_path)
     database_url = f"sqlite:///{tmp_path / 'admin.db'}"
     repositories = _repositories(database_url)
     client = _admin_client(repositories)

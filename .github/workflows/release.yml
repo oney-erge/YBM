@@ -120,6 +120,15 @@ jobs:
       - name: Stage the release payload
         run: python scripts/package_release.py --version "${{ steps.version.outputs.version }}"
 
+      # With the newest dependencies pyproject.toml allows, as a person gets them: the
+      # lock file is not part of a Python package.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Build the Python package and use it with an empty home folder
+        run: python scripts/check_package.py --latest --keep dist
+
       # Pinned to v5: WiX v6 introduced the Open Source Maintenance Fee, whose
       # EULA must be accepted before the binaries run at all. v5 is the last
       # release without it. Installed as a dotnet tool rather than through a
@@ -204,7 +213,7 @@ jobs:
         shell: pwsh
         run: |
           $lines = @()
-          foreach ($file in Get-ChildItem dist\*.zip, dist\*.tar.gz, dist\*.msi, dist\*.bat, dist\*.ps1) {
+          foreach ($file in Get-ChildItem dist\*.zip, dist\*.tar.gz, dist\*.msi, dist\*.bat, dist\*.ps1, dist\*.whl) {
             $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
             $lines += "$hash  $($file.Name)"
           }
@@ -225,6 +234,7 @@ jobs:
             dist/*.msi
             dist/*.bat
             dist/*.ps1
+            dist/*.whl
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -252,6 +262,7 @@ jobs:
             dist/*.tar.gz
             dist/*.bat
             dist/*.ps1
+            dist/*.whl
 
   container-publish:
     name: Publish container
@@ -375,6 +386,7 @@ jobs:
             dist\YBM-unix.tar.gz `
             dist\Install-YBM.bat `
             dist\Install-YBM.ps1 `
+            (Get-ChildItem dist\*.whl).FullName `
             dist\SHA256SUMS.txt `
             --title "YBM $version" `
             --notes-file release-notes.md `
