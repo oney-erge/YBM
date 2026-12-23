@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from agent_control.cli import _fact_checker
 from agent_control.config import AppSettings, DecisionConfig
-from agent_control.orchestration import TaskWorker
+from agent_control.orchestration import TaskWorker, ToolExecutor
 from agent_control.orchestration.request_facts import CHECKS_KEY, FACT_QUESTIONS, RequestFacts
+from agent_control.orchestration.signals import apply_task_signal
+from agent_control.policy import PolicyEngine
+from agent_control.schemas import OperatorDecision, TaskStatus
 from helpers import make_repos
 
 
@@ -56,23 +61,96 @@ def test_a_task_carries_the_answers_to_every_rule_that_reads_it() -> None:
 # --- the worker ----------------------------------------------------------------------------------------------------------------------------
 
 
+async def _decided(answer: str = "decision") -> str:
+    return answer
+
+
+async def _first_step(worker: TaskWorker, task):
+    """The two moments of a first step: before the model call, and beside it."""
+    task = await worker._with_facts_for_the_prompt(task)
+    _, names, answers = await worker._beside(task, _decided())
+    return worker._keep_facts(task, names, answers)
+
+
 @pytest.mark.asyncio
-async def test_the_worker_asks_once_before_the_first_step_and_keeps_the_answers(tmp_path) -> None:
+async def test_only_the_fact_the_prompt_needs_is_waited_for_and_each_is_asked_once(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
     asked: list[tuple[str, tuple[str, ...]]] = []
 
     async def checks(request: str, names: tuple[str, ...]) -> dict[str, bool]:
         asked.append((request, names))
-        return {"deletes": False, "moves": True, "counts_things": False}
+        return {name: name == "moves" for name in names}
+
+    text = "Sort the files. Do not delete anything."
+    worker = TaskWorker(repos, audit, fact_checks=checks)
+    task = await _first_step(worker, repos.tasks.create(text, metadata={"original_message_text": text}))
+    assert asked == [(text, ("depends_on_today",)), (text, ("deletes", "moves", "counts_things", "installs_software"))]
+    assert task.metadata[CHECKS_KEY] == {
+        "depends_on_today": False, "deletes": False, "moves": True, "counts_things": False, "installs_software": False,
+    }
+    assert not RequestFacts.from_task(task).deletes
+    await _first_step(worker, task)
+    assert len(asked) == 2  # not again
+
+
+@pytest.mark.asyncio
+async def test_the_other_facts_are_asked_while_the_model_decides(tmp_path) -> None:
+    """They used to be asked first, about a third of a second each, with the graphics card idle."""
+    repos, audit = make_repos(tmp_path)
+    deciding, answered = asyncio.Event(), asyncio.Event()
+
+    async def checks(request: str, names: tuple[str, ...]) -> dict[str, bool]:
+        await asyncio.wait_for(deciding.wait(), 5)  # answers only once the model call has begun
+        answered.set()
+        return {"counts_things": True}
+
+    async def decide() -> str:
+        deciding.set()
+        await asyncio.wait_for(answered.wait(), 5)  # and the model call ends only once they are answered: neither may wait for the other
+        return "decision"
 
     worker = TaskWorker(repos, audit, fact_checks=checks)
-    task = repos.tasks.create("Sort the files. Do not delete anything.", metadata={"original_message_text": "Sort the files. Do not delete anything."})
-    task = await worker._with_request_facts(task)
-    assert task.metadata[CHECKS_KEY] == {"deletes": False, "moves": True, "counts_things": False}
-    assert asked == [("Sort the files. Do not delete anything.", ("deletes", "moves", "counts_things", "depends_on_today", "installs_software"))]
-    await worker._with_request_facts(task)
-    assert len(asked) == 1  # not again
-    assert not RequestFacts.from_task(task).deletes
+    decision, _, answers = await worker._beside(repos.tasks.create("How many?"), decide())
+    assert (decision, answers) == ("decision", {"counts_things": True})
+
+
+@pytest.mark.asyncio
+async def test_a_model_call_that_fails_ends_the_questions_too(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    ended = asyncio.Event()
+
+    async def checks(request: str, names: tuple[str, ...]) -> dict[str, bool]:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            ended.set()
+        return {}
+
+    async def decide() -> str:
+        await asyncio.sleep(0.01)
+        raise RuntimeError("model down")
+
+    with pytest.raises(RuntimeError, match="model down"):
+        await TaskWorker(repos, audit, fact_checks=checks)._beside(repos.tasks.create("How many?"), decide())
+    await asyncio.wait_for(ended.wait(), 5)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_while_the_model_decides_is_not_lost_to_the_answers(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("How many files are there?")
+
+    async def checks(request: str, names: tuple[str, ...]) -> dict[str, bool]:
+        return {name: True for name in names}
+
+    class Pausing:
+        async def decide(self, *args, **kwargs):
+            apply_task_signal(repos, audit, task.id, "pause", "operator", {})
+            return OperatorDecision(action="done", final_answer="Three.", reasoning="counted")
+
+    executor = ToolExecutor(PolicyEngine(AppSettings(_env_file=None), audit), repos, audit, adapters={}, tool_definitions={})
+    result = await TaskWorker(repos, audit, executor=executor, operator=Pausing(), fact_checks=checks).process_task(task.id)
+    assert result.status == TaskStatus.PAUSED and repos.tasks.get(task.id).status == TaskStatus.PAUSED
 
 
 @pytest.mark.asyncio
@@ -81,12 +159,11 @@ async def test_a_request_no_pattern_matched_is_asked_only_the_added_questions(tm
     asked: list = []
 
     async def checks(request: str, names: tuple[str, ...]) -> dict[str, bool]:
-        asked.append(names)
+        asked.extend(names)
         return {}
 
-    task = repos.tasks.create("Hello there.", metadata={"original_message_text": "Hello there."})
-    task = await TaskWorker(repos, audit, fact_checks=checks)._with_request_facts(task)
-    assert asked == [("counts_things", "depends_on_today", "installs_software")] and CHECKS_KEY in task.metadata  # the added questions in one call, never the pattern facts
+    task = await _first_step(TaskWorker(repos, audit, fact_checks=checks), repos.tasks.create("Hello there.", metadata={"original_message_text": "Hello there."}))
+    assert sorted(asked) == ["counts_things", "depends_on_today", "installs_software"] and CHECKS_KEY in task.metadata
 
 
 @pytest.mark.asyncio
@@ -98,9 +175,9 @@ async def test_a_model_that_fails_leaves_the_patterns_words_and_a_worker_without
 
     text = "Delete the old files."
     task = repos.tasks.create(text, metadata={"original_message_text": text})
-    failed = await TaskWorker(repos, audit, fact_checks=broken)._with_request_facts(task)
+    failed = await _first_step(TaskWorker(repos, audit, fact_checks=broken), task)
     assert CHECKS_KEY not in failed.metadata and RequestFacts.from_task(failed).deletes
-    plain = await TaskWorker(repos, audit)._with_request_facts(task)
+    plain = await _first_step(TaskWorker(repos, audit), task)
     assert CHECKS_KEY not in plain.metadata
 
 
