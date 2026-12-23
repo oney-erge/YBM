@@ -10,6 +10,8 @@ from agent_control.cli import _fact_checker
 from agent_control.config import AppSettings, DecisionConfig
 from agent_control.orchestration import TaskWorker
 from agent_control.orchestration.request_facts import CHECKS_KEY, FACT_QUESTIONS, RequestFacts
+from agent_control.orchestration.signals import apply_task_signal
+from agent_control.schemas import OperatorDecision, TaskStatus
 from helpers import make_repos
 
 
@@ -130,6 +132,23 @@ async def test_a_model_call_that_fails_ends_the_questions_too(tmp_path) -> None:
     with pytest.raises(RuntimeError, match="model down"):
         await TaskWorker(repos, audit, fact_checks=checks)._beside(repos.tasks.create("How many?"), decide())
     await asyncio.wait_for(ended.wait(), 5)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_while_the_model_decides_is_not_lost_to_the_answers(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("How many files are there?")
+
+    async def checks(request: str, names: tuple[str, ...]) -> dict[str, bool]:
+        return {name: True for name in names}
+
+    class Pausing:
+        async def decide(self, *args, **kwargs):
+            apply_task_signal(repos, audit, task.id, "pause", "operator", {})
+            return OperatorDecision(action="done", final_answer="Three.", reasoning="counted")
+
+    result = await TaskWorker(repos, audit, operator=Pausing(), fact_checks=checks).process_task(task.id)
+    assert result.status == TaskStatus.PAUSED and repos.tasks.get(task.id).status == TaskStatus.PAUSED
 
 
 @pytest.mark.asyncio
