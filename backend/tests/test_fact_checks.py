@@ -8,9 +8,10 @@ import pytest
 
 from agent_control.cli import _fact_checker
 from agent_control.config import AppSettings, DecisionConfig
-from agent_control.orchestration import TaskWorker
+from agent_control.orchestration import TaskWorker, ToolExecutor
 from agent_control.orchestration.request_facts import CHECKS_KEY, FACT_QUESTIONS, RequestFacts
 from agent_control.orchestration.signals import apply_task_signal
+from agent_control.policy import PolicyEngine
 from agent_control.schemas import OperatorDecision, TaskStatus
 from helpers import make_repos
 
@@ -147,7 +148,8 @@ async def test_a_pause_while_the_model_decides_is_not_lost_to_the_answers(tmp_pa
             apply_task_signal(repos, audit, task.id, "pause", "operator", {})
             return OperatorDecision(action="done", final_answer="Three.", reasoning="counted")
 
-    result = await TaskWorker(repos, audit, operator=Pausing(), fact_checks=checks).process_task(task.id)
+    executor = ToolExecutor(PolicyEngine(AppSettings(_env_file=None), audit), repos, audit, adapters={}, tool_definitions={})
+    result = await TaskWorker(repos, audit, executor=executor, operator=Pausing(), fact_checks=checks).process_task(task.id)
     assert result.status == TaskStatus.PAUSED and repos.tasks.get(task.id).status == TaskStatus.PAUSED
 
 
