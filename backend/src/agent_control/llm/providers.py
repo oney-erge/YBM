@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 
 from agent_control.config import AppSettings, LLMProfileConfig
 from agent_control.config_sync import read_env_value
+from agent_control.egress import tls
 from agent_control.llm.cloud_gate import CloudFallbackNeeded, is_allowed, is_hosted
 from agent_control.prompts import render_prompt
 
@@ -196,7 +197,7 @@ class OpenAICompatibleProvider:
         return data
 
     async def _post(self, url: str, payload: dict, headers: dict) -> dict:
-        async with httpx.AsyncClient(timeout=self.profile.timeout_seconds) as client:
+        async with httpx.AsyncClient(timeout=self.profile.timeout_seconds, verify=tls()) as client:
             response = await client.post(url, headers=headers, json=payload)
             try:
                 response.raise_for_status()

@@ -85,16 +85,15 @@ def isolate_repo_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
 def fast_throwaway_databases(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test databases are thrown away, so nothing waits for the disk.
 
-    Every repository call opens its own connection and commits, and each commit flushes the file to disk. That is what a product database must do and it
-    costs nothing in one test, but sixteen parallel workers on Windows queued behind the disk and ordinary 0.5 second tests took 25 seconds. The product
-    code is untouched: only connections made while a test runs skip the flush.
+    Every commit flushes the file to disk. That is what a product database must do and it costs nothing in one test, but sixteen parallel workers on
+    Windows queued behind the disk and ordinary 0.5 second tests took 25 seconds. The product code is untouched: only connections made while a test runs
+    skip the flush. Nothing else may differ here: a journal mode is a property of the file, and one set here changed it under the test's other process.
     """
     real_connect = sqlite3.connect
 
     def connect(*args, **kwargs):
         connection = real_connect(*args, **kwargs)
         connection.execute("PRAGMA synchronous = OFF")
-        connection.execute("PRAGMA journal_mode = MEMORY")
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", connect)

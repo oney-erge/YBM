@@ -23,6 +23,7 @@ are in [docs/DESIGN.md](docs/DESIGN.md) and in its pull request. The long entrie
 
 ### Changed
 
+- YBM's own work between two answers of the model takes less than a quarter of the time (a recorded job of 45 steps: 25 seconds instead of 51). The database stays open and uses SQLite's write-ahead log; every write still reaches the disk before the work goes on.
 - A cloud key that another program set on this computer is offered in the first screen and never used by itself. A key in YBM's own `.env` still is.
 - One supervisor in Python starts, watches and ends the services on Windows, macOS and Linux. A service that falls is started again (R1).
 - Waiting for work takes three processes and 174 MB instead of five and 312 MB (R2).

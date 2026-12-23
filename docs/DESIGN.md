@@ -179,7 +179,7 @@ a new `file_permissions.py` used by the vault, the database, the logs and the su
 `updates.check_enabled` key (default on). **What it replaces and deletes.** The approval floor's unconditional OR, the batch's first-call risk, the
 pending-call-only sweep and the scheduler's bare loop are replaced in place. The rest of the audit was not ported because main already does it another
 way (orphan paging, in-flight marking, metadata revisions, clarification routing, model-error classification, container restarts) or because the
-change no longer fits (WAL journaling broke the cross-process tests; a cap on changed-file lists would cut the evidence claim checks read; mypy in CI
+change no longer fits (WAL journaling broke the cross-process tests, because the test setup changed the journal mode under them; it is on since 12/23; a cap on changed-file lists would cut the evidence claim checks read; mypy in CI
 needs its own typing pass). Four findings stay open and are listed under Known limits in `ROADMAP.md`. **Measured.** The full suite: 3,529 passed and
 5 skipped (3,522 and 2 before), with the audit's own tests for each kept fix. No prompt, tool schema or recorded fixture changes, so there is no live
 before-and-after.

@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import gc
 import json
 import os
 import re
@@ -199,10 +198,9 @@ async def pull_the_plug(cli: Any, services: tuple[asyncio.Task, ...], database: 
     with contextlib.closing(sqlite3.connect(database, timeout=10)) as book, contextlib.closing(sqlite3.connect(moment)) as kept:
         book.backup(kept)
     await stop(*services)
-    gc.collect()  # a connection that is still open would keep the file
-    for part in ("", "-wal", "-shm"):
-        database.with_name(database.name + part).unlink(missing_ok=True)
-    moment.rename(database)
+    with contextlib.closing(sqlite3.connect(moment)) as kept, contextlib.closing(sqlite3.connect(database, timeout=10)) as book:
+        kept.backup(book)
+    moment.unlink()
     return start(cli)
 
 
