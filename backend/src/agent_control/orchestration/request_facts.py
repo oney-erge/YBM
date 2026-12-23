@@ -124,8 +124,12 @@ FACT_CONFIRM_AT = 0.5
 #: depends_on_today, measured on the running decision model: 11 of 12 phrasings of a relative time clear 0.35 (the one that does not is "what day of the week
 #: is it?", 0.11), none of 12 ordinary requests does (the highest is 0.30), and 19 of 251 messages in the e2e suites clear 0.5, nearly all of them about a time.
 FACT_CONFIRM_AT_BY_NAME = {"depends_on_today": 0.35, "installs_software": 0.9, "answer_declines": 0.6}
-#: Where the answers are kept: a task's metadata, `{fact: bool}`, written once before its first step (orchestration/planning.py).
+#: Where the answers are kept: a task's metadata, `{fact: bool}`, written during its first step (orchestration/planning.py), and which facts were asked.
 CHECKS_KEY = "fact_checks"
+ASKED_KEY = "fact_checks_asked"
+#: The facts that say something in the Operator's prompt, so they are asked before its first call. Every other fact is read by a rule about the
+#: call or the answer that comes back.
+FACTS_IN_THE_PROMPT = ("depends_on_today",)
 
 
 def today_note(checks: Any, now: datetime | None = None) -> str:
