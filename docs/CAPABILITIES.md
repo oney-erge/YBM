@@ -81,7 +81,7 @@ approval policy. Adding a source folder to a project never grants that access.
 | `mcp.client` | `terminal.run` | Discover, health-check, and call configured external MCP servers. Can install a new stdio server config. |
 | `browser.open` | `browser.open` | Open URLs, search, summarize pages, inspect tabs, screenshot. |
 | `browser.control` | `browser.control` | Navigate, click, fill forms, close tabs. |
-| `computer.use` | `desktop.control` | Windows-only. `observe` returns a screenshot plus UI tree; `act` does one click, key or text entry; `run_goal` runs a bounded mouse/keyboard loop (8 steps by default). See the limits below. |
+| `computer.use` | `desktop.control` | Windows-only. `observe` returns a screenshot plus UI tree; `act` does one click, key or text entry; `run_goal` runs a bounded mouse/keyboard loop (30 steps by default) and stops when an action keeps changing nothing. See the limits below. |
 | `vscode.copilot_terminal` | `vscode.write_files` | Queue a Copilot prompt into the VS Code terminal, with a local Copilot CLI fallback. |
 | `vscode.terminal_command` | `vscode.write_files` | Queue a shell command into the VS Code terminal. |
 | `http.request` | `network.http` | Call allowlisted HTTP APIs, injecting vault secrets at call time without logging them. |
@@ -116,7 +116,8 @@ approval policy. Adding a source folder to a project never grants that access.
 | File / screenshot delivery | ✅ | ❌ | ✅ |
 
 Plain-text `approve`, `status`, and `remember that ...` work on every channel. Telegram's `/` menu offers `/status`, `/tasks`, `/stop`,
-`/undo`, `/passwords` (logins it made for you), `/screenshot` and, when plans are on, `/plan`.
+`/undo`, `/passwords` (logins it made for you), `/screenshot`, `/away` and `/back` (work without asking for a few hours) and, when plans are on, `/plan`.
+With `channels.telegram.live_card` on, a task that uses the screen or a browser shows its pictures in one message with Pause and Stop.
 
 ## Not implemented
 

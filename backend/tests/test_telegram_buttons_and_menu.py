@@ -150,7 +150,7 @@ def test_slash_undo_is_the_same_as_saying_undo_that(tmp_path):
 
 def test_the_menu_lists_the_commands_that_work():
     names = [name for name, _ in BOT_COMMANDS]
-    assert names == ["status", "tasks", "stop", "undo", "passwords", "screenshot"]
+    assert names == ["status", "tasks", "stop", "away", "back", "undo", "passwords", "screenshot"]
     assert all(0 < len(text) <= 256 for _, text in BOT_COMMANDS)
 
 

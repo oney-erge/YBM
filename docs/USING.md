@@ -43,7 +43,7 @@ The status strip in the header shows the model, Telegram, VS Code, workspace, an
 
 In Settings, the "Decision preference" card has three levels (`operator.autonomy_level` in `config.yaml`): 1 Ask, which asks before meaningful choices; 2 Balanced, the default, which chooses routine details and asks only when a missing fact blocks the work; and 3 Autonomous, which does not ask. At level 3 it works out what you mean from your words, says what it assumed in its first reply so a wrong guess can be corrected in a word, chooses its own methods, and approves the routine approvals a tool call would wait for (each one is recorded as the assistant's own). The older five-level `initiative_level` is still read when `autonomy_level` is not set (1-2 became Ask, 3 Balanced, 4-5 Autonomous).
 
-Anything that would spend your money waits for you at every level: placing an order, paying, subscribing, starting a trial, filling in card details. A call with critical risk, which includes clicking in the browser and controlling the desktop, also waits, unless you set that group to **Full access** on the Access page. So for work that should not stop while you are away, both settings matter: level 3 here, and Full access for the groups the work needs. The assistant prepares a purchase up to the payment page and asks once, with the items, seller, total with tax and shipping, the card's last four digits and the address; a yes covers that one order. On the desktop this check reads the names of the buttons in the window, so a button that has no name or is only a picture is not recognised. The level never turns a tool on: access stays as configured.
+Anything that would spend your money waits for you at every level: placing an order, paying, subscribing, starting a trial, filling in card details. A call with critical risk, which includes clicking in the browser and controlling the desktop, also waits, unless you set that group to **Full access** on the Access page. So for work that should not stop while you are away, both settings matter: level 3 here, and Full access for the groups the work needs, or the `/away` switch in Telegram (below), which does both for a few hours. The assistant prepares a purchase up to the payment page and asks once, with the items, seller, total with tax and shipping, the card's last four digits and the address; a yes covers that one order. On the desktop this check reads the names of the buttons in the window, so a button that has no name or is only a picture is not recognised. The level never turns a tool on: access stays as configured.
 
 ### What it remembers
 
@@ -192,6 +192,16 @@ Telegram adds real channel intake. You need a BotFather token and your Telegram 
 3. Restart YBM so the Telegram intake process starts.
 4. Send `what tasks are running right now?` to your bot, then `/tasks`.
 5. Confirm the reply comes back in the same chat and **Tasks** shows the task completing.
+
+**The live card.** With `channels.telegram.live_card: true`, a task that uses the screen or a browser shows one message with a picture of what it is looking at, changed while it works, with Pause and Stop under it. It does not make the phone buzz, and it goes away when the answer arrives. Password boxes of the window in front are blacked out before the picture can be sent; if the window's controls cannot be read, the desktop picture is not sent at all. The pictures pass through Telegram's servers, and a chat with a bot is not end-to-end encrypted, so it is off until you turn it on.
+
+**Away mode.** `/away` (or `/away 6` for six hours) is for work that should not stop while you are out. Until the time is up, you send `/back`, or you use the computer's mouse or keyboard again:
+
+- tasks from that chat do not stop to ask you a question. This alone approves nothing;
+- the access groups listed in `channels.telegram.away_groups` are used without an approval, critical actions included. Choose them once, for example `[browser, desktop_control]`. With the list empty, actions that need an approval still wait for you;
+- the computer and its screen are kept awake, so it does not lock itself. Anybody at the keyboard can use it in that time.
+
+Spending money still waits for your yes, sending mail still asks, and a group that is turned off stays off.
 
 **Gaming mode.** The model that runs the assistant sits in the video memory of the machine you may also play on. Tell it so in the chat
 ("I'm about to play a game", "gaming mode", "free up the GPU") and it unloads the model at once (through LocalDeploy) and loads nothing

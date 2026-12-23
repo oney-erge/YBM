@@ -12,7 +12,7 @@ from uuid import uuid4
 from agent_control.error_text import describe_exception
 from agent_control.llm.cloud_gate import CloudFallbackNeeded, hosted_allowed, is_yes
 from agent_control.logging_setup import bind_task_context
-from agent_control.orchestration import answer_checks, call_policy, ladder, voice
+from agent_control.orchestration import answer_checks, away, call_policy, ladder, voice
 from agent_control.orchestration.approvals import ApprovalStage
 from agent_control.orchestration.asking import (
     clarification_recovery_reason,
@@ -594,9 +594,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
 
         history: list[dict[str, Any]] = list(latest.metadata.get("operator_history") or [])
         if "initiative_level" not in latest.metadata:
-            latest = self.repositories.tasks.update_metadata(
-                latest.id, {**latest.metadata, "initiative_level": self.initiative_level}
-            )
+            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "initiative_level": self.initiative_level})
+        # Read again every time: away mode can start or end while a task runs, and it must not stay with the task after /back.
+        chat = str(latest.metadata.get("source_chat_id") or "")
+        is_away = bool(chat) and away.current(chat) is not None
+        if is_away != bool(latest.metadata.get("away")):
+            latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "away": is_away})
         # A task is RUNNING while this loop works on it. It is not yet when the loop starts, and it is not again after a question was
         # answered (clarification.resume_clarifying_task puts it back to RECEIVED, with the loop flag still set): a call is only
         # admitted for a RUNNING task, so the first call after an answer was never run and the model was asked again, every poll.

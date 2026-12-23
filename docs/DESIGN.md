@@ -24,6 +24,7 @@ that stops new work from landing outside a home.
 | **Turning the model's call into a real call** | `tools/call_schema.py` with the tool's own contract in `tools/contracts.py`, checked per operation | `orchestration/call_rewrites.py` keeps only rules that carry policy; alias tables that only fix the shape of a call are deleted |
 | **Long work** | `jobs/` (one runner, one `Unit`, kinds: research, investigate, watch, survey, monitors) | Nothing: new long work is a new kind of job, not a new loop |
 | **What it can do** | `abilities/` (one index) and `skills/` (procedures) | Nothing: a new capability is a record in the index |
+| **The phone while it works** | `channels/live_card.py` (the picture card) and `channels/telegram_notifications.py` (the text line); `orchestration/away.py` (away mode) | Nothing |
 | **Seeing and using the screen** | `tools/screen.py`: the picture, the numbered elements, the one conversion from the model's 0 to 1000 scale to pixels, what changed between two pictures, and the actions | The desktop goal loop stays in `tools/computer_use.py` until the engine of [PLAN.md](PLAN.md) takes it |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
 
@@ -192,3 +193,17 @@ the goal, and so does a mouse the person has moved. (3) Right click, drag, wheel
 reads and sees in 6.6 GB. (5) One desktop goal may take 30 steps instead of 8. (6) The money check reads every control of the window, looks again just before it presses, and counts Enter as a press; it reads names, so a button with no name or drawn as a picture is not recognised. **What it replaces and deletes.** `WindowsComputerBackend`, the click by name in pixels
 (`_named_click`), the step prompt without a record, and Ollama through `/v1`. **Measured.** Unit tests (`test_screen.py`, `test_llm_provider.py`); no recorded scenario
 fixture holds the desktop prompts. Live comparison: not run yet.
+
+### E2. On the phone (2026-12-22)
+
+**What failed.** While a task worked, the phone showed one line of text, with no picture of what it was doing and no pause; a task that should keep working while the
+person was out needed two settings in two places and still stopped at every approval of a critical call. The line's rate limit never held, because the worker made a new
+notifier, with an empty memory, for every message. **Home.** A new one for the phone: `channels/live_card.py` and `orchestration/away.py`; the approval path stays in
+`orchestration/executor.py`. **What it adds.** (1) With `channels.telegram.live_card`, one quiet message with the newest picture the task's own screen or browser step saved,
+changed in place (`editMessageMedia`, at most every five seconds), with Pause and Stop; the text line stands until there is a picture. (2) The password fields of the window in front are blacked out in
+the desktop screenshot itself before the card can see it, and a picture whose fields could not be read stays on the computer. (3) `/away [hours]` and `/back`: tasks do not stop to ask a question, the chosen access groups (`channels.telegram.away_groups`, empty by default) need no
+approval (and nothing outside them is approved, unless the owner's own level already does), the computer and screen are kept awake; it ends on time, on `/back`, or on mouse or keyboard input that was not the assistant's. Money, operations that always ask
+(sending mail, installing) and policy limits are unchanged. **Not built.** Away mode cannot yet hold back a deletion or a message made by clicking on the screen: the loop
+has no approval at each step until E3. **What it replaces and deletes.** Nothing; the notifier's per-message memory is now kept by the worker. **Measured.** Unit tests
+(`test_live_card.py`, `test_away.py`). Not yet run against a real Telegram chat.
+

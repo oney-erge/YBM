@@ -34,24 +34,46 @@ _WHEEL_STEP = 120  # one notch of a mouse wheel in Windows' units
 _dpi_ready = False
 
 
+#: When the assistant last used the mouse or keyboard (time.monotonic), so that its own input is not taken for the person coming back.
+LAST_ACTED: float | None = None
+#: While an action is under way, whatever input there is counts as the assistant's own.
+ACTING = False
+
+
+#: The end of the name of a picture whose password boxes could not be looked for.
+UNCHECKED = "_unchecked"
+
+
+def is_unchecked(picture: object) -> bool:
+    """Whether a picture (a path or a file address) is one that must not leave this computer by itself."""
+    return Path(str(picture or "")).stem.endswith(UNCHECKED)
+
+
 class WindowsScreen:
     """Reads and drives the real desktop. All positions here are screen pixels, over every monitor."""
 
     def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
         _dpi_aware()
         screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        monitors = _capture(screenshot_path)
+        # Under a name the live card does not pick up, until the password boxes are covered.
+        raw = screenshot_path.with_name(f"{screenshot_path.name}.part")
+        monitors = _capture(raw)
         windows, active, handle = _windows()
         elements: list[dict[str, Any]] = []
+        passwords: list[dict[str, int]] = []
         problem = ""
         controls: list[dict[str, Any]] = []
         if handle:
             try:
-                controls = _elements(handle, monitors[0], _MAX_ELEMENTS_READ)
+                controls, passwords = _elements(handle, monitors[0], _MAX_ELEMENTS_READ)
                 elements = _most_useful(controls, max_ui_elements) if include_ui_tree else []
             except Exception as exc:  # noqa: BLE001 - a window that will not list its controls is still worked from the picture
                 problem = str(exc)[:200]
                 logger.warning("desktop_elements_unreadable: %s", problem)
+        cover(raw, passwords, monitors[0])
+        if problem or not handle:  # where the password boxes are is not known: this picture is for the model on this computer, not for the phone
+            screenshot_path = screenshot_path.with_name(f"{screenshot_path.stem}{UNCHECKED}.png")
+        raw.replace(screenshot_path)
         observation = {
             "platform": "windows",
             "screenshot_path": str(screenshot_path),
@@ -79,7 +101,17 @@ class WindowsScreen:
 
     def execute_action(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         """Do one action whose positions are already screen pixels."""
+        global LAST_ACTED, ACTING
         _dpi_aware()
+        if str(action.get("type") or action.get("action") or "wait") == "wait":
+            return self._do(action, config)  # it touches nothing
+        LAST_ACTED, ACTING = time.monotonic(), True
+        try:
+            return self._do(action, config)
+        finally:
+            LAST_ACTED, ACTING = time.monotonic(), False  # a long typing is ours until it ends
+
+    def _do(self, action: dict[str, Any], config: ComputerUseAdapterConfig) -> dict[str, Any]:
         kind = str(action.get("type") or action.get("action") or "wait")
         if kind == "wait":
             seconds = float(action.get("seconds") or config.step_delay_seconds or 1)
@@ -342,7 +374,7 @@ def _capture(path: Path) -> list[dict[str, int]]:
 
         with mss() as sct:
             image = sct.grab(sct.monitors[0])  # every monitor, as one picture
-            Image.frombytes("RGB", image.size, image.rgb).save(path)
+            Image.frombytes("RGB", image.size, image.rgb).save(path, format="PNG")
             return [{"index": index, "left": m["left"], "top": m["top"], "width": m["width"], "height": m["height"]} for index, m in enumerate(sct.monitors)]
     except Exception:  # noqa: BLE001 - mss is optional; Pillow alone captures the main screen
         from PIL import ImageGrab
@@ -350,6 +382,20 @@ def _capture(path: Path) -> list[dict[str, int]]:
         image = ImageGrab.grab()
         image.save(path, format="PNG")
         return [{"index": 0, "left": 0, "top": 0, "width": image.width, "height": image.height}]
+
+
+def cover(path: Path, rectangles: list[dict[str, int]], box: dict[str, int]) -> None:
+    """Black out password fields in the picture itself, before anything reads it or sends it anywhere."""
+    if not rectangles:
+        return
+    from PIL import Image, ImageDraw
+
+    with Image.open(path) as opened:
+        image = opened.convert("RGB")
+    draw = ImageDraw.Draw(image)
+    for rectangle in rectangles:
+        draw.rectangle([rectangle["left"] - box["left"], rectangle["top"] - box["top"], rectangle["right"] - box["left"], rectangle["bottom"] - box["top"]], fill="black")
+    image.save(path, format="PNG")
 
 
 def _windows() -> tuple[list[str], str, int]:
@@ -378,8 +424,9 @@ def _windows() -> tuple[list[str], str, int]:
         return [], "", 0
 
 
-def _elements(handle: int, box: dict[str, int], limit: int) -> list[dict[str, Any]]:
-    """The controls of one window that are on the screen, read with one cached UI Automation query. A window run as administrator answers with none."""
+def _elements(handle: int, box: dict[str, int], limit: int) -> tuple[list[dict[str, Any]], list[dict[str, int]]]:
+    """The controls of one window that are on the screen (at most ``limit``), and where all its password fields are, read with one cached UI Automation query.
+    A window run as administrator answers with none."""
     from pywinauto.uia_defines import IUIA
 
     uia = IUIA()
@@ -391,6 +438,10 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> list[dict[str, An
     found = automation.ElementFromHandle(handle).FindAllBuildCache(ids.TreeScope_Descendants, wanted, cache)
     actable: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
+    # Asked for by themselves, so that a box far down a long window is covered too.
+    hidden = automation.ElementFromHandle(handle).FindAllBuildCache(ids.TreeScope_Descendants, automation.CreatePropertyCondition(ids.UIA_IsPasswordPropertyId, True), cache)
+    boxes = [hidden.GetElement(index).CachedBoundingRectangle for index in range(hidden.Length)]
+    passwords = [{"left": int(box_.left), "top": int(box_.top), "right": int(box_.right), "bottom": int(box_.bottom)} for box_ in boxes]
     for index in range(min(found.Length, _MAX_ELEMENTS_READ)):
         element = found.GetElement(index)
         if element.CachedIsOffscreen:
@@ -413,7 +464,7 @@ def _elements(handle: int, box: dict[str, int], limit: int) -> list[dict[str, An
             texts.append(entry)
     chosen = actable[:limit]
     chosen += texts[: limit - len(chosen)]
-    return sorted(chosen, key=lambda item: (item["rectangle"]["top"], item["rectangle"]["left"]))
+    return sorted(chosen, key=lambda item: (item["rectangle"]["top"], item["rectangle"]["left"])), passwords
 
 
 def _type_unicode(text: str) -> None:

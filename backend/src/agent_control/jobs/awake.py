@@ -15,6 +15,10 @@ logger = logging.getLogger(__name__)
 
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+
+#: What each holder asks for, for each system call. A call replaces what was asked before, so every holder's wish is said together.
+_HOLDERS: dict[int, dict[str, int]] = {}
 
 
 def _windows_setter(flags: int) -> None:
@@ -24,18 +28,32 @@ def _windows_setter(flags: int) -> None:
 
 
 class KeepAwake:
-    """`want(True)` while there is long work; `want(False)` when there is none. Only a change calls the system."""
+    """`want(True)` while there is long work; `want(False)` when there is none. Only a change calls the system.
 
-    def __init__(self, setter: Callable[[int], None] | None = None) -> None:
+    ``display``: the screen is kept on too, so that the computer does not lock itself while it is being worked through the screen.
+    """
+
+    def __init__(self, setter: Callable[[int], None] | None = None, *, name: str = "jobs", display: bool = False) -> None:
         self._setter = setter if setter is not None else (_windows_setter if sys.platform == "win32" else None)
-        self.holding = False
+        self.name = name
+        self._flags = ES_SYSTEM_REQUIRED | (ES_DISPLAY_REQUIRED if display else 0)
+
+    @property
+    def holding(self) -> bool:
+        return self.name in _HOLDERS.get(id(self._setter), {})
 
     def want(self, awake: bool) -> None:
         if awake == self.holding or self._setter is None:
             return
+        wanted = {name: flags for name, flags in _HOLDERS.get(id(self._setter), {}).items() if name != self.name}
+        if awake:
+            wanted[self.name] = self._flags
+        together = ES_CONTINUOUS
+        for flags in wanted.values():
+            together |= flags
         try:
-            self._setter(ES_CONTINUOUS | ES_SYSTEM_REQUIRED if awake else ES_CONTINUOUS)
-            self.holding = awake
-            logger.info("keep_awake %s", "on" if awake else "off")
+            self._setter(together)
+            _HOLDERS[id(self._setter)] = wanted
+            logger.info("keep_awake %s %s", self.name, "on" if awake else "off")
         except Exception:  # noqa: BLE001 - sleeping on a long job is a loss of time, never a failed job
             logger.warning("keep_awake_failed", exc_info=True)

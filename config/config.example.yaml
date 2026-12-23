@@ -20,6 +20,14 @@ channels:
     # Photos and files sent to the bot are saved here, one folder per day (up to 20 MB each).
     inbox_dir: ".agent_control/inbox"
     max_file_mb: 20
+    # One message with a picture of what a task is looking at, changed while it works, with Pause and Stop. Pictures pass through
+    # Telegram's servers, and a chat with a bot is not end-to-end encrypted. Password fields are covered in the picture.
+    live_card: false
+    # Away mode (/away in the chat, /back ends it). For that time the assistant does not stop to ask, except before spending money, and it
+    # uses these access groups without an approval: any of filesystem, browser, desktop_control, terminal, vscode, and the others shown
+    # under Access in the console. The computer and its screen are kept awake.
+    away_groups: []
+    away_hours: 8
   whatsapp:
     enabled: false
     # E.164-style numbers without the leading "+", e.g. "15551234567" -
