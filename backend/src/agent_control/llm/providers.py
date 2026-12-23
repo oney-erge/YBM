@@ -87,6 +87,8 @@ class OpenAICompatibleProvider:
         self.last_model: str | None = None
         self.last_started_at: datetime | None = None
         self.last_latency_ms: float | None = None
+        #: "length" when the last answer stopped at the token cap: it is not whole, whatever its JSON can be repaired into.
+        self.last_finish_reason: str | None = None
 
     async def generate_text(self, system_prompt: str, user_prompt: str) -> str:
         data = await self._chat(system_prompt, user_prompt, response_format=None)
@@ -211,6 +213,10 @@ class OpenAICompatibleProvider:
             self.last_response_text = str(data["choices"][0]["message"]["content"])
         except (KeyError, IndexError, TypeError):
             self.last_response_text = None
+        try:
+            self.last_finish_reason = str(data["choices"][0].get("finish_reason") or "") or None
+        except (KeyError, IndexError, TypeError, AttributeError):
+            self.last_finish_reason = None
         self.last_model = self.profile.model
         self.last_started_at = started_at
         self.last_latency_ms = (time.monotonic() - start) * 1000
@@ -367,6 +373,7 @@ class FailoverLLMProvider:
         self.last_model = getattr(provider, "last_model", None)
         self.last_started_at = getattr(provider, "last_started_at", None)
         self.last_latency_ms = getattr(provider, "last_latency_ms", None)
+        self.last_finish_reason = getattr(provider, "last_finish_reason", None)
 
 
 def _short_reason(exc: BaseException | None) -> str:
@@ -525,6 +532,7 @@ class ChainLLMProvider:
         self.last_model = getattr(provider, "last_model", None)
         self.last_started_at = getattr(provider, "last_started_at", None)
         self.last_latency_ms = getattr(provider, "last_latency_ms", None)
+        self.last_finish_reason = getattr(provider, "last_finish_reason", None)
         self.last_profile_name = name
         self.last_fallback_used = fallback_used
 

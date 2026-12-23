@@ -406,7 +406,7 @@ async def test_answer_to_assistant_step_resumes_work_instead_of_completing_plan(
 
 
 @pytest.mark.asyncio
-async def test_declining_handoff_on_assistant_plan_step_does_not_cancel_or_complete_it(tmp_path):
+async def test_a_no_to_a_question_of_a_plan_step_is_its_answer_and_not_a_cancellation(tmp_path):
     repos, audit = make_repos(tmp_path)
     conversation = repos.conversations.get_or_create(ChannelType.TELEGRAM, "42")
     plan = repos.plans.create(Plan(
@@ -416,10 +416,8 @@ async def test_declining_handoff_on_assistant_plan_step_does_not_cancel_or_compl
     runner = PlanRunner(repos, audit)
     await runner.start(plan.id)
     task = repos.tasks.get(repos.plans.get(plan.id).steps[0].task_id)
-    question = "Hand this to Claude Code?"
     repos.tasks.update_metadata(task.id, {
-        **task.metadata, "clarifying_question": question,
-        "claude_code_offer": {"question": question, "state": "pending"},
+        **task.metadata, "clarifying_question": "Is the device on the same network?", "clarifying_options": ["yes", "no"],
     }, TaskStatus.CLARIFYING)
 
     resume_clarifying_reply(repos, audit, _reply("no", conversation), conversation)

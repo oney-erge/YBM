@@ -156,6 +156,16 @@ def explain_for_user(exc: BaseException | str) -> str:
     return "Something went wrong on my side and I couldn't finish that. The details are in the task trace."
 
 
+def explain_step(text: str) -> str:
+    """A tool's own error for the person. Not the rules above: they are about the model, and a web address that refuses, or a file named connector.py, is not the model."""
+    cleaned = (text or "").strip()
+    lines = cleaned.split("Traceback (most recent call last)")[0].strip().splitlines()
+    if not lines:
+        return explain_for_user("")
+    a_sentence = lines[0] == cleaned and len(cleaned) <= 300 and not _looks_diagnostic(cleaned)
+    return _coding_model_refused(cleaned) or (cleaned if a_sentence else f"The last step stopped with an error: {lines[0][:200]}")
+
+
 def readable_reason(text: str | None) -> str | None:
     """The text itself when it already reads as a sentence for a person, else None (never a stack trace)."""
     cleaned = " ".join((text or "").split())

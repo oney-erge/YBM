@@ -222,7 +222,8 @@ capabilities:
     max_risk_level: "medium"
 
 approval_policy:
-  default_timeout_seconds: 900
+  # How long a question stays open while its task waits. A purchase and a click on the screen are held to 15 minutes.
+  default_timeout_seconds: 86400
   # Applies to every capability, also one with requires_approval: false. The one way
   # around it is "Full access" on the Access page, which sets
   # exempt_from_approval_floor on that group's capabilities. A payment always asks.
@@ -437,7 +438,7 @@ adapters:
     copilot_no_ask_user: true
   code_interpreter:
     enabled: true
-    workspace_root: ".agent_control/code_interpreter"
+    workspace_root: ".agent_control/workspaces"
     timeout_seconds: 60
     max_code_chars: 20000
     max_output_chars: 12000
@@ -450,7 +451,8 @@ adapters:
     # A script that searches several drives needs a longer limit than the 60 seconds above, for example timeout_seconds: 300.
     # To let it build things: write and edit files in the run's folder, run shell commands there and keep a program (a web
     # server) running. A command runs on your computer with your rights, without the environment's secrets, and asks first
-    # unless require_approval_for_untrusted_run_python is false. Git pushes, installs and deletes keep their own switches.
+    # unless require_approval_for_untrusted_run_python is false. Git pushes, installs and deletes keep their own switches. The two
+    # import lists below do not apply then: a command could import anything anyway.
     allow_commands: false
     default_backend: "local_subprocess"
     backends:

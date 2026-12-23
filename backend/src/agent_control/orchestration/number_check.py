@@ -171,7 +171,8 @@ def _written_out_addition(text: str) -> tuple[list[str], str] | None:
     chain: list[Any] = [matches[0]] if matches else []
     for previous, current in zip(matches, matches[1:]):
         gap = text[previous.end() : current.start()]
-        if "+" in gap and len(gap) <= 40 and gap.count("+") == 1 and not re.search(r"\d", gap) and "\n" not in gap:
+        # The plus stands before the next number ("4 lines + 5 lines"), not behind the first ("pages 15+ gave a 404").
+        if gap.rstrip(" $~").endswith("+") and len(gap) <= 40 and gap.count("+") == 1 and not re.search(r"\d", gap) and "\n" not in gap:
             chain.append(current)
             continue
         if len(chain) > len(best):

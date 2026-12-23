@@ -53,15 +53,19 @@ Projects are held, not just remembered. Ask "which projects am I working on?" an
 
 ### Long tasks
 
-A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins` above 0 in `config.yaml`, a task that is still getting somewhere is given another 12 instead, that many times, and each time a short note goes to the chat; `/stop` ends it. A task whose latest steps only failed, found nothing or repeated earlier calls ends as before. Money, approvals and the clock for one step (`limits.task_budget_seconds`) are unchanged. A message that arrives after a task has checked in is taken first; the long task goes on after it.
+A task ends after `operator.max_steps` tool calls (12). With `operator.check_ins` above 0 in `config.yaml`, a task that is still getting somewhere is given another 12 instead, that many times, and each time a short note goes to the chat; `/stop` ends it. A task whose latest steps only failed, found nothing or repeated earlier calls ends as before. Money, approvals and the clock for one step (`limits.task_budget_seconds`) are unchanged.
+
+A request with several pieces of work ("read these five sites and tell me which is the shortest") is done piece by piece: you get the list first, then each piece as it is finished, then the answer. A piece that cannot be done is said to be so, and the others still arrive. "How far are you?" is answered from the record while the work goes on.
+
+You can ask for something else at any moment. The model works on one step at a time and gives a new request its turn before long work, so a short question is answered while a long task runs; two long tasks take turns.
 
 ### Building a program
 
-With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assistant can build something that runs: it writes the files in the run's folder (under `.agent_control/code_interpreter`), runs or starts it, looks at what it does and fixes it. Each command is shown to you before it runs, unless you switched the approval for running code off or set the level or access so that it does not ask. A command runs on your computer with your rights; it is not sandboxed. Secrets in the environment and in `.env` are not passed to it, and Git pushes, package installs and deletes stay behind their own settings, checked on the command's text and on the scripts it names, which is a second line and not a guarantee. With file deletion switched on, a command that runs a script which deletes is always asked about, and neither "Allow for this task" nor away mode covers a delete. The skill "Build a program or an app and try it" (in the console's starter skills) gives the model the steps.
+With `adapters.code_interpreter.allow_commands: true` in `config.yaml`, the assistant can build something that runs: it writes the files in the task's folder (under `.agent_control/workspaces`), runs or starts it, looks at what it does and fixes it. Each command is shown to you before it runs, unless you switched the approval for running code off or set the level or access so that it does not ask. A command runs on your computer with your rights; it is not sandboxed. Secrets in the environment and in `.env` are not passed to it, and Git pushes, package installs and deletes stay behind their own settings, checked on the command's text and on the scripts it names, which is a second line and not a guarantee. With file deletion switched on, a command that runs a script which deletes is always asked about, and neither "Allow for this task" nor away mode covers a delete. The skill "Build a program or an app and try it" (in the console's starter skills) gives the model the steps.
 
 ### When a task goes wrong
 
-A task that fails twice in the same way, or finds nothing twice, is not repeated. The assistant works out why (what you asked, what it took for granted, which assumption was the first wrong one), then tries a different kind of approach: answering from what was said, using the part that owns the thing (the planner for a plan), fixing the call from its error, doing one small part, another tool, a short program, looking it up, or stepping back to what result would satisfy you. It changes approach at most three times, then says what it tried, why it failed and what would unblock it. At level 3 it does not ask you whether to hand the work to Claude Code; the hand-over stays a route in that final message ("say 'hand it to Claude Code'"). To revise a plan it just showed you, say what you want changed ("add a short animation", "I do not see where the pictures come from"): the planner rewrites the steps that have not started and the plan stays the same plan, with its steps' details on the card.
+A task that fails twice in the same way, or finds nothing twice, is not repeated. The assistant works out why (what you asked, what it took for granted, which assumption was the first wrong one), then tries a different kind of approach: answering from what was said, using the part that owns the thing (the planner for a plan), fixing the call from its error, doing one small part, another tool, a short program, looking it up, or stepping back to what result would satisfy you. The same happens when it runs out of steps or is about to tell you that it could not do it: it first tries another way, a short program before anything else. It changes approach at most three times, then says what it tried, why it failed and what would unblock it. What you or a setting said no to is not tried in another way. It does not offer to hand the work to Claude Code or another coding agent; name one if you want it. If the model on your computer stops answering, the task waits and tries again for about an hour. To revise a plan it just showed you, say what you want changed ("add a short animation", "I do not see where the pictures come from"): the planner rewrites the steps that have not started and the plan stays the same plan, with its steps' details on the card.
 
 ### Long jobs, surveys and monitors
 
@@ -146,8 +150,8 @@ Anything consequential stops and asks, showing what it will do before it does it
 one task, one tool, and one exact request; it expires, and it is used once. Changing the request or
 replaying the approval fails closed. When a task needs several approvals for related changes it asks
 once with the whole list. Approve in the console, or on Telegram with the inline buttons or by replying
-`approve`. An approval nobody answers expires, and the task is marked blocked rather than waiting
-forever.
+`approve`. The task waits for a day while others go on; after that the approval expires and the task is
+marked blocked. A purchase, and a click on the screen, are only good for 15 minutes.
 
 **Full access** runs a group's ordinary calls without asking, including clicks in the browser and control of the
 desktop. It does not skip a payment, or the approval a tool declares for one operation, such as installing an MCP
@@ -208,7 +212,7 @@ Telegram adds real channel intake. You need a BotFather token and your Telegram 
 - tasks from that chat do not stop to ask you a question. This alone approves nothing;
 - the access groups listed in `channels.telegram.away_groups` are used without an approval, critical actions included. Choose them once, for example `[browser, desktop_control]`. With the list empty, actions that need an approval still wait for you;
 - the computer and its screen are kept awake, so it does not lock itself. Anybody at the keyboard can use it in that time;
-- an approval you are asked for stays open until the time you gave, not the usual 15 minutes. A purchase still expires after 15.
+- an approval you are asked for stays open until the time you gave, not the usual day. A purchase still expires after 15 minutes.
 
 Spending money still waits for your yes, sending mail still asks, and a group that is turned off stays off.
 

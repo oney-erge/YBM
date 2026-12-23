@@ -226,7 +226,11 @@ class ComputerUseAdapter:
 
     async def _next_action(self, objective: str, shown: dict[str, Any], record: "_Record") -> dict[str, Any]:
         system = prompt_text("base/computer_use_system.md")
-        user = render_prompt("tasks/computer_use_decision.md", objective=objective, history=record.history(), notes=record.notes_text(), observation=_json_compact(shown))
+        # A number is offered only when there are numbers to choose from: with no list the 9B still answered {"element": 3}, 18 times of 18.
+        user = render_prompt(
+            "tasks/computer_use_decision.md", objective=objective, click=_CLICK_AN_ELEMENT if shown.get("elements") else _CLICK_A_POINT, history=record.history(), 
+            notes=record.notes_text(), observation=_json_compact(shown),
+        )
         if _has_multimodal_provider(self.provider) and not self._blind:
             try:
                 reply = await self.provider.generate_multimodal_text(system, user, [screen.model_image(str(shown.get("screenshot_path")))])
@@ -241,6 +245,10 @@ class ComputerUseAdapter:
         if generate is None:
             raise RuntimeError("no model is available for computer-use run_goal")
         return _parse_json_object(await generate(blind, user))
+
+
+_CLICK_AN_ELEMENT = '{"type": "click", "element": 3} or {"type": "click", "x": 500, "y": 500}'
+_CLICK_A_POINT = '{"type": "click", "x": 500, "y": 500}: the middle of the thing, as you see it in the picture (0 to 1000 across and down)'
 
 
 class _Record:

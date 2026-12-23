@@ -348,6 +348,25 @@ def test_reconcile_asks_before_repeating_a_low_risk_message_send(tmp_path) -> No
     assert repos.tasks.get(task.id).status == TaskStatus.CLARIFYING
 
 
+@pytest.mark.parametrize(("capability", "risk", "goes_on"), [
+    ("terminal.run", "medium", True), ("filesystem.write", "high", True),
+    ("filesystem.write", "critical", False), ("telegram.send", "low", False), ("desktop.control", "high", False), ("network.http", "medium", False),
+])
+def test_at_the_level_that_does_not_ask_an_interrupted_step_on_this_computer_is_looked_at_and_not_asked_about(tmp_path, capability, risk, goes_on) -> None:
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("sort the receipts", metadata={"initiative_level": 3})
+    step = {"tool_name": "some.tool", "capability": capability, "risk_level": risk, "input": {"operation": "x"}, "step_id": "step_1"}
+    repos.tasks.update_metadata(task.id, {**task.metadata, "operator_history": [], "operator_in_flight": step}, TaskStatus.RUNNING)
+
+    assert reconcile_orphaned_tasks(repos, audit) == 1
+
+    reloaded = repos.tasks.get(task.id)
+    assert reloaded.status == (TaskStatus.RUNNING if goes_on else TaskStatus.CLARIFYING)
+    assert "operator_in_flight" not in reloaded.metadata
+    notes = [entry["error"] for entry in reloaded.metadata["operator_history"]]
+    assert ("look at what is there now" in notes[0]) if goes_on else notes == []
+
+
 def test_reconcile_resumes_when_only_a_read_was_interrupted(tmp_path) -> None:
     """Re-running a read is harmless, so it does not need a human."""
     repos, audit = make_repos(tmp_path)

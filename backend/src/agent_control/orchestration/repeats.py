@@ -6,7 +6,7 @@ from typing import Any
 
 from agent_control.human_text import progress_phrase
 from agent_control.orchestration.call_rewrites import ALREADY_DONE_STATUS
-from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
+from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES, DID_NOT_WORK
 from agent_control.orchestration.fulfillment import (
     fulfillment_guidance,
     validate_fulfillment,
@@ -37,7 +37,7 @@ def succeeded_side_effect(
         if (
             isinstance(entry, dict)
             and entry.get("tool_name") == tool_name
-            and entry.get("status") == ToolResultStatus.SUCCEEDED.value
+            and entry.get("status") == ToolResultStatus.SUCCEEDED.value and not entry.get("goes_on")
             and json.dumps(entry.get("input"), sort_keys=True, default=str) == wanted
         ):
             return index, entry
@@ -88,12 +88,13 @@ def repeat_stop_message(task: TaskRecord, history: list[dict[str, Any]], tool_na
 
 
 def already_done_summary(step_number: int, entry: dict[str, Any], *, read: bool = False) -> str:
-    result = str(entry.get("output_summary") or "succeeded")[:600]
+    # A read is asked for again because the model no longer sees all of it: it gets all of it back.
+    result = str(entry.get("output_summary") or "succeeded")[: 6000 if read else 600]
     if read:
         return (
             f"Not run again: this exact read already succeeded at step {step_number} and nothing has changed since. "
-            f"Its result: {result} Use that result: finish with action done and a final_answer drawn from it, "
-            "or call a different tool."
+            f"Its result: {result}\nUse that result and go on with what the request still needs. If nothing is left to do, finish with action done and a "
+            "final_answer drawn from it."
         )
     return (
         f"Not run again: this exact call already succeeded at step {step_number}. "
@@ -106,7 +107,10 @@ def already_done_summary(step_number: int, entry: dict[str, Any], *, read: bool 
 # task status are left out on purpose: asking again can be exactly what the user wants.
 _STABLE_READS: dict[str, frozenset[str]] = {
     "filesystem.manage": frozenset(
-        {"read_file", "inspect_folder", "search", "describe_folder", "find_by_description", "resolve_desktop_item", "collect_folder_snapshot"}
+        {
+            "read_file", "inspect_folder", "search", "describe_folder", "find_by_description", "resolve_desktop_item", "collect_folder_snapshot",
+            "organize_plan", "rename_plan",  # a plan moves nothing: the same plan of the same folder (live 12/22: asked for six times)
+        }
     ),
     "document.manage": frozenset({"inspect_document", "extract_text", "summarize_pdf"}),
     "knowledge.search": frozenset({"search", "list_sources"}),
@@ -149,6 +153,21 @@ def redundant_read(
 
 #: Refusals that come from a rule, not from a hiccup: the same call can never succeed.
 _POLICY_REFUSALS = ("risk_exceeds_capability_policy", "capability_disabled", "scope_not_allowed", "pattern_denied")
+
+
+def said_no(history: list[dict[str, Any]]) -> bool:
+    """Whether somebody said no to what is being worked on now. A no is not a way that did not work: it is not tried by another road.
+
+    `history` is what belongs to it: the current piece, from the person's last answer on. The person's no and a rule about the request (`refused_by`) hold for all
+    of it. A setting that refused one call holds until something else worked: a small model also asks once for a folder nobody meant.
+    """
+    real = [entry for entry in history if isinstance(entry, dict) and entry.get("tool_name") not in CHECK_ENTRY_NAMES]
+    if any(entry.get("refused_by") for entry in real):
+        return True
+    since = next((index for index in range(len(real), 0, -1) if real[index - 1].get("status") == ToolResultStatus.SUCCEEDED.value), 0)
+    return any(
+        entry.get("status") in DID_NOT_WORK and any(code in str(entry.get("error") or "") for code in _POLICY_REFUSALS) for entry in real[since:]
+    )
 
 
 def policy_refusal(history: list[dict[str, Any]]) -> tuple[str, str] | None:

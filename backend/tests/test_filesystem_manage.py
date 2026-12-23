@@ -739,3 +739,30 @@ def test_the_message_after_an_auto_rename_names_adding_to_the_file_as_well_as_re
 
     source = inspect.getsource(filesystem_manage)
     assert "To add to the end of it, call write_text_file again with the same" in source and "append set to true; to replace it, with overwrite set to true" in source
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_not_there_is_answered_with_the_names_that_are(tmp_path) -> None:
+    """Live 12/22: the short view of a listing was cut, and the 9B tried fourteen surnames one after another, each "file does not exist"."""
+    letters = tmp_path / "home" / "letters"
+    letters.mkdir(parents=True)
+    for name in ("barker.txt", "becker.txt", "whitlock.txt", ".hidden"):
+        (letters / name).write_text("x", encoding="utf-8")
+    (tmp_path / "secret").mkdir()
+    adapter = FilesystemManageAdapter([str(tmp_path / "home")])
+
+    async def said(operation: str, **payload) -> str:
+        result = await adapter.execute(ToolCallRequest(task_id="t", tool_name="filesystem.manage", capability=Capability.FILESYSTEM_WRITE, input={"operation": operation, **payload}))
+        return str(result.error_message)
+
+    missing = await said("read_file", path=str(letters / "bekker.txt"))
+    assert "there are 3 files: becker.txt, barker.txt, whitlock.txt" in missing and "hidden" not in missing  # the closest first
+    assert "there is 1 folder: letters" in await said("inspect_folder", root=str(tmp_path / "home" / "leters"))
+    assert (await said("read_file", path=str(tmp_path / "home" / "no" / "a.txt"))).endswith("a.txt")  # its folder is not there either
+    for number in range(400):
+        (letters / f"photo_{number:03}.jpg").write_text("x", encoding="utf-8")
+    many = await said("read_file", path=str(letters / "holiday.jpg"))
+    assert "403 files" in many and many.endswith(", ...") and len(many) < 700
+    top = FilesystemManageAdapter([str(tmp_path / "home" / "gone")])  # what lies beside a folder that may be used is not told
+    result = await top.execute(ToolCallRequest(task_id="t", tool_name="filesystem.manage", capability=Capability.FILESYSTEM_WRITE, input={"operation": "inspect_folder", "root": str(tmp_path / "home" / "gone")}))
+    assert "letters" not in str(result.error_message)

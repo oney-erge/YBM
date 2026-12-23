@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 
-from agent_control.orchestration import TaskWorker, retry
+from agent_control.orchestration import TaskWorker, guards, retry
 from agent_control.orchestration.check_entries import CHECK_ENTRY_CHECK_IN
 from agent_control.orchestration.operator import _format_history
 from agent_control.schemas import OperatorAction, OperatorDecision, RiskLevel, TaskStatus
-from helpers import make_repos
+from helpers import NO_OTHER_WAY, make_repos
 from test_worker_operator_loop import QueueOperator, _executor, _settings
+
+
+@pytest.fixture(autouse=True)
+def _told_as_before(monkeypatch) -> None:
+    monkeypatch.setattr(guards, "TOLD_EVERY", guards.TOLD_EVERY)  # what a test sets is put back
 
 
 class Phone:
@@ -27,9 +34,10 @@ def _call(prompt: str) -> OperatorDecision:
     return OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="llm", tool_input={"prompt": prompt}, risk_level=RiskLevel.LOW)
 
 
-async def _run(tmp_path, decisions, **kwargs):
+async def _run(tmp_path, decisions, told_every=timedelta(0), **kwargs):
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("endless task")
+    guards.TOLD_EVERY = told_every
+    task = repos.tasks.create("endless task", metadata=NO_OTHER_WAY)
     phone = Phone()
     worker = TaskWorker(
         repos, audit, executor=_executor(_settings(), audit, repos), operator=QueueOperator(decisions),
@@ -53,9 +61,20 @@ async def test_a_task_that_is_getting_somewhere_goes_on_past_the_step_limit_and_
     assert task.status == TaskStatus.COMPLETED
     assert len(calls) == 7
     assert task.metadata["check_ins"] == 2  # after 3 calls and after 6
-    assert len(phone.lines) == 2 and phone.lines[0].startswith("3 steps on") and "/stop" in phone.lines[0]
+    assert len(phone.lines) == 2 and phone.lines[0].startswith("Working on it") and "/stop" in phone.lines[0]
     notes = [event.payload["steps"] for event in repos.audit.list_for_task(task.id) if event.payload.get("reason") == "check_in"]
     assert notes == [3, 6]
+
+
+@pytest.mark.asyncio
+async def test_steps_that_took_seconds_are_not_a_message(tmp_path) -> None:
+    """A 9B is through twelve steps in ten seconds. The line in the chat that is edited in place says where it is."""
+    decisions = [_call(f"part {number}") for number in range(7)]
+    decisions.append(OperatorDecision(action=OperatorAction.DONE, final_answer="All seven parts are read."))
+
+    _repos, task, _calls, phone = await _run(tmp_path, decisions, told_every=timedelta(minutes=10), operator_check_ins=5)
+
+    assert task.status == TaskStatus.COMPLETED and task.metadata["check_ins"] == 2 and phone.lines == []
 
 
 @pytest.mark.asyncio
@@ -111,11 +130,10 @@ def test_only_a_new_call_that_worked_counts_as_getting_somewhere() -> None:
     assert retry.got_somewhere([step, other], 1)
 
 
-def test_what_a_check_in_wrote_down_stays_in_view_when_the_history_is_cut() -> None:
-    note = {"tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in", "error": "Carry on. Already done: the first page."}
-    later = [{"tool_name": "browser.control", "input": {"page": number}, "status": "succeeded", "output_summary": "x" * 900} for number in range(20)]
+def test_what_was_done_before_a_check_in_stays_in_view() -> None:
+    note = {"tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in", "error": "Carry on. 20 steps so far."}
+    pages = [{"tool_name": "browser.control", "input": {"page": number}, "status": "succeeded", "output_summary": f"price {number}.50 " + "x" * 900} for number in range(20)]
 
-    prompt = _format_history([note, *later])
+    prompt = _format_history([*pages, note])
 
-    assert prompt.startswith("Carry on. Already done: the first page.\n")
-    assert len(prompt) <= 5_000
+    assert all(f"price {number}.50" in prompt for number in range(20))

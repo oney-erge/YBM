@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from datetime import timedelta
 from typing import Any, Protocol
 
 from agent_control.approval_actions import approval_children
@@ -12,15 +13,21 @@ from agent_control.schemas import (
     ApprovalGrant,
     ApprovalStatus,
     AuditEventType,
+    Capability,
     ErrorClass,
     RiskLevel,
     ToolCallRequest,
     ToolCallResult,
     ToolResultStatus,
+    utc_now,
 )
 from agent_control.storage.audit import AuditLogger
 from agent_control.storage.redaction import redact_payload
 from agent_control.storage.repositories import Repositories
+
+#: A question about a price, or about what is on the screen, is only good for a while. Any other one waits for its answer (approval_policy.default_timeout_seconds).
+FOR_NOW = timedelta(minutes=15)
+_FOR_NOW = frozenset({Capability.DESKTOP_CONTROL, Capability.BROWSER_CONTROL})
 
 
 class ToolAdapter(Protocol):
@@ -147,6 +154,8 @@ class ToolExecutor:
                 reason = f"{reason + '; ' if reason else ''}this spends money: {spends}"
             summary = f"Approve {request.tool_name} using {request.capability.value}: {reason}" if reason else None
             approval = self.policy.approval_request(request, summary=summary)
+            if spends is not None or request.capability in _FOR_NOW:
+                approval = approval.model_copy(update={"expires_at": min(approval.expires_at, utc_now() + FOR_NOW)})
             if spends is None:
                 approval = away.open_until_back(approval, self.repositories.tasks.get(request.task_id) if request.task_id else None)
             self.repositories.approvals.create(approval)

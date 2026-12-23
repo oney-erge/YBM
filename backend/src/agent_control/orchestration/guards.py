@@ -2,21 +2,29 @@
 from __future__ import annotations
 
 import logging
-import shutil
+from datetime import datetime, timedelta
 from typing import Any
 
-from agent_control.llm.cloud_gate import CloudFallbackNeeded, is_yes
-from agent_control.orchestration import call_policy, context, ladder, retry
-from agent_control.orchestration.asking import users_own_words
-from agent_control.orchestration.autonomy import is_code_work, may_ask_to_hand_over
+from agent_control.channels.task_notify import progress_text
+from agent_control.llm.cloud_gate import CloudFallbackNeeded
+from agent_control.orchestration import call_policy, context, ladder, retry, work_order
+from agent_control.orchestration.asking import post_clarification_history_offset, users_own_words
+from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of
 from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_APPROACH,
+    CHECK_ENTRY_AUDIT,
     CHECK_ENTRY_CHECK_IN,
+    CHECK_ENTRY_FULFILLMENT,
     CHECK_ENTRY_NAMES,
+    CHECK_ENTRY_NUMBER,
+    CHECK_ENTRY_PIECE,
     CHECK_ENTRY_STRATEGY,
     CHECK_ENTRY_STUCK,
+    DID_NOT_WORK,
+    since_last,
+    this_attempt,
 )
-from agent_control.orchestration.finishing import current_recovery_history, operator_transition_error_message
+from agent_control.orchestration.finishing import operator_transition_error_message
 from agent_control.orchestration.fulfillment import (
     validate_fulfillment,
 )
@@ -25,27 +33,30 @@ from agent_control.orchestration.number_check import (
     ungrounded_addresses,
     ungrounded_numbers,
 )
-from agent_control.orchestration.repeats import repeated_no_progress_call
+from agent_control.orchestration.repeats import repeated_no_progress_call, said_no
 from agent_control.orchestration.request_facts import RequestFacts
-from agent_control.orchestration.task_record import claude_code_decision, steps_used
 from agent_control.plans.model import PlanStatus
 from agent_control.schemas import (
     AuditEventType,
-    OperatorDecision,
     TaskRecord,
     TaskStatus,
     ToolResultStatus,
+    utc_now,
 )
 
 logger = logging.getLogger(__name__)
 
+#: How often a long task speaks up by itself. Between two times the line in the chat that is edited in place says where it is.
+TOLD_EVERY = timedelta(minutes=10)
+#: Endings with no model to go on with, or that say that a message to a running job was not understood (guessing would act on it).
+_REALLY_THE_END = frozenset({"hosted_model_declined", "operator_loop_not_configured", "job_stage_stopped"})
 #: Tools that are the machinery of a task, not a different way of doing it: never offered as "another tool".
 _NOT_AN_APPROACH = frozenset({"delegate", "task.status", "ability.search", "ability.acquire", "skills.use", "persona.manage", "mcp.client", "artifact.deliver"})
 
 
 class GuardStage:
     async def _check_in(self, task: TaskRecord, history: list[dict[str, Any]], used: int) -> TaskRecord | None:
-        """At the step limit, give a task that is still getting somewhere another `max_steps` and say so in the chat.
+        """At the step limit, give a task that is still getting somewhere another `max_steps`. The chat hears of it by the clock: a small model is through its steps in seconds.
 
         None when it ends as it would have: check-ins are off or used up, or nothing new has worked since the last one.
         """
@@ -54,7 +65,7 @@ class GuardStage:
             return None
         history.append({
             "tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in",
-            "error": "\n".join([f"Carry on. {used} steps so far; these already worked, do not repeat them:", *retry.done_lines(history)]),
+            "error": f"Carry on. {used} steps so far.",
         })
         updated = self.repositories.tasks.update_metadata(task.id, {
             **task.metadata, "operator_history": history, "check_ins": done + 1,
@@ -64,14 +75,21 @@ class GuardStage:
             AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id,
             payload={"reason": "check_in", "steps": used, "check_ins": done + 1},
         )
-        say = getattr(self.notification_sink, "say", None)
-        if say is not None:
-            routing = {key: str(task.metadata[key]) for key in ("source_channel", "source_chat_id") if task.metadata.get(key)}
-            try:
-                await say(routing, f"{used} steps on \"{task.objective[:80]}\" and still getting somewhere, so I am carrying on. /stop ends it.")
-            except Exception:  # noqa: BLE001 - a note that cannot be sent must not end the task it is about
-                logger.warning("check_in_note_failed", exc_info=True)
+        told = task.metadata.get("check_in_told_at")
+        if utc_now() - (datetime.fromisoformat(told) if told else task.created_at) >= TOLD_EVERY:
+            updated = self.repositories.tasks.update_metadata(task.id, {**updated.metadata, "check_in_told_at": utc_now().isoformat()})
+            await self._say(task, f"{progress_text(updated)} I am carrying on; /stop ends it.")
         return updated
+
+    async def _say(self, task: TaskRecord, text: str) -> None:
+        """A message of its own in the chat the task came from, while it goes on."""
+        say = getattr(self.notification_sink, "say", None)
+        if say is None:
+            return
+        try:
+            await say({key: str(task.metadata[key]) for key in ("source_channel", "source_chat_id") if task.metadata.get(key)}, text)
+        except Exception:  # noqa: BLE001 - a note that cannot be sent must not end the task it is about
+            logger.warning("note_failed", exc_info=True)
 
     def _transition_operator(
         self, task: TaskRecord, metadata: dict[str, Any], status: TaskStatus, reason: str
@@ -81,7 +99,25 @@ class GuardStage:
         Deliberately does NOT call _transition(): that method's COMPLETED path
         runs fulfillment-gap recovery which can attach a plan-based recovery
         plan, crossing back into the plan-once path from inside this one.
+
+        Every ending comes through here, whoever decided it, so this is where it is asked whether it is one: a piece that is finished is
+        followed by the next (`_piece_done`), and a way that did not lead there by another way (`_another_way`).
         """
+        if status == TaskStatus.COMPLETED and work_order.current(metadata) is not None:
+            return self._end_piece(task, metadata, work_order.DONE, str(metadata.get("synthesized_answer") or ""))
+        if status == TaskStatus.BLOCKED:
+            carried_on = self._another_way(task, metadata, reason)
+            if carried_on is not None:
+                return carried_on
+            if work_order.any_done(metadata):
+                record = work_order.record_answer(metadata)
+                if work_order.current(metadata) is None:
+                    # The answer could not be put into words, but the pieces are there: the record is the answer.
+                    metadata = {key: value for key, value in metadata.items() if key != "last_worker_error"}
+                    metadata["synthesized_answer"] = record
+                    status, reason = TaskStatus.COMPLETED, f"answered_from_the_record: {reason}"[:200]
+                else:  # pieces are waiting and nothing can go on with them: what there is, and what there is not
+                    metadata = {**metadata, "last_worker_error": f"{metadata.get('last_worker_error') or operator_transition_error_message(reason, self.operator_max_steps)}\n{record}"}
         if status in {TaskStatus.FAILED, TaskStatus.BLOCKED}:
             metadata = {**metadata}
             metadata.setdefault("last_worker_error", operator_transition_error_message(reason, self.operator_max_steps))
@@ -93,6 +129,73 @@ class GuardStage:
                 payload={"error": reason, "status": status.value},
             )
         return updated
+
+    def _end_piece(self, task: TaskRecord, metadata: dict[str, Any], state: str, result: str) -> TaskRecord:
+        """The current piece has ended: write down what it gave and go on with the next, or with the answer (orchestration/work_order.py)."""
+        title = str((work_order.current(metadata) or {}).get("title"))
+        metadata = work_order.end_piece(metadata, state, result)
+        self.audit.append(AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id, payload={"reason": "piece_ended", "piece": title, "state": state})
+        if work_order.current(metadata) is None and not work_order.any_done(metadata):
+            metadata["last_worker_error"] = work_order.record_answer(metadata)
+            updated = self.repositories.tasks.update_metadata(task.id, metadata, TaskStatus.BLOCKED)
+            self.audit.task_state_changed("worker", task.id, task.status, updated.status)
+            return updated
+        return self.repositories.tasks.update_metadata(task.id, metadata, TaskStatus.RUNNING)
+
+    def _another_way(self, task: TaskRecord, metadata: dict[str, Any], reason: str) -> TaskRecord | None:
+        """The task was about to end without its result. Choose a kind of approach that was not tried and begin again with it; when none is left, a piece is
+        written down as not done and the rest goes on. None when this really is the end.
+
+        Not for a refusal: what the person or the policy said no to is not tried by another road. It ends that piece, and the pieces nobody said no to go on.
+        """
+        if self.operator is None or reason in _REALLY_THE_END or metadata.get("replay_plan"):
+            return None
+        history = list(metadata.get("operator_history") or [])
+        why = str(metadata.get("last_worker_error") or operator_transition_error_message(reason, self.operator_max_steps))
+        # Access that is off is the person's to turn on. Off and nothing refused is only a guess at the cause: with code to run there still is a way.
+        access, code = metadata.get("blocked_access"), (self.executor.tool_definitions if self.executor is not None else {}).get(ladder.CODE_TOOL)
+        refused = reason == "approval_not_granted" or self._somebody_said_no(task, history) or (isinstance(access, dict) and (code is None or not code.enabled))
+        settled = bool(work_order.pieces_of(metadata)) and work_order.current(metadata) is None  # only the answer was left to write
+        if not refused and not settled:
+            changed = self._change_approach(task, metadata, history, retry.GAVE_UP, None, why=why)
+            if changed is not None:
+                return changed
+        if work_order.current(metadata) is None:
+            return None
+        return self._end_piece(task, metadata, work_order.STUCK, why)
+
+    @staticmethod
+    def _somebody_said_no(task: TaskRecord, history: list[dict[str, Any]]) -> bool:
+        """In the current piece, since the person last answered a question: an answer may say yes to what was refused before it."""
+        return said_no(since_last(history[post_clarification_history_offset(task, history):], CHECK_ENTRY_PIECE))
+
+    def _change_approach(
+        self, task: TaskRecord, metadata: dict[str, Any], history: list[dict[str, Any]], cause: str, diagnosis: retry.Diagnosis | None,
+        *, why: str = "", step_id: str | None = None,
+    ) -> TaskRecord | None:
+        """Write the next kind of approach into the history as one note and go on from there with a new step budget. None when no kind is left, or somebody said no."""
+        changes = list(metadata.get("retry_changes") or [])
+        if len(changes) >= retry.MAX_CHANGES or work_order.changes_used_up(metadata) or self._somebody_said_no(task, history):
+            return None
+        facts = self._retry_facts(task, history)
+        kind = retry.choose(cause, [str(change.get("kind")) for change in changes], self._retry_available(facts, history))
+        if kind is None:
+            return None
+        steps = len(retry.work_steps(history))
+        history.append({
+            "tool_name": CHECK_ENTRY_APPROACH, "input": None, "status": "approach", "hint_id": kind, "step_id": step_id,
+            "error": retry.approach_text(
+                kind, diagnosis, facts, retry.tried_lines(this_attempt(history)), why=why, may_ask=autonomy_of(metadata) < AUTONOMOUS,
+            ),
+        })
+        self.audit.append(
+            AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id, payload={"reason": "approach_changed", "kind": kind, "cause": cause},
+        )
+        kept = {key: value for key, value in metadata.items() if key not in work_order.COUNTERS}
+        return self.repositories.tasks.update_metadata(task.id, {
+            **work_order.changed_approach(kept), "operator_history": history, "retry_handled_through": steps,
+            "retry_changes": [*changes, {"kind": kind, "cause": cause, "after_step": steps}],
+        }, TaskStatus.RUNNING)
 
     def _answer_is_grounded_though_unconfirmed(
         self, task: TaskRecord, history: list[dict[str, Any]], answer: str | None, memory_context: str
@@ -164,10 +267,7 @@ class GuardStage:
         tells it so and, when the Operator's reply is held to a schema, the next reply can only finish or ask. If it
         still calls tools and gets the same result, the task stops as before.
         """
-        current = current_recovery_history(history)
-        if any(entry.get("tool_name") == CHECK_ENTRY_STUCK for entry in current if isinstance(entry, dict)):
-            if self._may_offer_claude_code(task):
-                return self._offer_claude_code(task, history)
+        if any(entry.get("tool_name") == CHECK_ENTRY_STUCK for entry in this_attempt(history) if isinstance(entry, dict)):
             return self._transition_operator(
                 task,
                 {**task.metadata, "operator_history": history, "last_worker_error": blocked_message},
@@ -201,6 +301,7 @@ class GuardStage:
                 "like a deletion changes them without deleting them. Tell the user plainly that you cannot delete files, and "
                 "offer to move them into a folder they name instead (action done, or action ask_user for that folder)."
             ),
+            "refused_by": "rule",  # what was asked cannot be done here, not only this way of doing it (repeats.said_no)
             "step_id": step_id,
         })
         return self.repositories.tasks.update_metadata(task.id, {**task.metadata, "operator_history": history})
@@ -298,7 +399,10 @@ class GuardStage:
 
         Only for a request that needs nothing more (no file to write, nothing to send); otherwise the caller stops it.
         """
-        candidate = task.model_copy(update={"metadata": {**task.metadata, "operator_history": history}})
+        turned_down = {CHECK_ENTRY_FULFILLMENT, CHECK_ENTRY_AUDIT, CHECK_ENTRY_NUMBER}
+        if any(isinstance(item, dict) and item.get("tool_name") in turned_down for item in since_last(history, CHECK_ENTRY_PIECE)):
+            return None  # an answer was already found wanting: what was read is not it either (live 12/22: "members.csv is a document with 220 byte(s)" ended the task as done)
+        candidate = work_order.as_asked(task.model_copy(update={"metadata": {**task.metadata, "operator_history": history}}))
         validation = validate_fulfillment(candidate)
         if validation.expected and not validation.ok:
             return None
@@ -317,26 +421,20 @@ class GuardStage:
         was tried. Returns the task when this tick was spent on the note.
         """
         meta = task.metadata
-        changes = list(meta.get("retry_changes") or [])
         steps = retry.work_steps(history)
-        if len(changes) >= retry.MAX_CHANGES or len(steps) <= int(meta.get("retry_handled_through") or 0) or retry.stuck(history) is None:
+        if (
+            len(meta.get("retry_changes") or []) >= retry.MAX_CHANGES or len(steps) <= int(meta.get("retry_handled_through") or 0)
+            or retry.stuck(this_attempt(history)) is None or work_order.changes_used_up(meta) or self._somebody_said_no(task, history)
+        ):
             return None
         diagnosis = await self._diagnose(task, history)
-        cause = diagnosis.cause if diagnosis is not None else "missing_context"
-        tried = [str(change.get("kind")) for change in changes]
-        facts = self._retry_facts(task, history)
-        kind = retry.choose(cause, tried, self._retry_available(facts, history))
-        update = {**meta, "retry_handled_through": len(steps)}  # looked at once for these steps, whatever comes of it
-        if kind is None:
-            return self.repositories.tasks.update_metadata(task.id, update)  # nothing left to try: it is written down, and the task ends the way it always did
-        history.append({
-            "tool_name": CHECK_ENTRY_APPROACH, "input": None, "status": "approach", "hint_id": kind, "step_id": step_id,
-            "error": retry.approach_text(kind, diagnosis, facts, retry.tried_lines(history), may_ask=may_ask_to_hand_over(meta)),
-        })
-        self.audit.append(AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id, payload={"reason": "approach_changed", "kind": kind, "cause": cause})
-        return self.repositories.tasks.update_metadata(task.id, {
-            **update, "operator_history": history, "retry_changes": [*changes, {"kind": kind, "cause": cause, "after_step": len(steps)}],
-        })
+        changed = self._change_approach(
+            task, meta, history, diagnosis.cause if diagnosis is not None else "missing_context", diagnosis, step_id=step_id,
+        )
+        if changed is not None:
+            return changed
+        # Nothing left to try: it is written down, looked at once for these steps, and the task ends the way it always did.
+        return self.repositories.tasks.update_metadata(task.id, {**meta, "retry_handled_through": len(steps)})
 
     async def _diagnose(self, task: TaskRecord, history: list[dict[str, Any]]) -> retry.Diagnosis | None:
         """The one model call: what the person asked, what the attempts assumed, which assumption was the first wrong one. None when it cannot be asked."""
@@ -346,7 +444,7 @@ class GuardStage:
         exchange = context.last_exchange(self.repositories.episodes, task.conversation_id, str(task.metadata.get("original_message_text") or ""))
         try:
             return await generate(
-                retry.DIAGNOSE_SYSTEM, retry.diagnose_prompt(users_own_words(task), exchange, retry.tried_lines(history)), retry.Diagnosis, temperature=0.1
+                retry.DIAGNOSE_SYSTEM, retry.diagnose_prompt(users_own_words(work_order.as_asked(task)), exchange, retry.tried_lines(history)), retry.Diagnosis, temperature=0.1
             )
         except Exception:  # noqa: BLE001 - a diagnosis is help, never a gate: without one the kind is chosen from the evidence alone
             logger.info("diagnosis failed; choosing an approach without it", exc_info=True)
@@ -354,7 +452,7 @@ class GuardStage:
 
     def _retry_facts(self, task: TaskRecord, history: list[dict[str, Any]]) -> retry.Facts:
         steps = retry.work_steps(history)
-        last_error = next((str(step.get("error") or "") for step in reversed(steps) if step.get("status") in ("failed", "denied")), "")
+        last_error = next((str(step.get("error") or "") for step in reversed(steps) if step.get("status") in DID_NOT_WORK), "")
         used = {str(step.get("tool_name")) for step in steps}
         definitions = getattr(self.executor, "tool_definitions", {}) if self.executor is not None else {}
         untried = tuple(sorted(name for name, definition in definitions.items() if definition.enabled and name not in used and name not in _NOT_AN_APPROACH))
@@ -372,7 +470,10 @@ class GuardStage:
         available = {"answer_from_context", "step_back", "break_down"}
         if facts.home:
             available.add("owning_home")
-        if facts.last_error and any(word in facts.last_error.lower() for word in ("requires", "invalid input", "validation", "unexpected", "missing")):
+        if facts.last_error and (
+            any(word in facts.last_error.lower() for word in ("requires", "invalid input", "validation", "unexpected", "missing"))
+            or next((step.get("tool_name") for step in reversed(retry.work_steps(history)) if step.get("status") == "failed"), None) == ladder.CODE_TOOL
+        ):  # a program that failed says what is wrong with it
             available.add("fix_the_call")
         if facts.untried_tools:
             available.add("other_tool")
@@ -383,96 +484,29 @@ class GuardStage:
                 available.add(kind)
         return available
 
-    def _may_offer_claude_code(self, task: TaskRecord) -> bool:
-        """The one test for asking the person whether to hand the task to Claude Code: not offered or declined before, a coding agent is there, and the
-        person's autonomy level is one that asks (orchestration/autonomy.py). Four places asked this in four ways."""
-        return (
-            task.metadata.get("claude_code_offer") is None
-            and "claude_code" not in (task.metadata.get("declined_methods") or [])
-            and may_ask_to_hand_over(task.metadata)
-            and is_code_work(task.metadata)
-            and self._claude_code_ready()
-        )
-
-    def _claude_code_ready(self) -> bool:
-        """Claude Code can be offered: its tool is on and the command is installed on this computer."""
-        if self.executor is None:
-            return False
-        definition = self.executor.tool_definitions.get("coding.agent")
-        return bool(definition is not None and definition.enabled and shutil.which("claude"))
-
-    def _ladder_step(self, task: TaskRecord, history: list[dict[str, Any]], step_id: str) -> TaskRecord | OperatorDecision | None:
+    def _ladder_step(self, task: TaskRecord, history: list[dict[str, Any]], step_id: str) -> None:
         """Before each model decision, act on what the task's own history proves (orchestration/ladder.py).
 
-        Appends at most one check entry to `history`, which the caller persists with the decision's own entry. Returns a task
-        when this tick is spent on something else (asking the user, or taking their answer), a decision when the user has said
-        yes to handing the task to Claude Code, and None otherwise.
+        Appends at most one check entry to `history`, which the caller persists with the decision's own entry.
         """
-        offer = task.metadata.get("claude_code_offer")
-        if isinstance(offer, dict):
-            if offer.get("state") == "pending" and task.metadata.get("answered_clarifying_question") == offer.get("question"):
-                accepted = is_yes(task.metadata.get("clarification_answer"))
-                task = self.repositories.tasks.update_metadata(
-                    task.id, {**task.metadata, "claude_code_offer": {**offer, "state": "accepted" if accepted else "declined"}}
-                )
-                self.audit.append(
-                    AuditEventType.TASK_STATE_CHANGED, actor="user", task_id=task.id,
-                    payload={"reason": "claude_code_handoff_accepted" if accepted else "claude_code_handoff_declined"},
-                )
-                if not accepted:
-                    history.append({
-                        "tool_name": CHECK_ENTRY_STRATEGY, "input": None, "status": "strategy", "hint_id": "declined", "step_id": step_id,
-                        "error": (
-                            "The user declined the handoff, not the goal. Do not offer Claude Code again. Using the evidence "
-                            "above, try a materially different local approach within the available tools and policy. "
-                            "Do not repeat a failed call. If no feasible approach remains, explain the blocker and a concrete next step."
-                        ),
-                    })
-                    return self.repositories.tasks.update_metadata(task.id, {
-                        **task.metadata, "operator_history": history,
-                        "local_recovery_step_limit": max(self.operator_max_steps, steps_used(history)) + 3,
-                    }, TaskStatus.RUNNING)
-            offer = task.metadata.get("claude_code_offer")
-            if isinstance(offer, dict) and offer.get("state") == "accepted" and not any(
-                isinstance(e, dict) and e.get("tool_name") == "coding.agent" for e in history
-            ):
-                return claude_code_decision(task, history)
-            if offer.get("state") != "pending":
-                return None
         steps = [e for e in history if isinstance(e, dict) and e.get("tool_name") not in CHECK_ENTRY_NAMES]
-        if offer is None and ladder.exhausted(steps) and self._may_offer_claude_code(task):
-            return self._offer_claude_code(task, history)
         given = {
             str(e.get("hint_id")) for e in history
             if isinstance(e, dict) and e.get("tool_name") == CHECK_ENTRY_STRATEGY and e.get("hint_id")
         }
         code = self.executor.tool_definitions.get(ladder.CODE_TOOL) if self.executor is not None else None
         inventory = self.executor.tool_definitions.get(ladder.INVENTORY_TOOL) if self.executor is not None else None
+        documents = self.executor.tool_definitions.get(ladder.DOCUMENT_TOOL) if self.executor is not None else None
         hint = ladder.next_hint(
             users_own_words(task), steps, given,
             code_enabled=bool(code is not None and code.enabled), inventory_enabled=bool(inventory is not None and inventory.enabled),
+            each_enabled=bool(documents is not None and documents.enabled),
         )
         if hint is not None:
             history.append({
                 "tool_name": CHECK_ENTRY_STRATEGY, "input": None, "status": "strategy", "hint_id": hint.id,
                 "error": hint.text, "step_id": step_id,
             })
-        return None
-
-    def _offer_claude_code(self, task: TaskRecord, history: list[dict[str, Any]]) -> TaskRecord:
-        """The local model has run out of ways: ask the user whether to hand the task to Claude Code. Nothing is sent without a yes."""
-        question = (
-            "I tried several ways to do this on my own and could not finish it. Do you want me to hand it to Claude Code on this "
-            "computer? It would see your request and what I tried, and it uses your Claude account. Reply yes to hand it over, "
-            "or no and I will try another local approach if one is available."
-        )
-        updated = self.repositories.tasks.update_metadata(
-            task.id, {**task.metadata, "operator_history": history, "claude_code_offer": {"question": question, "state": "pending"}}
-        )
-        self.audit.append(
-            AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id, payload={"reason": "claude_code_handoff_offered"},
-        )
-        return self._operator_ask_user(updated, question)
 
     def _ask_hosted_permission(self, task: TaskRecord, history: list[dict[str, Any]], exc: CloudFallbackNeeded) -> TaskRecord:
         """The local model did not answer and the only fallback is a hosted one: nothing is sent, the user is asked."""
@@ -495,15 +529,16 @@ class GuardStage:
     def _operator_ask_user(self, task: TaskRecord, question: str, options: list[str] | None = None) -> TaskRecord:
         """The question is used verbatim - the operator already composed a
         specific question because it decided it needs one, so there's nothing
-        to template from a failure reason. Two-question exhaustion limit,
-        same as everywhere else in this file that can pause a task on the
-        user (see clarify_count usage throughout).
+        to template from a failure reason. Two questions for a request, or for
+        each piece of one; a third is a way that did not lead there, and goes
+        the way every such ending goes.
         """
         latest = self.repositories.tasks.get(task.id) or task
         ask_count = int(latest.metadata.get("clarify_count", 0))
         if ask_count >= 2:
             return self._transition_operator(
-                latest, latest.metadata, TaskStatus.FAILED, "clarification_attempts_exhausted"
+                latest, {**latest.metadata, "last_worker_error": f"I asked two questions already and still had one: {question[:300]}"},
+                TaskStatus.BLOCKED, "clarification_attempts_exhausted",
             )
         metadata = {
             **latest.metadata,

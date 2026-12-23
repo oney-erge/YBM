@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from agent_control.orchestration import answer_checks
 from agent_control.orchestration.answer_checks import Answer, check_answer
 from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES, CHECK_ENTRY_NUMBER, CHECK_ENTRY_STRATEGY
@@ -71,3 +73,11 @@ def test_a_receipt_that_says_less_than_the_request_asked_is_pointed_out_at_most_
     second = check_answer(_answer("Done.", history=[first.entry]))
     assert second is not None and second.entry["hint_id"] == "receipt2"
     assert check_answer(_answer("Done.", history=[first.entry, second.entry])) is None
+
+
+def test_a_file_is_measured_against_the_whole_request_while_a_piece_of_it_is_worked_on():
+    """Live 12/22: "sort C:\\files\\receipts" was the piece, summary.csv was rightly in C:\\files, and the model was told twice that it was in the wrong place."""
+    piece, whole = "Sort C:\\files\\receipts by month", "Sort C:\\files\\receipts by month. Then make summary.csv in C:\\files with one line each."
+    answer = _answer("Done.", request=piece, metadata={"changed_paths": ["C:\\files\\summary.csv"]})
+    assert check_answer(answer) is not None
+    assert check_answer(dataclasses.replace(answer, whole_request=whole)) is None

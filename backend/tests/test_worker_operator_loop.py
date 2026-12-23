@@ -41,7 +41,7 @@ from agent_control.schemas import (
     ToolResultStatus,
 )
 from agent_control.tools.registry import ToolDefinition
-from helpers import make_repos
+from helpers import NO_OTHER_WAY, make_repos
 
 
 class RateLimitedAdapter:
@@ -697,7 +697,7 @@ async def test_operator_loop_ask_user_transitions_to_clarifying(tmp_path) -> Non
 @pytest.mark.asyncio
 async def test_operator_loop_blocked_action_transitions_to_blocked(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("impossible request")
+    task = repos.tasks.create("impossible request", metadata=NO_OTHER_WAY)
     settings = _settings()
     executor = _executor(settings, audit, repos)
     operator = QueueOperator([OperatorDecision(action=OperatorAction.BLOCKED, reason="no tool can do this")])
@@ -711,7 +711,7 @@ async def test_operator_loop_blocked_action_transitions_to_blocked(tmp_path) -> 
 @pytest.mark.asyncio
 async def test_operator_loop_exhausts_step_budget(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("endless task")
+    task = repos.tasks.create("endless task", metadata=NO_OTHER_WAY)
     settings = _settings()
     executor = _executor(settings, audit, repos)
     # Always calls the tool, never finishes - should hit the step budget.
@@ -878,7 +878,7 @@ async def test_operator_step_budget_allows_targeted_fulfillment_repair(tmp_path)
 @pytest.mark.asyncio
 async def test_operator_loop_blocks_repeated_successful_observations(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("find a download link")
+    task = repos.tasks.create("find a download link", metadata=NO_OTHER_WAY)
     settings = _settings()
     executor = _executor(settings, audit, repos, output={"summary": "same page content"})
     operator = QueueOperator([
@@ -2281,22 +2281,14 @@ def test_apply_without_a_manifest_applies_the_plan_just_made() -> None:
     assert _apply_manifest_from_plan(task, "filesystem.manage", named_root, history)["manifest"] == _PLAN
 
 
-def test_a_manifest_the_model_made_up_is_replaced_by_the_plan() -> None:
-    """Live (11/12): the next run wrote 26 moves itself, most for files that do not exist."""
+def test_a_manifest_the_model_wrote_is_run_as_written_and_only_a_missing_one_comes_from_the_plan() -> None:
+    """Delivery suite, first try (12/22): "rename these four" was planned for the whole folder, and the model's own list of four was replaced by the plan, so a
+    neighbour was renamed too. What does not exist is refused by the tool, by name, and the model can correct that."""
     history = [_PLANNED]
     task = _planned(history, _PLAN)
-    invented = {
-        "operation": "apply_manifest",
-        "root": "downloads",
-        "manifest": [
-            _PLAN[0],
-            {"operation": "move", "source": "/home/u/Downloads/photo.jpg", "destination": "/home/u/Downloads/images/photo.jpg"},
-        ],
-    }
-    assert _apply_manifest_from_plan(task, "filesystem.manage", invented, history)["manifest"] == _PLAN
-    elsewhere = {"operation": "apply_manifest", "root": "downloads",
-                 "manifest": [{**_PLAN[0], "destination": "/home/u/Downloads/misc/q3-report.pdf"}]}
-    assert _apply_manifest_from_plan(task, "filesystem.manage", elsewhere, history)["manifest"] == _PLAN
+    own = {"operation": "apply_manifest", "root": "downloads", "manifest": [_PLAN[0]]}
+    assert _apply_manifest_from_plan(task, "filesystem.manage", own, history)["manifest"] == [_PLAN[0]]
+    assert _apply_manifest_from_plan(task, "filesystem.manage", {"operation": "apply_manifest", "root": "downloads"}, history)["manifest"] == _PLAN
 
 
 def test_an_exact_part_of_the_plan_or_a_spent_plan_is_left_alone() -> None:
@@ -2405,7 +2397,7 @@ async def test_operator_loop_fulfillment_gap_resolves_once_postcondition_met(tmp
 @pytest.mark.asyncio
 async def test_operator_loop_fulfillment_gap_exhausts_and_blocks_with_gap_flagged(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("create a script that prints hello")
+    task = repos.tasks.create("create a script that prints hello", metadata=NO_OTHER_WAY)
     settings = _settings()
     executor = _executor(settings, audit, repos)
     operator = QueueOperator([
@@ -2427,7 +2419,7 @@ async def test_operator_loop_fulfillment_gap_exhausts_and_blocks_with_gap_flagge
 @pytest.mark.asyncio
 async def test_operator_loop_blocked_without_reason_reports_latest_failed_capability(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("send something using a capability that is unavailable")
+    task = repos.tasks.create("send something using a capability that is unavailable", metadata=NO_OTHER_WAY)
     settings = _settings()
     executor = _executor(settings, audit, repos)
     operator = QueueOperator([
@@ -2615,7 +2607,7 @@ async def test_an_honest_cannot_sent_back_once_is_the_answer_the_second_time(tmp
 @pytest.mark.asyncio
 async def test_operator_loop_audit_gap_exhausts_and_blocks_without_unverified_answer(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("list the first 5 episodes")
+    task = repos.tasks.create("list the first 5 episodes", metadata=NO_OTHER_WAY)
     settings = _settings()
     executor = _executor(settings, audit, repos, tool_name="filesystem.manage", output={"text": "1. Pilot"})
     operator = QueueOperator([
@@ -3543,7 +3535,7 @@ async def test_a_repeated_successful_create_is_answered_from_history_not_run_aga
 @pytest.mark.asyncio
 async def test_a_model_that_keeps_repeating_a_done_side_effect_is_stopped(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("create a daily job that checks example.com")
+    task = repos.tasks.create("create a daily job that checks example.com", metadata=NO_OTHER_WAY)
     adapter = StaticToolAdapter({"summary": "Created schedule schedule_1"})
     executor = _executor_with_adapter(_settings(), audit, repos, adapter, tool_name="schedule.manage")
     worker = TaskWorker(repos, audit, executor=executor, operator=QueueOperator([_create_call() for _ in range(5)]),
@@ -4285,3 +4277,13 @@ def test_the_schema_of_a_step_that_may_not_ask_has_no_ask_branch() -> None:
     actions = {action for branch in cached(finish_only=True, may_ask=False)["anyOf"] for action in branch["properties"]["action"]["enum"]}
     assert actions == {"done"}  # it can only answer
     assert {action for branch in cached(finish_only=True)["anyOf"] for action in branch["properties"]["action"]["enum"]} == {"done", "ask_user", "blocked"}
+
+
+def test_the_auditor_sees_the_last_steps_of_a_long_piece_in_full_and_the_old_ones_in_one_line():
+    """Live 12/22: after 24 reads the write was past the end of what the Auditor is shown, and a file with half of the words passed."""
+    reads = [{"tool_name": "filesystem.manage", "input": {"operation": "read_file", "path": f"C:/trail/note_{n}.txt"}, "status": "succeeded",
+              "output_summary": f"Read note_{n}.txt. The word is word{n}x. " + "e" * 400} for n in range(24)]
+    write = {"tool_name": "filesystem.manage", "input": {"operation": "write_text_file", "path": "C:/message.txt", "content": "word13x word14x"}, "status": "succeeded", "output_summary": "Wrote message.txt"}
+    seen = operator_audit_evidence([*reads, write], reads[-1], reads[-1]["output_summary"], 7000)
+    assert len(seen) <= 7000 and "word13x word14x" in seen and "Wrote message.txt" in seen
+    assert all(f"word{n}x" in seen for n in range(24))

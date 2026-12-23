@@ -173,7 +173,8 @@ class CapabilityPolicy(StrictBaseModel):
 
 
 class ApprovalPolicyConfig(StrictBaseModel):
-    default_timeout_seconds: int = Field(default=900, ge=1)
+    # A question stays open for a day: the task waits, others go on. One about a purchase or the screen is held to 15 minutes (orchestration/executor.py).
+    default_timeout_seconds: int = Field(default=86400, ge=1)
     require_approval_at_or_above: RiskLevel = RiskLevel.MEDIUM
 
 
@@ -350,9 +351,9 @@ class OperatorConfig(StrictBaseModel):
     # because it was measured: on the local Qwen3.5-9B over the 60-case held-out suite, calls the tool refused fell from 52 of
     # 266 steps to 5 of 150 and made-up tool names from 30 to 0.
     constrain_calls: bool = True
-    # A long request, or one that names several places, is first split into parts by one short model call; each part runs in
-    # its own sub-loop and the answer is written from what every part returned (orchestration/planner.py). A short single-line
-    # request is never sent to the planner.
+    # A long request, or one that names several places, is first written down as pieces by one short model call. The pieces are done
+    # one after the other, each told in the chat when it ends, and the answer is written from what every piece gave
+    # (orchestration/work_order.py). A short single-line request is one piece and costs no call.
     plan_parts: bool = True
     # A final answer that is a bare value ("13655") or a tool's own wording ("Wrote text file ...") is said as a sentence or two by
     # one short model call (orchestration/voice.py); the rewrite is refused if it adds any number the answer did not have.
@@ -528,7 +529,8 @@ class CodeInterpreterRemoteBackendConfig(StrictBaseModel):
 
 class CodeInterpreterAdapterConfig(StrictBaseModel):
     enabled: bool = True
-    workspace_root: str = ".agent_control/code_interpreter"
+    # The same as adapters.workspace.root_dir: a task has one folder, whichever tool writes in it.
+    workspace_root: str = ".agent_control/workspaces"
     timeout_seconds: int = Field(default=60, ge=1, le=900)
     max_code_chars: int = Field(default=20000, ge=100, le=200000)
     max_output_chars: int = Field(default=12000, ge=100, le=100000)
@@ -543,6 +545,12 @@ class CodeInterpreterAdapterConfig(StrictBaseModel):
     # delete (os.remove, shutil.rmtree, Path.unlink, a shell `rm`), so a script that does is refused too, however the approval and
     # import settings are set. Turn this on only to let scripts delete; they are then judged critical risk and need approval.
     allow_file_deletion: bool = False
+    @field_validator("workspace_root")
+    @classmethod
+    def the_folder_it_had_for_itself_is_the_shared_one(cls, value: str) -> str:
+        """Settings written before the folders were one name the old default; a folder the owner chose is kept."""
+        return ".agent_control/workspaces" if value.replace("\\", "/").rstrip("/") == ".agent_control/code_interpreter" else value
+
     blocked_imports: list[str] = Field(
         default_factory=lambda: [
             "ctypes",

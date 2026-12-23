@@ -28,7 +28,7 @@ from agent_control.schemas import (
     ToolResultStatus,
 )
 from agent_control.tools.registry import ToolDefinition
-from helpers import make_repos
+from helpers import NO_OTHER_WAY, make_repos
 
 
 class QueueOperator:
@@ -434,7 +434,7 @@ async def test_call_tools_parallel_counts_as_n_steps_toward_the_budget(tmp_path)
     """Fairness/safety: a parallel batch must cost as many budget slots as
     the calls it makes, not act as a free unlimited-fanout escape hatch."""
     repos, audit = make_repos(tmp_path)
-    task = repos.tasks.create("check three sites")
+    task = repos.tasks.create("check three sites", metadata=NO_OTHER_WAY)
     settings = _settings(Capability.LLM_GENERATE)
     adapters = {name: RecordingAdapter(name, delay=0.0) for name in ("a", "b", "c")}
     executor = _executor(settings, audit, repos, adapters)

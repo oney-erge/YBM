@@ -289,3 +289,10 @@ def test_a_count_a_script_printed_is_grounded_and_a_small_count_is_left_alone() 
     assert ungrounded_numbers(COUNT_ASK, "The word error appears 16 times, most in app.log.", history, counts=True) == []
     assert ungrounded_numbers(COUNT_ASK, "There are 5 log files.", LOGS, counts=True) == []  # one digit: counted, not calculated, as before
     assert ungrounded_numbers("Find my resume.", "It is in Documents, 2026 version.", LOGS) == []
+
+
+def test_a_plus_that_belongs_to_the_first_number_is_not_an_addition():
+    """Live 12/22: "pages 15+ returned 404" was read as 15 + 404 and the right answer was sent back for its sum."""
+    assert inconsistent_sum("There are 14 pages; pages 15+ returned 404.") is None
+    assert inconsistent_sum("5+ years and 3 jobs") is None
+    assert inconsistent_sum("It is $20 ($4 + $5).") == (["4", "5"], "9")

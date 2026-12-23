@@ -1,8 +1,10 @@
 """Work that finishes somewhere else or later: a coding agent, a usage limit, a call whose result is uncertain."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
+
+import httpx
 
 from agent_control.orchestration.claims import unsupported_write_claim
 from agent_control.orchestration.finishing import completed_coding_agent_answer
@@ -14,7 +16,7 @@ from agent_control.orchestration.recovery import (
     retry_error_text,
     uncertain_consequential_result,
 )
-from agent_control.orchestration.task_record import tool_output_text
+from agent_control.orchestration.task_record import result_fields
 from agent_control.recovery.usage_limits import describe_wait, next_attempt_at
 from agent_control.schemas import (
     AuditEventType,
@@ -24,12 +26,39 @@ from agent_control.schemas import (
     TaskStatus,
     ToolCallRequest,
     ToolCallResult,
-    ToolResultStatus,
     utc_now,
 )
 
 
+#: Seconds to wait, each time the model server does not answer, before it is asked again: a restart, an update, a graphics card another program filled. About an
+#: hour in all; then the task ends as failed.
+MODEL_WAITS = (15, 60, 300, 900, 1800)
+
+
+def model_is_away(exc: BaseException) -> bool:
+    """Whether the model server was not there or could not serve just now. A reply that came and could not be used is not this."""
+    for error in (exc, exc.__cause__):
+        if isinstance(error, httpx.TransportError):
+            return True
+        if isinstance(error, httpx.HTTPStatusError) and (error.response.status_code >= 500 or error.response.status_code == 429):
+            return True
+    return False
+
+
 class ExternalStage:
+    async def _wait_for_model(self, task: TaskRecord, history: list[dict[str, Any]], reason: str) -> TaskRecord | None:
+        """The model server is away: keep the task as it is and come back to it. None when it has been away for as long as is waited."""
+        waited = int(task.metadata.get("model_waits") or 0)
+        if waited >= len(MODEL_WAITS):
+            return None
+        metadata = {
+            **task.metadata, "operator_history": history, "model_waits": waited + 1,
+            "next_retry_at": (utc_now() + timedelta(seconds=MODEL_WAITS[waited])).isoformat(),
+        }
+        if waited == 1:  # once, and not for a hiccup
+            await self._say(task, "The model on this computer is not answering. What I have so far is kept, and I keep trying for about an hour.")
+        return self._transition_operator(task, metadata, TaskStatus.RETRYING, f"model_away: {reason}"[:200])
+
     def _review_uncertain_result(
         self,
         task: TaskRecord,
@@ -215,13 +244,10 @@ class ExternalStage:
                 task.id, {**metadata, "operator_history": history}, TaskStatus.RUNNING
             )
         recorded = self._record_tool_result(task.id, tool_name, result)
-        output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
         history.append({
             "tool_name": tool_name,
             "input": tool_input,
-            "status": result.status.value,
-            "output_summary": output_text[:2000] if output_text else None,
-            "error": result.error_message,
+            **result_fields(result),
             "step_id": step_id,
         })
         final_metadata = {**metadata, **recorded.metadata, "operator_history": history}

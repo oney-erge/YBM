@@ -6,8 +6,9 @@ import ipaddress
 import json
 import socket
 import time
+from collections import Counter
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse, urlsplit
 
 import httpx
 
@@ -124,6 +125,8 @@ class HttpRequestAdapter:
             summary += f' The page title is exactly: "{page_title}".'
         if readable:
             summary += f" The page text starts: {readable}"
+        if counted := json_counts(parsed_json):
+            summary += f" Counted: {counted}."
         output = {
             "url": url,
             "method": method,
@@ -178,27 +181,40 @@ _MAX_REDIRECTS = 5
 _SKIPPED_TAGS = frozenset({"script", "style", "noscript", "template", "svg", "head"})
 
 
+#: The parts of a page around what it is about. A link there leads through the site, not to one of the things the page lists.
+_AROUND_THE_PAGE = frozenset({"nav", "header", "footer", "aside"})
+
+
 class _Digest(html.parser.HTMLParser):
-    """The <title> and the visible text of a page, without scripts, styles and markup."""
+    """The <title>, the visible text and the links of a page, without scripts, styles and markup."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.title_parts: list[str] = []
         self.text_parts: list[str] = []
+        self.links: list[str] = []
+        self.links_around: list[str] = []
         self._in_title = False
         self._skip_depth = 0
+        self._around = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title":
             self._in_title = True
         elif tag in _SKIPPED_TAGS and tag != "head":
             self._skip_depth += 1
+        elif tag in _AROUND_THE_PAGE:
+            self._around += 1
+        elif tag == "a" and (href := dict(attrs).get("href")):
+            (self.links_around if self._around else self.links).append(href)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
         elif tag in _SKIPPED_TAGS and tag != "head" and self._skip_depth:
             self._skip_depth -= 1
+        elif tag in _AROUND_THE_PAGE and self._around:
+            self._around -= 1
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
@@ -207,17 +223,73 @@ class _Digest(html.parser.HTMLParser):
             self.text_parts.append(data)
 
 
-def html_digest(markup: str) -> tuple[str | None, str]:
-    """The exact <title> of a page and the start of its visible text. Both empty when the markup cannot be read."""
+def _digest(markup: str) -> _Digest | None:
     digest = _Digest()
     try:
         digest.feed(markup)
         digest.close()
     except Exception:  # noqa: BLE001 - a page that will not parse is still returned whole in `text`
+        return None
+    return digest
+
+
+def html_digest(markup: str) -> tuple[str | None, str]:
+    """The exact <title> of a page and the start of its visible text. Both empty when the markup cannot be read."""
+    digest = _digest(markup)
+    if digest is None:
         return None, ""
     title = " ".join("".join(digest.title_parts).split()) or None
     excerpt = " ".join(" ".join(digest.text_parts).split())[:_READABLE_EXCERPT_CHARS]
     return title, excerpt
+
+
+def html_text(markup: str) -> str:
+    """All the visible text of a page, its title first."""
+    digest = _digest(markup)
+    return "" if digest is None else "\n".join(" ".join(part.split()) for part in ("".join(digest.title_parts), *digest.text_parts) if part.strip())
+
+
+def html_links(markup: str, url: str) -> list[str]:
+    """The pages of the same site that a page links to, once each, in their order. The menu and the footer count only when there is nothing else."""
+    digest = _digest(markup)
+    if digest is None:
+        return []
+    for hrefs in (digest.links, digest.links_around):
+        found: dict[str, None] = {}
+        for href in hrefs:
+            link = urldefrag(urljoin(url, href.strip())).url
+            if urlsplit(link).scheme in {"http", "https"} and urlsplit(link).netloc == urlsplit(url).netloc and link != urldefrag(url).url:
+                found[link] = None
+        if found:
+            return list(found)
+    return []
+
+
+def json_counts(value: Any) -> str:
+    """How many things each list of a JSON answer holds, and how many of each kind: "orders 60 (state: open 27, shipped 33)".
+
+    "How many orders are open?" got 26 for 27 (live 12/22): the model had the list and counted in its head, and the end of a long list is not even in front of it.
+    """
+    lists: list[tuple[str, list[Any]]] = []
+
+    def look(name: str, item: Any, depth: int) -> None:
+        if isinstance(item, list) and len(item) > 1:
+            lists.append((name, item))
+        elif isinstance(item, dict) and depth < 3:
+            for key, inner in item.items():
+                look(str(key), inner, depth + 1)
+
+    look("items", value, 0)
+    said = []
+    for name, items in lists[:4]:
+        rows = [item for item in items if isinstance(item, dict)]
+        kinds = []
+        for key in dict.fromkeys(key for row in rows for key in row):
+            values = Counter(str(row[key]) for row in rows if isinstance(row.get(key), (str, bool)))
+            if 1 < len(values) <= 8 and sum(values.values()) > len(values):  # a field that sorts the rows, not one that names each of them
+                kinds.append(f"{key}: " + ", ".join(f"{kind[:40]} {count}" for kind, count in values.most_common()))
+        said.append(f"{name} {len(items)}" + (f" ({'; '.join(kinds[:4])})" if kinds else ""))
+    return "; ".join(said)
 
 
 def _looks_like_html(content_type: str, text: str) -> bool:

@@ -61,7 +61,5 @@ Return ONLY one of:
 - The direct, focused answer text - when the raw output was sufficient.
 - `INSUFFICIENT: <brief reason>` - when something is missing. State WHAT is
   missing so another attempt knows what to fix. Examples:
-  - `INSUFFICIENT: raw output contains 0 episodes; page may have failed to load`
-  - `INSUFFICIENT: only 2 of 5 requested episodes present in raw output`
-  - `INSUFFICIENT: page shows login wall, no episode data accessible`
-  - `INSUFFICIENT: 'Yeni Eklenen Bolumler' section not found in raw output`
+  - `INSUFFICIENT: 2 of the 5 requested items are in the raw output; the other 3 are missing`
+  - `INSUFFICIENT: the page shows a sign-in form instead of what was asked for`

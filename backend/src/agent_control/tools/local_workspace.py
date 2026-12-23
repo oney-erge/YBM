@@ -26,7 +26,7 @@ from agent_control.tools.contracts import (
     WorkspaceWriteFilesOutput,
 )
 from agent_control.tools.page_check import describe, fetch_page, inspect_html, unmet_items
-from agent_control.tools.path_utils import safe_path_segment
+from agent_control.tools.path_utils import ELSEWHERE, workspace_dir_for_task
 from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result
 
 
@@ -136,6 +136,13 @@ class LocalWorkspaceAdapter:
                         f" The workspace has a page at {elsewhere[0]}, but the server only serves index.html in the top folder of the "
                         "workspace, so that is not what is shown. Write the page again with the path index.html and no folder in it."
                     )
+        programs = sorted(path.relative_to(workspace_dir).as_posix() for path in workspace_dir.rglob("*.py") if "node_modules" not in path.parts)
+        if programs:
+            # Live 12/22: a server was written into the workspace and "launched" sixteen times, and nothing ever ran it.
+            launched["page_check"] = (
+                f"{launched.get('page_check') or ''} This only shows the files as they are: it does not run {programs[0]}, so a form saves nothing and an address the program "
+                "would answer is not there. A program is run by code.interpreter: write_file it there, then start_program."
+            ).strip()
         return launched
 
     def _materialize_static_app(self, request: ToolCallRequest) -> dict[str, Any]:
@@ -225,14 +232,6 @@ class LocalWorkspaceAdapter:
 LocalWorkspaceWebAppAdapter = LocalWorkspaceAdapter
 
 
-def workspace_dir_for_task(root_dir: str, task_id: str) -> Path:
-    root = Path(root_dir).expanduser().resolve()
-    workspace = (root / safe_path_segment(task_id, fallback="task")).resolve()
-    if root != workspace and root not in workspace.parents:
-        raise ValueError("workspace path escaped configured root")
-    return workspace
-
-
 def _default_operation(tool_name: str) -> str:
     if tool_name == "workspace.web_app":
         return "web_app_preview"
@@ -250,7 +249,7 @@ def _safe_child_path(workspace_dir: Path, relative_path: str) -> Path:
     else:
         target = (workspace_dir / raw).resolve()
     if workspace_dir != target and workspace_dir not in target.parents:
-        raise ValueError(f"file path escaped workspace: {relative_path}")
+        raise ValueError(f"file path escaped workspace: {relative_path}. {ELSEWHERE}")
     return target
 
 
@@ -683,7 +682,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             provides=('workspace', 'project', 'folder', 'preview', 'scaffold', 'sandbox',),
             capability=Capability.FILESYSTEM_WRITE,
             enabled=enabled,
-            description=f"manage task workspaces under {settings.adapters.workspace.root_dir}",
+            description=f"manage task workspaces under {settings.adapters.workspace.root_dir}: write files and show a page made of files (it runs no program)",
             operations=("prepare", "write_files", "materialize_static_app", "launch_static", "web_app_preview"),
             operation_schemas={
                 "prepare": WorkspacePrepareInput,

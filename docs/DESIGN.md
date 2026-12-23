@@ -17,9 +17,10 @@ that stops new work from landing outside a home.
 |---|---|---|
 | **Reading a message** (which goal, what it does to it, how big, what is assumed) | `channels/base.py` intake, then `llm/decision.py`, then the Concierge (`llm/classifier.py`), then `orchestration/goal_routing.py` | The phrase patterns in `clarification.py`; Telegram's own pre-routing of gaming, undo, accounts, workflows and chat commands (`channels/telegram.py`); `job_start.py` and `plans/stage.py` goal-guessing; request-fact patterns where tests show the Concierge matches them |
 | **What the model sees** | `orchestration/context.py`: the notes about this person and this moment, in an order of importance, with their own room | The conversation summary and the recent turns (`channels/memory.py`) and skill text pasted whole into the prompt (`abilities/context.py`), until D5b gives them a place |
-| **Asking the person** | `orchestration/autonomy.py` (the levels, the money rule, whether a hand-over may be asked) and the gate in `orchestration/worker.py`: at the autonomous level a question is sent back twice and a third becomes a last step that may only answer | `orchestration/initiative.py` (a sentence in the prompt), `orchestration/asking.py` as a separate path, the hand-over offer in `orchestration/guards.py`, repeated-question recovery in `worker.py` |
-| **Done, and true** | (not built as one module) the done path runs one ordered pipeline: `answer_checks.py`, then the auditor, then the fulfillment gap; merging them is a change to the path every task takes and waits for the first full live exam to show where it fails | `auditor.py`, `claims.py`, `fulfillment.py` keyword checks, `answer_checks.py`, `number_check.py`, `grounding.py`, `page_check.py` |
-| **After a failure** | `orchestration/retry.py`: notice it is stuck (and, at the step limit, whether it is still getting somewhere), diagnose once, change the kind of approach, start the next attempt from a short list of what failed; then the blocker report | The evidence hints of `ladder.py` stay (they are facts about files and forms); `repeats.py` stop rules and the hand-over question for the levels that ask are still separate until D3 and D1 |
+| **Asking the person** | `orchestration/autonomy.py` (the levels, the money rule) and the gate in `orchestration/worker.py`: at the autonomous level a question is sent back twice and a third becomes a last step that may only answer | `orchestration/initiative.py` (a sentence in the prompt), `orchestration/asking.py` as a separate path, repeated-question recovery in `worker.py` |
+| **Done, and true** | (not built as one module) the done path runs one ordered pipeline: `answer_checks.py`, then the auditor with the facts of `proof.py` (what is there now), then the fulfillment gap; merging them is a change to the path every task takes and waits for the first full live exam to show where it fails | `auditor.py`, `claims.py`, `fulfillment.py` keyword checks, `answer_checks.py`, `number_check.py`, `grounding.py`, `page_check.py` |
+| **After a failure** | `orchestration/retry.py`: notice it is stuck (and, at the step limit, whether it is still getting somewhere), diagnose once, change the kind of approach, start the next attempt from a short list of what failed; then the blocker report. The one gate that asks for it before any ending is `_transition_operator` in `orchestration/guards.py` | The evidence hints of `ladder.py` stay (they are facts about files and forms); the stop rules of `repeats.py` |
+| **A request with several pieces** | `orchestration/work_order.py`: the pieces, which one is current, what each gave, what the chat is told | The steps of a dated plan (`plans/`) and `delegate` (`delegation.py`) |
 | **Remembering** | `projects_memory.py` and the `memory.manage` tool, with a readable copy under `.agent_control/memory` (`INDEX.md`, `about-you.md`, one `PROJECT.md` per project); the database still holds the notes, hooks and search | The conversation summary, `channels/profile_facts.py`, `channels/memory_learning.py`, `preference_watch.py`, `persona_learning.py`, `projects_memory.py`, `tools/memory_manage.py` |
 | **Turning the model's call into a real call** | `tools/call_schema.py` with the tool's own contract in `tools/contracts.py`, checked per operation | `orchestration/call_rewrites.py` keeps only rules that carry policy; alias tables that only fix the shape of a call are deleted |
 | **Long work** | `jobs/` (one runner, one `Unit`, kinds: research, investigate, watch, survey, monitors) | Nothing: new long work is a new kind of job, not a new loop |
@@ -213,7 +214,7 @@ has no approval at each step until E3. **What it replaces and deletes.** Nothing
 **Home.** "After a failure": `orchestration/retry.py` says whether the latest window of steps got somewhere (a call that had not worked before worked and found
 something); the worker's step gate asks it before it ends a task. **What it adds.** `operator.check_ins` (default 0): how many times a task at the limit gets another
 `max_steps`, with a note in the chat. The note lists the calls that already worked, and stays in the model's view when the history is cut, so the first steps are not
-done again. A task that has checked in also goes behind one that has checked in less, between steps, so a newer request does not wait for long work; and a
+done again. (The order of tasks it added is replaced by the turns of E3.2.) A
 job no longer gives way to a task that only waits for an approval. The two tasks share the browser and the screen, so the long one may find another page on its next
 step. **What it replaces and deletes.** The job runner's second list of task states. Otherwise nothing yet: the old limit stays behind the default so that both can be run on the same cases, and is deleted with the old
 loop (PLAN.md section 4.3). **Measured.** Unit tests (`test_check_ins.py`). Not run live: whether a 9B task that passes 12 steps then finishes is not known.
@@ -246,6 +247,59 @@ works", `channels/live_page.py`, with the screen of `tools/screen.py`. **What it
 capability and control switched on (read again on every request): a tap on the desktop picture clicks there, and text and Enter can be typed. Only while the task is paused, clarifying or awaiting approval and nothing else runs, only on the newest picture when it is under a minute old (else a new one is taken), only from a page
 opened within the last hour, and each action is recorded without its text. The owner's own tap is not held by the money check. **What it replaces and deletes.** Nothing.
 **Measured.** Unit tests (`test_live_page.py`) with a stand-in screen. Not tried on a real screen or from a phone.
+
+### E3.2. One gate, pieces, proof and turns (2026-12-22)
+
+**What failed.** First runs of the delivery suite on the 9B: a compressed ledger was given up after 16 seconds because a module was not on a list, with an offer to hand it to
+Claude Code; a rename took a neighbour along and was reported as done; one long request ended at its step limit; after a restart nothing happened for twelve minutes; a second
+request waited for the first. Each has its own cause, and all had one in common: a dozen places could end a task and none asked whether there was still a way. **Home.** "After a
+failure" and "Done, and true". Every ending passes one gate, `_transition_operator` in `orchestration/guards.py`. **What it adds.** (1) A module `orchestration/work_order.py` in the place of `planner.py`:
+the pieces of a request, each done, checked and told by itself by the ordinary loop. (2) A module `orchestration/proof.py`: what is there now, read again after work that changed
+something, for the Auditor. (3) The gate: another kind of approach (`retry.py`, cause `gave_up`, a program first) before any ending but a no. (4) Turns: one step, one claim, and the
+next step goes to the task with the fewest. (5) A model that is away is waited for, a step that never came back is a way that did not work, and the claim of a dead process ends at once.
+(6) The history has 9,500 characters of the prompt instead of 5,000, and gives them back first. (7) A manifest the model wrote is run as written. (8) The lists of allowed and blocked modules
+no longer hold when `allow_commands` lets a program run commands anyway. (9) Three facts that
+code can check before done: a command the request gives was run, a table has the columns and the place that were asked for, a program was left where it can be found. (10) The files a piece made are
+named to the next one, and a file that was asked for is shown to the Auditor first. **What it replaces and deletes.** `planner.py`; the sub-loop of split requests in the worker; the offer to
+hand over to Claude Code with its question, buttons, metadata and budget; `ladder.exhausted`; the replacement of the model's own manifest and the move and offer checks in `call_rewrites.py`
+(19 lines fewer). `delegate` stays as a tool the model may call. **Measured.** Unit tests (`test_work_order.py`, `test_keeps_going.py`, `test_proof.py`). First live runs of the delivery suite with Qwen3.5 9B, one try for each job: the engine before
+this work delivered 5 of the 25 development jobs; this one delivered 9 of the 13 jobs of its first long run. The other 12 jobs have not been run on it, and nothing has been measured
+with a model since the review fixes that followed, so the comparison is not finished.
+
+### E3.3. One question to each of many (2026-12-22)
+
+**What failed.** Seven of the jobs the 9B missed in the first run of the delivery suite were the same job: twelve receipts, twenty letters, eight meeting notes, fourteen member
+pages, five shops. It read them one after another until the first ones were gone, and wrote the table from memory: rows dropped, rows made up ("Shop A"), twice said to be done.
+A program cannot do it either, because the files say it in sentences. **Home.** "What it can do": `document.manage`, which already reads every kind of document, with the module
+`tools/ask_each.py`. **What it adds.** The operation `ask_each`: a folder, files, web pages, or the pages a web page links to; one question; the columns. Each file is put to the
+model alone, under a grammar with the names of the columns, and each row starts with the words it is taken from, which code looks for in the file (asked once more when they are
+not there, then said). Code sorts, adds up, writes the table (CSV or a workbook) and a second one with the file of each row, for a program that moves them. Answers are kept by the
+content of the file, so the same call goes on after a stop. A page is read through the adapter of `http.request`, with its host and redirect checks, and only where that tool needs
+no approval. The ladder points to it once, when a third file of one folder or page of one site has been opened. Beside it, from the same traces: the same error three times with a
+success between counts as stuck (`retry.py`; 130 steps of write, fail, write, fail); `launch_static` says when a program lies in the folder that it does not run (launched sixteen
+times); a JSON answer comes with its status and with its lists counted by code (26 said for 27), and without white space. **What it replaces and deletes.** Nothing. It is the one
+model call inside a hand, and bounded: one question, one file, rows of the columns asked for (PLAN.md section 4.2). **Measured.** Unit tests (`test_ask_each.py`). Live:
+in the first long run of the delivery suite, one try for each job, the receipts, the member pages and the prices were delivered; the letters and the five shops were not. Not measured
+since the review fixes that followed.
+
+### E3.4. One format for each call, one folder for a task, and results that say what they show (2026-12-22)
+
+**What failed.** The traces of the first runs on the new engine. (1) A small model wrote calls that could not be run: all five `ask_each` calls of one task had a text where a
+list belongs or a field that does not exist, because a reply with several calls let any arguments through. (2) The workspace, the code runner and the documents had a folder
+each, and the model went back and forth between them, looking for its own file. (3) A result did not say what happened: a script that printed nothing looked like a success, the
+same script failed eighteen times on a page that answered with an object where it expected a list, a name that is not there gave "not found" and the next guess. (4) A third of
+the requests were cut into "read the files" and "write the table", and the second piece had none of what the first had read. **Home.** "Turning the model's call into a real
+call" (`tools/call_schema.py`, `tools/contracts.py`), "What it can do" (the tools' results), "A request with several pieces" (`work_order.py`), "After a failure"
+(`ladder.py`). **What it adds.** (1) Each operation of a shared tool has its own format in the grammar: what it needs, what else it takes, nothing of the others. The formats are
+named once and used by the reply with one call and by the one with two to eight. What code decides (the approval mark, the folder, the sandbox) is not offered to the model.
+(2) `path_utils.workspace_dir_for_task`: one folder per task, whichever tool writes in it, and the file tool may take what was made there to where it belongs.
+(3) `tools/program_start/sitecustomize.py`, loaded by every Python program YBM runs: an error comes with the line and the values it held, secrets hidden, and the next program of
+the task starts from the one that failed. A run that printed nothing and made no file says so. A name that is not there is answered with the names that are. A page that is gone
+points to the front page of its site. (4) The model says what each piece leaves behind (a file, a program, an answer), and pieces that leave nothing are joined to the one that
+uses them. (5) A step that does not fit in the history is one line with what it gave, instead of being dropped. **What it replaces and deletes.** The lists of required fields per operation
+written by hand in `contracts.py`, and the separate scratch folders of the code runner and the documents. **Measured.** Unit tests (`test_call_schema.py`, `test_work_order.py`, `test_ask_each.py`, `test_code_interpreter.py`).
+With Qwen3.5 9B, the 24 requests of the delivery suite: none is cut into reading and writing any more (a third were). The grammar has 181,000 characters; Ollama accepts it and a
+call takes 3 to 4 seconds. The delivery suite: see E3.2; the full 25 jobs have not been run on this version.
 
 ### S1. What a third review broke (2026-12-22)
 

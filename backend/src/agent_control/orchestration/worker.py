@@ -7,12 +7,13 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, Protocol
-from uuid import uuid4
+
+import httpx
 
 from agent_control.error_text import describe_exception
 from agent_control.llm.cloud_gate import CloudFallbackNeeded, hosted_allowed, is_yes
 from agent_control.logging_setup import bind_task_context
-from agent_control.orchestration import answer_checks, away, call_policy, ladder, voice
+from agent_control.orchestration import answer_checks, away, call_policy, ladder, proof, retry, voice, work_order
 from agent_control.orchestration.approvals import ApprovalStage
 from agent_control.orchestration.asking import (
     clarification_recovery_reason,
@@ -22,7 +23,7 @@ from agent_control.orchestration.asking import (
     still_asking_after_the_work_is_done,
     users_own_words,
 )
-from agent_control.orchestration.auditor import AuditorService, AuditResult
+from agent_control.orchestration.auditor import RAW_OUTPUT_CHARS, AuditorService, AuditResult
 from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of
 from agent_control.orchestration.call_rewrites import (
     ALREADY_DONE_STATUS,
@@ -34,14 +35,17 @@ from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_FULFILLMENT,
     CHECK_ENTRY_NAMES,
     CHECK_ENTRY_STRATEGY,
+    CHECK_ENTRY_PIECE,
     CHECK_ENTRY_STUCK,
+    DID_NOT_WORK,
+    since_last,
+    this_attempt,
 )
 from agent_control.orchestration.claims import unsupported_write_claim
 from agent_control.orchestration.delegation import DelegationStage
 from agent_control.orchestration.executor import ToolExecutor
-from agent_control.orchestration.external import ExternalStage
+from agent_control.orchestration.external import ExternalStage, model_is_away
 from agent_control.orchestration.finishing import (
-    current_recovery_history,
     finish_named_as_a_tool,
     finish_offer_pending,
     fulfilled_step_budget_answer,
@@ -61,7 +65,9 @@ from agent_control.orchestration.planning import PlanningStage
 from agent_control.orchestration.records import RecordsStage
 from agent_control.orchestration.recovery import (
     interrupted_task_recovery,
+    new_worker_id,
     reconcile_orphaned_tasks,
+    worker_left,
 )
 from agent_control.orchestration.repeats import (
     already_done_summary,
@@ -90,13 +96,14 @@ from agent_control.orchestration.task_record import (
     only_receipted_writes,
     operator_audit_evidence,
     steps_used,
-    tool_output_text,
+    result_fields,
 )
 from agent_control.plans.runner import PlanRunner
 from agent_control.plans.stage import StageOutcome
 from agent_control.policy.access_hints import blocked_access_hint
 from agent_control.recovery import RetryPolicy
 from agent_control.tools import programs
+from agent_control.tools.spec import UNDER_WAY
 from agent_control.schemas import (
     AuditEventType,
     Capability,
@@ -149,6 +156,14 @@ ORPHANABLE_STATUSES = (TaskStatus.RUNNING, TaskStatus.INTERPRETING)
 
 
 
+
+
+def _went_badly(attempt: list[dict[str, Any]]) -> bool:
+    """Whether the steps of this attempt give a reason to ask if the answer is a way of giving up: none was taken, one did not work, or it was told to answer now."""
+    steps = [entry for entry in attempt if entry.get("tool_name") not in CHECK_ENTRY_NAMES and entry.get("tool_name") != NOTE_ENTRY_NAME]
+    return not steps or any(entry.get("tool_name") == CHECK_ENTRY_STUCK for entry in attempt) or any(
+        entry.get("status") in DID_NOT_WORK for entry in steps
+    )
 
 
 def _noted_while_deciding(task: TaskRecord, seen: list[dict[str, Any]]) -> bool:
@@ -270,7 +285,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         self.redact_patterns = redact_patterns
         # Stable id per worker process; written into tasks.claimed_by so
         # concurrent workers can't race on the same task.
-        self.worker_id = f"worker-{uuid4().hex[:12]}"
+        self.worker_id = new_worker_id()
         # Called before each claim so a worker started long ago still honors the
         # access and model the person has since chosen (see reconfigure()).
         self.runtime_refresh = runtime_refresh
@@ -360,20 +375,9 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             await self._notify_if_needed(processed)
             await self._maybe_learn_preference(processed)
             await self._maybe_learn_skill(processed)
-            # Once the task is terminal, drop the claim so it can't be
-            # accidentally re-claimed by a stale lookup. Best-effort. A task that
-            # has checked in may wait while a newer one runs, and a claim left to
-            # expire meanwhile would read as an interrupted run.
-            if processed.metadata.get("check_ins") or processed.status in {
-                TaskStatus.COMPLETED,
-                TaskStatus.FAILED,
-                TaskStatus.BLOCKED,
-                TaskStatus.CANCELLED,
-                TaskStatus.AWAITING_EXTERNAL,
-                TaskStatus.AWAITING_APPROVAL,
-                TaskStatus.CLARIFYING,
-            }:
-                self.repositories.tasks.release_claim(processed.id, worker_id=self.worker_id)
+            # One step, one claim. The next step may go to another task (claim_next takes turns), and a claim left to expire meanwhile
+            # would read as an interrupted run. Best-effort.
+            self.repositories.tasks.release_claim(processed.id, worker_id=self.worker_id)
             return processed
         except asyncio.TimeoutError:
             reason = f"task budget {budget:.0f}s exceeded"
@@ -390,6 +394,17 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         if latest is None:
             raise KeyError(f"task not found: {task_id}")
         metadata, recovered_status = interrupted_task_recovery(latest)
+        if recovered_status != TaskStatus.CLARIFYING and latest.status == TaskStatus.RUNNING:
+            # A step that never came back, or broke, is a way that did not work. It is written down as one, so that the next way does not begin with the same call.
+            slow = f"It took longer than {budget_seconds:.0f} seconds and was stopped." if budget_seconds is not None else reason
+            call = latest.metadata.get("operator_in_flight") or {}
+            stopped = [{"tool_name": call["tool_name"], "input": call.get("input"), "status": ToolResultStatus.TIMEOUT.value, "error": slow}] if call.get("tool_name") else []
+            history = [*(latest.metadata.get("operator_history") or []), *stopped]
+            carried_on = self._another_way(latest, {**metadata, "operator_history": history, "last_worker_error": slow}, "step_timed_out")
+            if carried_on is not None:
+                self.audit.append(AuditEventType.ERROR, actor="worker", task_id=task_id, payload={"error": reason, "status": carried_on.status.value})
+                self.repositories.tasks.release_claim(task_id, worker_id=self.worker_id)
+                return carried_on
         if recovered_status != TaskStatus.CLARIFYING:
             metadata, recovered_status = dict(latest.metadata), TaskStatus.FAILED
         metadata["last_worker_error"] = reason
@@ -406,6 +421,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         return failed
 
     async def run_forever(self, poll_interval_seconds: float = 3.0) -> None:
+        try:
+            await self._poll(poll_interval_seconds)
+        finally:
+            worker_left(self.worker_id)
+
+    async def _poll(self, poll_interval_seconds: float) -> None:
         consecutive_poll_failures = 0
         while True:
             try:
@@ -501,6 +522,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             if beat is not None:
                 beat.cancel()
 
+    def _runs_commands(self) -> bool:
+        code = self.executor.tool_definitions.get(ladder.CODE_TOOL) if self.executor is not None else None
+        return code is not None and code.enabled and "run_command" in code.operations
+
     async def _heartbeat(self, task_id: str) -> None:
         """While one tick runs long (a search of every drive, a script, a slow model call) say so now and then.
 
@@ -514,7 +539,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 task = self.repositories.tasks.get(task_id)
                 if task is None or task.status not in {TaskStatus.RUNNING, TaskStatus.RETRYING} or self.notification_sink is None:
                     return
-                waited = {**task.metadata, "progress_waiting_seconds": int(time.monotonic() - started)}
+                waited = {**task.metadata, "progress_waiting_seconds": int(time.monotonic() - started), "progress_under_way": UNDER_WAY.get(task_id)}
                 await self.notification_sink.notify(task.model_copy(update={"metadata": waited}))
             except asyncio.CancelledError:
                 raise
@@ -623,26 +648,15 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             )
             self.audit.task_state_changed("worker", task.id, task.status, TaskStatus.RUNNING)
 
-        tool_call_count = steps_used(history)
-        pending_offer = latest.metadata.get("claude_code_offer")
-        if (
-            isinstance(pending_offer, dict)
-            and pending_offer.get("state") == "pending"
-            and pending_offer.get("question")
-            and latest.metadata.get("answered_clarifying_question") == pending_offer.get("question")
-            and not is_yes(latest.metadata.get("clarification_answer"))
-        ):
-            # Process the refusal before the budget gate: the offer itself can be
-            # made after the ordinary budget is exhausted.
-            continued = self._ladder_step(latest, history, new_id("step"))
-            if isinstance(continued, TaskRecord):
-                return continued
+        # What was asked, for every check below: the request, or the piece of it that is being worked on (orchestration/work_order.py). The budget and the
+        # stop markers count from where this piece, or this way of doing it, began.
+        attempt = this_attempt(history)
+        tool_call_count = steps_used(attempt)
         fulfillment_repair_count = sum(
-            1 for entry in history if entry.get("tool_name") == CHECK_ENTRY_FULFILLMENT
+            1 for entry in attempt if entry.get("tool_name") == CHECK_ENTRY_FULFILLMENT
         )
         budget_limit = max(
             self.operator_max_steps + fulfillment_repair_count,
-            int(latest.metadata.get("local_recovery_step_limit") or 0),
             int(latest.metadata.get("check_in_step_limit") or 0),
         )
         budget_reached = tool_call_count >= budget_limit
@@ -650,10 +664,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         if budget_reached and not offer_pending:
             if carried_on := await self._check_in(latest, history, tool_call_count):
                 return carried_on
-            fulfillment = validate_fulfillment(latest)
+            fulfillment = validate_fulfillment(work_order.as_asked(latest))
             repair_possible = bool(fulfillment.first_gap) and fulfillment_repair_count < 2
             if not repair_possible and not any(
-                isinstance(entry, dict) and entry.get("tool_name") == CHECK_ENTRY_STUCK for entry in current_recovery_history(history)
+                isinstance(entry, dict) and entry.get("tool_name") == CHECK_ENTRY_STUCK for entry in attempt
             ):
                 # Out of steps with nothing left to repair. Ending now gave the user a canned line ("Completed the requested
                 # work in <folder>") when the work was done and "Blocked" when it was not, although the model usually knows
@@ -717,8 +731,6 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 return self.repositories.tasks.update_metadata(
                     latest.id, metadata, TaskStatus.RUNNING
                 )
-            if self._may_offer_claude_code(latest):
-                return self._offer_claude_code(latest, history)
             return self._transition_operator(
                 latest, {**latest.metadata, "operator_history": history},
                 TaskStatus.BLOCKED, "operator_step_budget_exhausted",
@@ -753,7 +765,9 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         # struggling on this task - worth the stronger model if one is
         # configured, same reasoning as the existing parse-failure escalation
         # in operator.py, just reacting to an earlier signal.
-        prefer_major = any(entry.get("tool_name") in CHECK_ENTRY_NAMES for entry in history)
+        prefer_major = any(
+            entry.get("tool_name") in CHECK_ENTRY_NAMES for entry in since_last(history, CHECK_ENTRY_PIECE)
+        )
         # A stable id for this one observe/decide/act tick (docs/archive/UI_UX_AUDIT.md
         # Phase 14e) - stamped onto the operator's own LLM call, the resulting
         # operator_history entry, and any ToolCallRequest.parent_step_id it
@@ -763,25 +777,14 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         # awaiting_external, which stash it the same way they already stash
         # tool_name/tool_input.
         step_id = new_id("step")
+        started: OperatorDecision | None = None
         replay_plan = latest.metadata.get("replay_plan")
-        forced_decision: OperatorDecision | None = None
         if not (isinstance(replay_plan, list) and replay_plan) and self.operator is not None:
-            steered = self._ladder_step(latest, history, step_id)
-            if isinstance(steered, TaskRecord):
-                return steered
-            forced_decision = steered
-            if forced_decision is None:
-                changed = await self._retry_step(latest, history, step_id)
-                if changed is not None:
-                    return changed
-        if forced_decision is None and self.plan_parts and not (isinstance(replay_plan, list) and replay_plan) and self.operator is not None:
-            planned = await self._plan_step(latest, history, step_id)
-            if isinstance(planned, TaskRecord):
-                return planned
-            forced_decision = planned
-        if forced_decision is not None:
-            decision = forced_decision
-        elif isinstance(replay_plan, list) and replay_plan:
+            self._ladder_step(latest, history, step_id)
+            changed = await self._retry_step(latest, history, step_id)
+            if changed is not None:
+                return changed
+        if isinstance(replay_plan, list) and replay_plan:
             # docs/ROADMAP.md "reusable verified workflows": walk a recorded
             # plan instead of asking an LLM what to do next. Everything past
             # this point - approval, retry, verification, fulfillment - is
@@ -807,10 +810,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 if started is not None:
                     decision = started
                 else:
+                    latest = await self._work_step(latest, history)
+                    asked_now = work_order.view(latest)
                     situation = self._situation(latest)
                     with hosted_allowed(latest.metadata.get("cloud_allowed_profiles") or ()):
                         decision = await self.operator.decide(
-                            latest.objective,
+                            asked_now,
                             self._catalog_context(latest.metadata),
                             history,
                             memory_context=memory_context, prefer_major=prefer_major,
@@ -820,6 +825,8 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                             # Only passed when it applies, so an Operator without the option is called exactly as before.
                             **({"finish_only": True} if offer_pending else {}),
                         )
+                    if latest.metadata.get("model_waits"):
+                        latest = self.repositories.tasks.update_metadata(latest.id, {**latest.metadata, "model_waits": 0})
                     latest = self._record_llm_usage(
                         latest, "operator", getattr(self.operator, "last_usage", None),
                         fallback_used=getattr(self.operator, "last_fallback_used", False),
@@ -837,7 +844,15 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                     AuditEventType.ERROR, actor="operator", task_id=latest.id,
                     payload={"error": "operator_decide_failed", "reason": reason},
                 )
-                return self._transition_operator(
+                carried_on = None
+                if model_is_away(exc):
+                    carried_on = await self._wait_for_model(latest, history, reason)
+                elif isinstance(exc, ValueError) and not isinstance(exc.__cause__, httpx.HTTPStatusError):
+                    # It answered, several times, with something that is not a decision. The same prompt would bring the same again.
+                    carried_on = self._another_way(
+                        latest, {**latest.metadata, "operator_history": history, "last_worker_error": "My reply could not be read as a next step."}, "reply_unreadable",
+                    )
+                return carried_on or self._transition_operator(
                     latest, {**latest.metadata, "operator_history": history},
                     TaskStatus.FAILED, f"operator_decide_failed: {reason}"[:400],
                 )
@@ -891,27 +906,38 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # because it is a real trade - see that setting's comment. An answer
             # copied line by line from the results has nothing synthesized to audit.
             real_steps = [e for e in history if isinstance(e, dict) and e.get("tool_name") not in CHECK_ENTRY_NAMES]
-            request_text = users_own_words(latest)
+            asked = work_order.as_asked(latest)
+            request_text = users_own_words(asked)
             # Something the request named that the history proves is not there: "it does not exist" is the whole answer, and a
             # model asked whether that answer is "sufficient" has no content to judge it by.
             absence = ladder.proven_absent(request_text, real_steps)
             worth_auditing = (
                 steps_used(history) >= self.audit_min_tool_calls and not answer_copied_from_results and absence is None
-                and not only_receipted_writes(real_steps)
+                and not (len(real_steps) <= 1 and only_receipted_writes(real_steps))
             )
-            unseen_addresses, unseen = self._values_no_tool_produced(latest, history, final_answer, answer_copied_from_results)
+            readable = getattr(self.executor.adapters.get("filesystem.manage"), "resolve_allowed", None)
+            unseen_addresses, unseen = self._values_no_tool_produced(asked, history, final_answer, answer_copied_from_results)
             # What a script can tell is wrong with the answer (answer_checks.py): the model is sent back with the reason, or the answer goes on.
             pushback = answer_checks.check_answer(answer_checks.Answer(
-                latest, history, final_answer, request_text, real_steps, step_id, tuple(unseen_addresses), tuple(unseen),
+                asked, history, final_answer, request_text, real_steps, step_id, tuple(unseen_addresses), tuple(unseen),
+                proof.misplaced(latest, asked.objective, readable) or (proof.command_not_run(request_text, real_steps) if self._runs_commands() else ""),
+                users_own_words(latest),
             ))
             if pushback is not None:
                 history.append(pushback.entry)
                 return self.repositories.tasks.update_metadata(
                     latest.id, {**latest.metadata, "operator_history": history, **pushback.metadata}, TaskStatus.RUNNING,
                 )
-            evidence_offset = post_clarification_history_offset(latest, history)
+            done_here = since_last(history[post_clarification_history_offset(latest, history):], CHECK_ENTRY_PIECE)
+            if absence is None and _went_badly(attempt) and await self._answer_declines(final_answer):
+                # "I could not do it" as the answer is the task giving up, in other words: what was asked still stands while there is a way that was not tried.
+                carried_on = self._another_way(
+                    latest, {**latest.metadata, "operator_history": history, "last_worker_error": str(final_answer)[:400]}, "answer_declines",
+                )
+                if carried_on is not None:
+                    return carried_on
             content_entry = (
-                last_content_tool_history_entry(history[evidence_offset:])
+                last_content_tool_history_entry(done_here)
                 if self.auditor is not None and worth_auditing
                 else None
             )
@@ -932,15 +958,15 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                         and full_content_request_id == content_entry.get("request_id")
                         else content_entry.get("output_summary") or ""
                     )
-                    audit_evidence = operator_audit_evidence(
-                        history[evidence_offset:], content_entry, raw_output
-                    )
+                    found = proof.facts(latest, asked.objective, readable) if proof.changed_something(done_here) else ""
+                    first = f"{proof.HEADING}\n{found}\n\nThe steps:\n" if found else ""
+                    audit_evidence = first + operator_audit_evidence(done_here, content_entry, raw_output, RAW_OUTPUT_CHARS - len(first))
                     try:
                         with hosted_allowed(latest.metadata.get("cloud_allowed_profiles") or ()):
                             audit_result = await self.auditor.audit(
-                                latest.objective,
+                                asked.objective,
                                 audit_evidence,
-                                original_message=str(latest.metadata.get("original_message_text") or "") or None,
+                                original_message=str(asked.metadata.get("original_message_text") or "") or None,
                                 deliverable_evidence=deliverable_evidence(latest) if self._auditor_owns_fulfillment else "",
                                 response_context=auditor_response_context(latest, memory_context),
                             )
@@ -980,6 +1006,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                         reworded = ground_operator_final_answer(audit_result.answer, history)
                         if self._audit_rewrite_adds_no_wrong_value(latest, history, final_answer, reworded):
                             final_answer = reworded
+                elif proof.changed_something(done_here) and (changed := self._change_approach(
+                    latest, latest.metadata, history, retry.GAVE_UP, None,
+                    why=str(history[-1].get("error") or "") if history else "", step_id=step_id,
+                )):
+                    # What the work left behind was looked at twice and is not what was asked for: it is done again in another way.
+                    return changed
                 elif self._answer_is_grounded_though_unconfirmed(latest, history, final_answer, memory_context):
                     # The Auditor turned the answer down twice, and the answer holds no number or address that nothing read
                     # produced. A small Auditor rejected a correct two-sentence summary of a 159-character document for being
@@ -990,8 +1022,6 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                         "so please double-check it.)"
                     )
                 else:
-                    if self._may_offer_claude_code(latest):
-                        return self._offer_claude_code(latest, history)
                     metadata = {
                         **latest.metadata,
                         "operator_history": history,
@@ -1007,7 +1037,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                         "operator_audit_gap_exhausted",
                     )
 
-            if self.voice_pass and not audit_unconfirmed and voice.needs_voice(final_answer):
+            if self.voice_pass and not audit_unconfirmed and work_order.current(latest.metadata) is None and voice.needs_voice(final_answer):
                 # A bare value or a tool's own phrasing, said the way a person would; any number it adds is refused.
                 spoken = await voice.speak(getattr(self.operator, "provider", None), request_text, final_answer)
                 if spoken:
@@ -1030,7 +1060,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # evidence regex, not an intent-inference heuristic - so it still
             # runs in both modes; it is what caught "The following files were
             # created:" against an empty workspace (docs/archive/E2E_FINDINGS.md P0-2).
-            candidate_task = latest.model_copy(update={"metadata": metadata})
+            candidate_task = work_order.as_asked(latest.model_copy(update={"metadata": metadata}))
             gap = (
                 # The Auditor judges the rest, but whether a file or screenshot the user asked for was actually sent is a fact.
                 delivery_gap(candidate_task)
@@ -1187,7 +1217,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                     reason = f"{stated} {hint['summary']}"
                 metadata["blocked_access"] = {"evidence": hint["evidence"], "groups": hint["groups"]}
             metadata["last_worker_error"] = reason
-            return self._transition_operator(latest, metadata, TaskStatus.BLOCKED, reason)
+            return self._transition_operator(latest, metadata, TaskStatus.BLOCKED, "job_stage_stopped" if started is not None else reason)
 
         if decision.action == OperatorAction.CALL_TOOLS_PARALLEL:
             # One approval for the whole batch, before anything runs. Without
@@ -1288,10 +1318,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 **normalization,
             })
             if read_again and sum(
-                1 for item in history if isinstance(item, dict) and item.get("status") == ALREADY_DONE_STATUS
+                1 for item in this_attempt(history) if isinstance(item, dict) and item.get("status") == ALREADY_DONE_STATUS
                 and item.get("tool_name") == tool_name and item.get("input") == tool_input
             ) >= 2:
-                if not any(isinstance(item, dict) and item.get("tool_name") == CHECK_ENTRY_STUCK for item in history):
+                if not any(isinstance(item, dict) and item.get("tool_name") == CHECK_ENTRY_STUCK for item in this_attempt(history)):
                     # The model has been shown the result twice and still asks for it. Let it answer in its own words
                     # (held to answering when the strict schema is on) before the raw result is given to the user: a
                     # question the file does not answer ("what is the total?") got the whole file back as its answer.
@@ -1366,7 +1396,6 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             retry_outcome = self._operator_retry_or_ask(recorded, decision, result, history, step_id=step_id, request=request)
             if retry_outcome is not None:
                 return retry_outcome
-        output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
         history.append({
             # tool_name/tool_input, not decision.tool_name/decision.tool_input:
             # by this point they may have passed through canonicalization or
@@ -1378,19 +1407,9 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # every step - so progress messages could say what ran but never
             # why, and "see it happening" meant reading a trace afterwards.
             "reasoning": (decision.reasoning or "").strip()[:400] or None,
-            "status": result.status.value,
-            "output_summary": output_text[:2000] if output_text else None,
-            "error": result.error_message,
+            **result_fields(result),
             "request_id": result.request_id,
             "step_id": step_id,
-            # "untrusted_external" when this call's ToolDefinition marked the
-            # operation as returning content this machine does not control
-            # (docs/THREAT_MODEL.md), stamped by ToolExecutor onto `result`
-            # itself. operator.py's _format_history reads this straight off
-            # the stored entry to fence that content in the very next
-            # prompt - previously only reconstructed at trace-read time
-            # (admin.py's _enrich_operator_history), invisible to the model.
-            "content_trust": result.content_trust,
             # The folder a listing or search was taken from (an alias such as "desktop" is already resolved): its entries are
             # shown relative to it, and a later read of one of them needs it to find the file.
             "output_root": result.output.get("root") if tool_name == "filesystem.manage" else None,

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 import hashlib
 import logging
 from pathlib import Path
@@ -11,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from agent_control.config import AppSettings
 from agent_control.llm.providers import LLMProvider
+from agent_control.policy import PolicyEngine
 from agent_control.schemas import (
     Artifact,
     ArtifactType,
@@ -22,9 +25,12 @@ from agent_control.schemas import (
     ToolVerification,
 )
 from agent_control.storage.repositories import ArtifactRepository
+from agent_control.tools import ask_each, http_request
 from agent_control.tools.contracts import DocumentManageInput, DocumentManageOutput
 from agent_control.tools.office_text import office_text
+from agent_control.tools.path_utils import names_in, workspace_dir_for_task
 from agent_control.tools.spec import (
+    UNDER_WAY,
     UNTRUSTED_EXTERNAL,
     Adapters,
     Definitions,
@@ -46,9 +52,13 @@ class DocumentManageAdapter:
         *,
         provider: LLMProvider | None = None,
         allowed_roots: list[str] | None = None,
+        page_reader: Callable[[], Any] | None = None,
+        should_continue: Callable[[str], bool] | None = None,
     ) -> None:
         self.artifacts = artifacts
         self.provider = provider
+        self.page_reader = page_reader
+        self.should_continue = should_continue or (lambda task_id: True)
         self.allowed_roots = [Path(root).expanduser().resolve() for root in (allowed_roots or [])]
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
@@ -62,6 +72,8 @@ class DocumentManageAdapter:
                 output = self._summarize_pdf(request)
             elif operation == "compare_documents":
                 output = self._compare_documents(request)
+            elif operation == "ask_each":
+                output = await self._ask_each(request)
             elif operation == "create_presentation":
                 output = self._create_presentation(request)
             elif operation == "create_document":
@@ -151,6 +163,9 @@ class DocumentManageAdapter:
     def _create_document(self, request: ToolCallRequest) -> dict[str, Any]:
         """A Word document from a title and lines of text, with no package to install: a .docx is a zip of a few XML files."""
         title = str(request.input.get("title") or request.input.get("objective") or "Document").strip()
+        ending = Path(str(request.input.get("output_name") or title)).suffix.casefold()
+        if ending in _OTHER_KINDS:  # "guests.csv" was made as guests.csv.docx, ten times in one task (live 12/22)
+            raise ValueError(f"create_document makes a Word file (.docx), not a {ending} file. {_OTHER_KINDS[ending]}")
         lines = [str(line) for line in (request.input.get("lines") or [])]
         content = str(request.input.get("content") or request.input.get("instructions") or "\n".join(lines)).strip()
         if not content:
@@ -316,9 +331,122 @@ class DocumentManageAdapter:
             "metadata": {"source_path": str(source)},
         }
 
+    async def _ask_each(self, request: ToolCallRequest) -> dict[str, Any]:
+        """The same question to every file of a folder, answered one file at a time, and the table code makes of the answers (tools/ask_each.py)."""
+        if self.provider is None:
+            raise ValueError("ask_each needs the language model, which is not set up")
+        given = [str(item).strip() for item in (request.input.get("source_paths") or [request.input.get("path")]) if item]
+        addresses = [item for item in given if _is_address(item)]
+        if addresses and len(addresses) < len(given):
+            raise ValueError("source_paths names files and web pages together: make one call for the files and one for the pages")
+        visited: list[str] = []
+        if addresses:
+            sources = await self._pages(request, addresses, visited)
+        else:
+            places = [self._safe_path(item) for item in given]
+            gone = [str(place) for place in places if not place.exists()]
+            if gone:
+                raise ValueError(f"not there: {', '.join(gone)}")
+            sources = await asyncio.to_thread(ask_each.files_of, places)
+            if not sources:
+                raise ValueError(f"there are no files in {', '.join(given)}")
+            if len(sources) > ask_each.MAX_FILES:
+                raise ValueError(f"there are more than {ask_each.MAX_FILES} files, the most one call reads: do it one subfolder at a time")
+        columns = list(dict.fromkeys(str(column).strip() for column in request.input["columns"] if str(column).strip()))
+        question = str(request.input["question"]).strip()
+        sort_by = str(request.input.get("sort_by") or "").strip()
+        if sort_by and sort_by not in columns:
+            raise ValueError(f"sort_by has to be one of the columns: {', '.join(columns)}")
+        # The answers are kept by the question and the columns, not by the call: asked again after a stop, or with another place to save it, nothing is read twice.
+        own = self._task_folder(request)
+        mark = hashlib.sha256("\n".join([question, *columns]).encode("utf-8")).hexdigest()[:12]
+
+        async def read(place: str) -> str:
+            return http_request.html_text(await self._page(request, place, visited)) if addresses else await asyncio.to_thread(_extract_text, Path(place))
+
+        def told(text: str) -> None:
+            UNDER_WAY[request.task_id] = text
+
+        try:
+            result = await ask_each.collect(
+                self.provider, sources, question, columns, read=read, kept=own / f"ask_each_{mark}.json", told=told, go_on=lambda: self.should_continue(request.task_id),
+            )
+        finally:
+            UNDER_WAY.pop(request.task_id, None)
+        if result.left:
+            return {
+                "goes_on": True, "source_count": len(sources), "visited_urls": list(dict.fromkeys(visited)),
+                "summary": f"NOT FINISHED, and nothing is wrong: {len(sources) - result.left} of {len(sources)} are read and kept. "
+                           "Make exactly the same call again now: it goes on with the rest and then gives the whole table.",
+            }
+        if len(result.unread) == len(sources):
+            raise ValueError(f"nothing could be read: {'; '.join(f'{source.name} ({why})' for source, why in result.unread[:3])}")
+        if sort_by:
+            result.rows = ask_each.ordered(result.rows, columns.index(sort_by), descending=bool(request.input.get("descending")))
+        with_files = own / f"rows_{mark}.csv"
+        with_files.write_text(ask_each.as_csv(["page" if addresses else "file", *columns], [[source.place, *row] for source, row in result.rows]), encoding="utf-8")
+        rows = [row for _source, row in result.rows]
+        saved: Path | None = None
+        wanted = request.input.get("output_name") or request.input.get("output_path")
+        if wanted:
+            as_workbook = Path(str(wanted)).suffix.lower() == ".xlsx"
+            saved = self._output_path(request, wanted, default_stem="table", suffix=".xlsx" if as_workbook else ".csv")
+            if as_workbook:
+                _write_xlsx_table(saved, "Table", [columns, *rows], total_row=False)
+            else:
+                saved.write_text(ask_each.as_csv(columns, rows), encoding="utf-8")
+        path = saved or with_files
+        artifact = self.artifacts.create(
+            Artifact(
+                task_id=request.task_id,
+                type=ArtifactType.DOCUMENT,
+                uri=str(path),
+                content_preview=f"Table: {', '.join(columns)} ({len(rows)} rows from {len(sources)} {'pages' if addresses else 'files'})",
+                metadata={"source": "document.manage", "operation": "ask_each", "row_count": len(rows), "source_count": len(sources)},
+            )
+        )
+        return {
+            "path": str(path),
+            "artifact_id": artifact.id,
+            "artifact_ids": [artifact.id],
+            "row_count": len(rows),
+            "source_count": len(sources),
+            "visited_urls": list(dict.fromkeys(visited)),
+            "tables": [str(place) for place in (with_files, saved) if place is not None],
+            "summary": ask_each.told(result, columns, sources=len(sources), saved=saved, with_files=with_files, sorted_by=sort_by, pages=bool(addresses)),
+        }
+
+    async def _pages(self, request: ToolCallRequest, addresses: list[str], visited: list[str]) -> list[ask_each.Source]:
+        """The pages named, or with `linked_pages` every page of the site that they link to."""
+        if not request.input.get("linked_pages"):
+            return [ask_each.Source(address, address) for address in addresses]
+        like = str(request.input.get("link_contains") or "")
+        links = {link: None for address in addresses for link in http_request.html_links(await self._page(request, address, visited), address) if like in link}
+        if not links:
+            raise ValueError(f"{', '.join(addresses)} links to no page of its own site" + (f" with {like!r} in its address" if like else ""))
+        if len(links) > ask_each.MAX_PAGES:
+            shown = ", ".join(list(links)[:8])
+            raise ValueError(f"{len(links)} linked pages are more than one call reads ({ask_each.MAX_PAGES}). Say with link_contains what the addresses of the right ones have in common: {shown} ...")
+        return [ask_each.Source(link, link) for link in links]
+
+    async def _page(self, request: ToolCallRequest, address: str, visited: list[str]) -> str:
+        """The markup of one page, read with the web tool's own adapter, so with its host checks, its redirect checks and its size limit."""
+        reader = self.page_reader() if self.page_reader is not None else None
+        if reader is None:
+            raise ValueError("web pages cannot be read here: http.request is off")
+        result = await reader.execute(
+            ToolCallRequest(task_id=request.task_id, tool_name="http.request", capability=Capability.NETWORK_HTTP, input={"method": "GET", "url": address, "parse_json": False})
+        )
+        if result.status != ToolResultStatus.SUCCEEDED or not result.output.get("ok"):
+            raise ValueError(result.error_message or f"{address} answered {result.output.get('status_code')}")
+        visited.append(str(result.output.get("url") or address))
+        return str(result.output.get("text") or "")
+
     def _resolve_input_path(self, request: ToolCallRequest) -> Path:
-        artifact_id = request.input.get("artifact_id")
-        if artifact_id:
+        artifact_id, named = request.input.get("artifact_id"), str(request.input.get("path") or "")
+        if _is_address(named):
+            raise ValueError(f"this operation reads a file on this computer, not a web page. Read {named} with http.request, or give it to ask_each in source_paths")
+        if artifact_id and not (named and self._safe_path(named).is_file()):  # the file that is there wins over an id that was made up beside it
             artifact = self.artifacts.get(str(artifact_id))
             if artifact is None or not artifact.uri:
                 raise ValueError(f"artifact not found or has no file: {artifact_id}")
@@ -327,8 +455,11 @@ class DocumentManageAdapter:
         if not path:
             raise ValueError("path or artifact_id is required")
         resolved = self._safe_path(str(path))
-        if not resolved.exists() or not resolved.is_file():
-            raise ValueError(f"document file does not exist: {resolved}")
+        if resolved.is_dir():
+            raise ValueError(f"{resolved} is a folder. ask_each reads every file in it (source_paths is the folder), filesystem.manage inspect_folder lists them")
+        if not resolved.is_file():
+            inside = any(root == resolved.parent or root in resolved.parent.parents for root in self.allowed_roots)
+            raise ValueError(f"document file does not exist: {resolved}" + (names_in(resolved.parent, resolved.name) if inside else ""))
         return resolved
 
     def _output_path(self, request: ToolCallRequest, requested: Any, *, default_stem: str, suffix: str) -> Path:
@@ -340,17 +471,32 @@ class DocumentManageAdapter:
             if path.suffix.lower() != suffix:
                 path = path.with_suffix(suffix)
             path.parent.mkdir(parents=True, exist_ok=True)
+            if any(item.uri == str(path) and item.metadata.get("source") in _WRITERS for item in self.artifacts.list_for_task(request.task_id)):
+                return path  # this task made it: made again, it replaces the first try instead of lying beside it as "_2"
             return _dedupe(path)
-        root = next((item for item in self.allowed_roots if ".agent_control" in str(item)), None) or self.allowed_roots[0]
-        path = root / f"task_{request.task_id}" / f"{default_stem}{suffix}"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return _dedupe(path)
+        return _dedupe(self._task_folder(request) / f"{default_stem}{suffix}")
+
+    def _task_folder(self, request: ToolCallRequest) -> Path:
+        folder = workspace_dir_for_task(self.allowed_roots[0], request.task_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
 
     def _safe_path(self, value: str) -> Path:
         path = Path(value).expanduser().resolve()
         if self.allowed_roots and not any(root == path or root in path.parents for root in self.allowed_roots):
             raise ValueError(f"path is outside configured document roots: {path}")
         return path
+
+
+#: Tools whose files are the task's own to write again. A file that was only sent (artifact.deliver) or received is the person's.
+_WRITERS = frozenset({"document.manage", "code.interpreter"})
+_TABLE = "Write a table with create_spreadsheet (rows, the first with the names of the columns), or let ask_each read the files and write it."
+_TEXT = "Write a text file with filesystem.manage write_text_file."
+_OTHER_KINDS = {**dict.fromkeys((".csv", ".xlsx", ".tsv"), _TABLE), **dict.fromkeys((".txt", ".md", ".json", ".html", ".py"), _TEXT)}
+
+
+def _is_address(item: str) -> bool:
+    return item.lower().startswith(("http://", "https://"))
 
 
 def _placement_note(request: ToolCallRequest) -> str:
@@ -719,6 +865,17 @@ def _verify_document_manage(request: ToolCallRequest, result: ToolCallResult) ->
             except Exception:
                 missing.append(f"could not verify comparison output: {path}")
         return ToolVerification(checked=2, verified=2 - len(missing), missing=missing)
+    if operation == "ask_each" and result.output.get("goes_on"):
+        return None  # no table yet: the same call again makes it
+    if operation == "ask_each":
+        path = str(result.output.get("path") or "")
+        if not Path(path).is_file():
+            return ToolVerification(checked=1, verified=0, missing=[f"table not found: {path}"])
+        # Each row is a line of its own in the file; a workbook is read back the way extract_text reads it.
+        lines = [line for line in _extract_text(Path(path)).splitlines() if line.strip()]
+        if len(lines) < int(result.output.get("row_count") or 0) + 1:
+            return ToolVerification(checked=1, verified=0, missing=[f"the table has fewer rows than were found: {path}"])
+        return ToolVerification(checked=1, verified=1, missing=[])
     if operation in {"create_document", "create_spreadsheet"}:
         path = result.output.get("path")
         if not isinstance(path, str) or not Path(path).is_file():
@@ -768,7 +925,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
         ToolDefinition(
             name="document.manage",
             group="documents",
-            provides=('pdf', 'word', 'docx', 'powerpoint', 'pptx', 'slide', 'deck', 'spreadsheet', 'excel', 'xlsx', 'summarize', 'document', 'report', 'presentation',),
+            provides=('table', 'pdf', 'word', 'docx', 'powerpoint', 'pptx', 'slide', 'deck', 'spreadsheet', 'excel', 'xlsx', 'summarize', 'document', 'report', 'presentation',),
             capability=Capability.FILESYSTEM_WRITE,
             # Reading a document is looking, not changing: available in the
             # Read-only access mode. Creating or revising a presentation is not.
@@ -779,14 +936,17 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             },
             enabled=enabled,
             description=(
-                "inspect documents, compare evidence in documents, summarize PDFs, create a Word document (create_document: title and lines of text) or a "
+                "ask_each: when something is needed from every one of many files (receipts, letters, notes) or web pages (each member, shop or product has a page), put one question to "
+                "each and get one table (source_paths: the folder, or the web page with the list and linked_pages true; question: what goes into each column for one of them, what to "
+                "write when the answer is no, and every rule the person gave; columns; sort_by; output_name: the full path of the .csv or .xlsx). It reads all of them by itself, so do not read them one after another first. "
+                "Also: inspect documents, compare evidence in documents, summarize PDFs, create a Word document (create_document: title and lines of text) or a "
                 "spreadsheet (create_spreadsheet: rows, the first the header, total_row for a Total row that is summed for you), and create or revise PowerPoint files, as task artifacts"
             ),
-            operations=("inspect_document", "extract_text", "summarize_pdf", "compare_documents", "create_presentation", "update_presentation", "create_document", "create_spreadsheet"),
+            operations=("inspect_document", "extract_text", "summarize_pdf", "compare_documents", "create_presentation", "update_presentation", "create_document", "create_spreadsheet", "ask_each"),
             input_schema=DocumentManageInput,
             output_schema=DocumentManageOutput,
             operation_output_schemas=same_output_schema(
-                ("inspect_document", "extract_text", "summarize_pdf", "compare_documents", "create_presentation", "update_presentation", "create_document", "create_spreadsheet"),
+                ("inspect_document", "extract_text", "summarize_pdf", "compare_documents", "create_presentation", "update_presentation", "create_document", "create_spreadsheet", "ask_each"),
                 DocumentManageOutput,
             ),
             default_operation="inspect_document",
@@ -799,7 +959,9 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "extract_text": UNTRUSTED_EXTERNAL,
                 "summarize_pdf": UNTRUSTED_EXTERNAL,
                 "compare_documents": UNTRUSTED_EXTERNAL,
+                "ask_each": UNTRUSTED_EXTERNAL,
             },
+            operation_egress=("ask_each",),
             operation_risks={
                 "inspect_document": RiskLevel.LOW,
                 "extract_text": RiskLevel.LOW,
@@ -809,9 +971,14 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "update_presentation": RiskLevel.HIGH,
                 "create_document": RiskLevel.HIGH,
                 "create_spreadsheet": RiskLevel.HIGH,
+                "ask_each": RiskLevel.HIGH,
             },
             verify=_verify_document_manage,
             examples=(
+                {"operation": "ask_each", "source_paths": ["{{folder}}"], "question": "What was paid, on which day, for what? The amount is the total with tax.",
+                 "columns": ["date", "what", "amount"], "sort_by": "date", "output_name": "{{folder}}/paid.csv"},
+                {"operation": "ask_each", "source_paths": ["https://example.org/courses"], "linked_pages": True, "question": "Name of the course, day it starts, price of one place (0 if it is free).",
+                 "columns": ["course", "start", "price"], "sort_by": "price"},
                 {"operation": "summarize_pdf", "path": "{{last_entry_path}}"},
                 {"operation": "compare_documents", "source_paths": ["{{first_path}}", "{{second_path}}"], "criteria": ["cost", "timeline"]},
                 {"operation": "create_presentation",
@@ -827,13 +994,39 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             deps.artifact_repository,  # type: ignore[arg-type]
             provider=deps.provider,
             allowed_roots=_document_roots(settings),
+            page_reader=lambda: _page_reader(settings, definitions, adapters),
+            should_continue=deps.should_continue,
         )
+
+
+class _PageReader:
+    """The web tool's adapter behind the web tool's rules: ask_each reads a page exactly where http.request could read it without asking. This call is not that question."""
+
+    def __init__(self, settings: AppSettings, definition: ToolDefinition, adapter: Any) -> None:
+        self.policy, self.definition, self.adapter = PolicyEngine(settings), definition, adapter
+
+    async def execute(self, request: ToolCallRequest) -> ToolCallResult:
+        given = self.definition.validate_input(request.input)
+        decision = self.policy.evaluate(request.model_copy(update={
+            "input": given, "scope_target": given.get("scope_target") or given["url"], "capability": self.definition.capability_for(given),
+            "risk_level": self.definition.required_risk(given), "requires_approval": self.definition.requires_approval(given),
+        }))
+        if decision.needs_approval:
+            return failed_result(request, f"reading {given['url']} needs a yes first: read it with http.request, which asks for it")
+        if not decision.allowed:
+            return failed_result(request, f"your settings do not allow reading {given['url']} ({decision.reason})")
+        return await self.adapter.execute(request)
+
+
+def _page_reader(settings: AppSettings, definitions: Definitions, adapters: Adapters) -> _PageReader | None:
+    adapter, definition = adapters.get("http.request"), next((item for item in definitions if item.name == "http.request" and item.enabled), None)
+    return _PageReader(settings, definition, adapter) if adapter is not None and definition is not None else None
 
 
 def _document_roots(settings: AppSettings) -> list[str]:
     return [
+        settings.adapters.workspace.root_dir,  # first: a document that goes nowhere else is written in the task's folder there
         settings.storage.artifact_dir,
-        settings.adapters.workspace.root_dir,
         *settings.adapters.computer_use.allowed_roots,
         settings.channels.telegram.inbox_dir,  # photos and files the user sent to the bot
     ]

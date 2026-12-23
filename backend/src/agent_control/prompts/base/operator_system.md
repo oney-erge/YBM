@@ -40,7 +40,9 @@ Each call, choose exactly one `action`:
   instead of delegating it.
 - `done` - the objective is satisfied. Set `final_answer` to the complete
   answer for the user, grounded in what the history actually shows. Never
-  invent facts the tools didn't return.
+  invent facts the tools didn't return. Write it to a person: what they asked
+  to know, or what is there now and where. Not how you got there: no step
+  numbers, tool names or checks.
 - `ask_user` - you are missing information only the user can supply (not
   something a different tool call could find out). Set `question`. A request
   phrased "tell me what review/verification remains" asks you to report that
@@ -70,6 +72,11 @@ building a plan's `required_capabilities` list, only picking one tool call at
 a time. The policy engine gates capabilities separately; if a call comes back
 denied or needing approval, the history will show that and you should not
 retry the same call unchanged.
+
+When something is needed from every one of many files or web pages (receipts, letters, notes; each member, shop or product has a page), do not read
+them one after another and do not write a program that guesses with patterns: one `document.manage` `ask_each` call reads all of them and gives the
+table. Write a program for what a program is good at: files that all have the same layout, moving and counting, arithmetic, and working with the
+table that came out.
 
 ## Reading the history
 

@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from agent_control.orchestration.asking import users_own_words
+from agent_control.orchestration import retry
 from agent_control.orchestration.auditor import RAW_OUTPUT_CHARS, AuditorService
 from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
 from agent_control.orchestration.finishing import without_program_labels
 from agent_control.orchestration.repeats import REPEAT_SENSITIVE_EFFECTS
 from agent_control.schemas import (
     OperatorAction,
-    OperatorDecision,
     RiskLevel,
     TaskRecord,
     ToolCallResult,
@@ -152,6 +151,7 @@ def operator_audit_evidence(
     history: list[dict[str, Any]],
     last_content_entry: dict[str, Any],
     last_raw_output: str,
+    room: int = RAW_OUTPUT_CHARS,
 ) -> str:
     """Build observable evidence for auditing a multi-tool objective.
 
@@ -159,13 +159,20 @@ def operator_audit_evidence(
     long list/count audits). For a multi-tool task, include every recorded
     outcome so the auditor can see that earlier inspection, write, delivery,
     and scheduling steps happened instead of judging the entire objective
-    from only the final tool's output.
+    from only the final tool's output. When they do not fit, the oldest are
+    one line each: cut off at the end instead, the last steps, which are the
+    ones that wrote something, were never seen (live 12/22, 24 reads).
     """
     real_entries = [entry for entry in history if entry.get("tool_name") not in CHECK_ENTRY_NAMES]
     if len(real_entries) <= 1:
         return last_raw_output
+    sizes = [len(str(entry.get("output_summary") or entry.get("error") or "")) + min(len(str(entry.get("input") or "")), 400) + 100 for entry in real_entries]
+    short = 0
+    while short < len(real_entries) - 1 and sum(sizes[short:]) + short * retry.SHORT_LINE_CHARS > room and real_entries[short] is not last_content_entry:
+        short += 1
+    earlier = retry.earlier_lines(real_entries[:short], max(400, room - sum(sizes[short:])))
     steps: list[tuple[str, str, str]] = []
-    for index, entry in enumerate(real_entries, 1):
+    for index, entry in enumerate(real_entries[short:], short + 1):
         tool_name = str(entry.get("tool_name") or "unknown")
         status = str(entry.get("status") or "unknown")
         if entry is last_content_entry:
@@ -180,9 +187,9 @@ def operator_audit_evidence(
     # wrote). Laid out input-first with 8,000 characters per input, an apply_manifest's 24-move input
     # pushed its own "Moved 24 file(s)" out of view, and the auditor reported that nothing had moved.
     inputs = sum(1 for _, _, input_text in steps if input_text)
-    used = sum(len(head) + len(evidence) + 20 for head, evidence, _ in steps)
-    room = min(8000, max(400, (RAW_OUTPUT_CHARS - used) // max(1, inputs)))
-    parts: list[str] = []
+    used = sum(len(head) + len(evidence) + 20 for head, evidence, _ in steps) + sum(len(line) + 1 for line in earlier)
+    room = min(8000, max(400, (room - used) // max(1, inputs)))
+    parts: list[str] = ["\n".join(earlier)] if earlier else []
     for head, evidence, input_text in steps:
         details = []
         if evidence:
@@ -211,25 +218,26 @@ def steps_used(history: list[dict[str, Any]]) -> int:
 TOOL_RUNNING_ACTIONS = frozenset({OperatorAction.CALL_TOOL, OperatorAction.CALL_TOOLS_PARALLEL, OperatorAction.DELEGATE})
 
 
-def claude_code_decision(task: TaskRecord, history: list[dict[str, Any]]) -> OperatorDecision:
-    """The call the user said yes to: Claude Code gets the request and a plain account of what was already tried."""
-    tried = []
-    for entry in history:
-        if not isinstance(entry, dict) or entry.get("tool_name") in CHECK_ENTRY_NAMES:
-            continue
-        operation = (entry.get("input") or {}).get("operation") if isinstance(entry.get("input"), dict) else None
-        outcome = str(entry.get("error") or entry.get("output_summary") or entry.get("status") or "")[:140].replace("\n", " ")
-        tried.append(f"{entry.get('tool_name')}{':' + str(operation) if operation else ''}: {outcome}")
-    account = "\n".join(f"- {line}" for line in tried[-10:]) or "- nothing yet"
-    objective = (
-        f"{users_own_words(task)}\n\nA smaller local assistant already tried this on the user's computer and could not finish "
-        f"it. What it tried:\n{account}\nDo the task yourself on this computer and report plainly what you did and found."
-    )
-    return OperatorDecision(
-        action=OperatorAction.CALL_TOOL, tool_name="coding.agent",
-        tool_input={"operation": "run_goal", "provider": "claude_code", "objective": objective},
-        risk_level=RiskLevel.HIGH, reasoning="The user agreed to hand this task to Claude Code.",
-    )
+#: How much of a tool's result stays in the history. A file of a page or two is read whole; what is longer says how much is missing.
+KEPT_CHARS = 6000
+
+
+def kept_output(text: str | None) -> str | None:
+    if not text or len(text) <= KEPT_CHARS:
+        return text or None
+    return f"{text[:KEPT_CHARS]}\n[cut here: {len(text) - KEPT_CHARS} more characters are not shown]"
+
+
+def result_fields(result: ToolCallResult) -> dict[str, Any]:
+    """What the history keeps of a tool's result, whichever way the call was made: alone, in a batch, by a sub-task or after a yes."""
+    text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
+    return {
+        "status": result.status.value, "output_summary": kept_output(text), "error": result.error_message,
+        # Whether the text is from outside this machine, as the tool's definition says (docs/THREAT_MODEL.md): the prompt marks it (tools/spec.py, fenced).
+        "content_trust": result.content_trust,
+        # The call did a part and the same call goes on with the rest: making it again is not doing it twice (repeats.py).
+        **({"goes_on": True} if result.output.get("goes_on") else {}),
+    }
 
 
 def tool_output_text(result: ToolCallResult) -> str:
@@ -240,7 +248,11 @@ def tool_output_text(result: ToolCallResult) -> str:
         return mcp_output_text(output)
     if _looks_like_http_output(output):
         if output.get("json") is not None:
-            return json.dumps(output["json"], ensure_ascii=False, indent=2, default=str)
+            # What was counted and the status come first, and the data without the white space: a list of sixty things was cut off in the middle (live 12/22).
+            data = json.dumps(output["json"], ensure_ascii=False, separators=(",", ":"), default=str)
+            return "\n\n".join(part for part in (str(output.get("summary") or ""), data) if part)
+        if output.get("text") and not output.get("ok", True) and not output.get("page_title"):
+            return f"{output.get('summary') or ''}\n\n{output['text']}".strip()  # "busy" with no status beside it read like the answer
         if output.get("text"):
             if output.get("page_title") or "The page text starts:" in str(output.get("summary") or ""):
                 # An HTML page: what a person would read (the exact title, the visible text) comes first. The model sees only

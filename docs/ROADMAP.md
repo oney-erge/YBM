@@ -19,14 +19,21 @@ And the three jobs that have to be excellent:
 ## Built
 
 - **Finds a way, and says what it proved.** A search says how hard it looked ("I looked through all 250,804 folders ...") or that it
-  ran out of time; "it is not there" is only said when a read of the very path failed or a search finished. When searches come up
-  empty the loop is pushed down a ladder: the everywhere search, then a short Python script run on the computer, then an offer to hand
-  the task to Claude Code (only a plain yes does it). What a task has proven, and what to try next, is read off its own history by
-  code ([`orchestration/ladder.py`](../backend/src/agent_control/orchestration/ladder.py)), and shown to the model as a check
-  entry, never as a prompt change.
-- **Big requests run as parts.** A long request, or one naming several places, is split once by the model into parts; each part runs in
-  its own sub-loop and the answer is written from what every part returned
-  ([`orchestration/planner.py`](../backend/src/agent_control/orchestration/planner.py)). Short requests are never sent to the planner.
+  ran out of time; "it is not there" is only said when a read of the very path failed or a search finished. What a task has proven,
+  and which search to try next, is read off its own history by code
+  ([`orchestration/ladder.py`](../backend/src/agent_control/orchestration/ladder.py)), and shown to the model as a check entry, never
+  as a prompt change.
+- **A task does not end on its first dead end.** When the model says it is blocked, its steps run out, its answer is turned down twice
+  or its answer is "I could not", the task goes on in another way, a short program first, up to three times
+  ([`orchestration/guards.py`](../backend/src/agent_control/orchestration/guards.py)). A no from the owner or from a setting is not
+  tried by another road.
+- **Big requests are done piece by piece.** A long request, or one naming several places, is written down once as up to eight pieces.
+  Each is done by the ordinary loop with its own steps, checked by itself and told when it ends; one that cannot be done does not stop
+  the others ([`orchestration/work_order.py`](../backend/src/agent_control/orchestration/work_order.py)). Short requests cost no
+  extra call.
+- **Work that changed something is looked at again.** Before such an answer is accepted, the files it changed or named are opened, the
+  folders listed and a started page asked for, and the Auditor judges by that
+  ([`orchestration/proof.py`](../backend/src/agent_control/orchestration/proof.py)).
 - **Answers a person can read.** A bare value or a tool's own wording is said as a sentence, a quoted title or name must be in something
   the task saw, a long step re-sends its progress line with the time, and every file a task changed is compared with the places the
   request named.

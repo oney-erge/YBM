@@ -228,6 +228,7 @@ _PHRASES: dict[tuple[str, str], str] = {
     ("filesystem.manage", "write_text_file"): "writing a file",
     ("filesystem.manage", "apply_manifest"): "moving and organising files",
     ("filesystem.manage", ""): "working with your files",
+    ("document.manage", "ask_each"): "reading the files one by one",
     ("document.manage", ""): "reading a document",
     ("browser.open", "open"): "opening a web page",
     ("browser.open", "search"): "searching the web",

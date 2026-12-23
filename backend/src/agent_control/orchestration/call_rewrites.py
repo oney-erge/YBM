@@ -206,9 +206,6 @@ def _coding_agent_requested(task: TaskRecord, tool_input: dict[str, Any]) -> boo
     """Whether the user asked for an outside coding agent: a provider named, or a coding agent asked for."""
     if str(tool_input.get("operation") or "start") not in _CODING_AGENT_STARTING_OPERATIONS:
         return True
-    offer = task.metadata.get("claude_code_offer")
-    if isinstance(offer, dict) and offer.get("state") == "accepted" and tool_input.get("provider") == "claude_code":
-        return True  # the user said yes to handing this task to Claude Code (_offer_claude_code)
     return RequestFacts.from_task(task).names_a_coding_agent
 
 
@@ -563,15 +560,13 @@ def _apply_manifest_from_plan(
 
     The operator sees a plan's one-line summary, not its moves (one per file, each with two
     absolute paths). Told to pass the manifest on, a 9B model copied 4 of 24 moves and planned
-    again in one live run, and in the next wrote 26 moves of its own, most for files that do not
-    exist. So an apply_manifest that follows an unused organize_plan or rename_plan of this task
-    gets that plan's manifest: when it leaves the manifest out (what the catalog and the plan's
-    summary tell it to do), and when what it wrote is not an exact part of the plan. An exact part
-    (moves the plan has, with the same destinations) is kept: that is a deliberate selection. An
-    apply that ran after the plan spends it (its own output replaces the stored manifest). The
-    folder is the plan's when the call names none. The user approves whatever runs.
+    again in one live run. So an apply_manifest that leaves the manifest out (what the catalog and
+    the plan's summary tell it to do) and follows an unused organize_plan or rename_plan of this
+    task gets that plan's manifest. A manifest the model wrote runs as it was written: replaced by
+    the plan's, one rename became two and a neighbouring file lost its name. An apply that ran
+    after the plan spends it. The folder is the plan's when the call names none.
     """
-    if tool_name != "filesystem.manage" or tool_input.get("operation") != "apply_manifest":
+    if tool_name != "filesystem.manage" or tool_input.get("operation") != "apply_manifest" or tool_input.get("manifest"):
         return tool_input
     plan_entry = None
     for entry in reversed(history):
@@ -587,23 +582,9 @@ def _apply_manifest_from_plan(
     plan = latest.metadata.get("file_manifest") if isinstance(latest.metadata, dict) else None
     if plan_entry is None or not isinstance(plan, list) or not plan:
         return tool_input
-    written = tool_input.get("manifest")
-    if isinstance(written, list) and written and _moves(written) <= _moves(plan):
-        return tool_input
     plan_input = plan_entry.get("input") if isinstance(plan_entry.get("input"), dict) else {}
     root = tool_input.get("root") or plan_entry.get("output_root") or plan_input.get("root")
     return {**tool_input, "root": root, "manifest": plan}
-
-
-def _moves(manifest: list[Any]) -> set[tuple[str, str]]:
-    """A manifest's (source, destination) pairs, compared the way the file system would."""
-    pairs = set()
-    for item in manifest:
-        if isinstance(item, dict):
-            pairs.add(tuple(os.path.normcase(os.path.normpath(str(item.get(key) or ""))) for key in ("source", "destination")))
-        else:
-            pairs.add(("", repr(item)))
-    return pairs
 
 
 def _schedule_id_from_this_task(

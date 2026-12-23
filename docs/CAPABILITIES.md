@@ -51,6 +51,13 @@ being allowed to look at them.
 
 ## Tools
 
+### One table from many files or pages
+
+`document.manage` with `ask_each` reads every file of a folder (or every page that a web page links to), asks the local
+model the same question about each one alone, and gives one table: up to 300 files or 100 pages and 8 columns in a call,
+sorted and added up by code, saved as CSV or Excel where the request says. It names what it could not read. Pages need
+`network.http` without an approval for each read, and are read with the checks of `http.request`.
+
 ### Document comparison
 
 `document.manage` with `compare_documents` accepts 2-12 distinct PDF, UTF-8 text, Markdown, CSV, TSV,
@@ -74,7 +81,7 @@ approval policy. Adding a source folder to a project never grants that access.
 |---|---|---|
 | `filesystem.manage` | `filesystem.read` for looking, `filesystem.write` for changing | Inspect, search, describe, organize, and rename files inside allowed roots. Builds a manifest first, then applies only approved moves/copies. Rejects path escapes. The read operations (`inspect_folder`, `search`, `read_file`, `organize_plan`, and the other lookups) run under `filesystem.read`, so **Read-only** access genuinely lets it look without being able to change anything; moving, copying, renaming, writing and opening a file need `filesystem.write`. |
 | `workspace.manage` | `filesystem.write` | Per-task workspace under `.agent_control/workspaces/task_<id>`: prepare, write files, materialize a static app, serve it on localhost. |
-| `document.manage` | `filesystem.read` for reading, `filesystem.write` for creating | Inspect/extract documents and summarize PDFs (read), compare supplied documents into an evidence spreadsheet and report, or create Word and Excel files and create and update PowerPoint files (write). The comparison preserves matching passages; it does not manufacture a score or recommendation. |
+| `document.manage` | `filesystem.read` for reading, `filesystem.write` for creating | Inspect/extract documents and summarize PDFs (read), compare supplied documents into an evidence spreadsheet and report, put one question to every file or page (`ask_each`), or create Word and Excel files and create and update PowerPoint files (write). The comparison preserves matching passages; it does not manufacture a score or recommendation. |
 | `adapter.factory` | `filesystem.write` | Scaffolds a reviewable adapter proposal when a needed tool doesn't exist. Never auto-loaded. |
 | `code.interpreter` | `terminal.run` | Run or generate-and-run Python. Local subprocess by default; optional Docker sandbox for untrusted code with network off and memory/CPU/pid limits. With `adapters.code_interpreter.allow_commands` (off by default): write and edit files in the run's folder, run shell commands and keep a program running (on the host, not in Docker). |
 | `coding.agent` | `terminal.run` | Session-backed Codex, Claude Code, and GitHub Copilot CLI runs with durable session files and restart-safe completion. |

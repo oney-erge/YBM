@@ -28,7 +28,7 @@ AUDITOR_SYSTEM_PROMPT = prompt_text("base/auditor_system.md")
 
 # How much of the raw output the auditor is shown. The worker's multi-step evidence is laid out to
 # fit it (orchestration/worker.py, _operator_audit_evidence).
-RAW_OUTPUT_CHARS = 6000
+RAW_OUTPUT_CHARS = 8500
 
 CONTENT_TOOLS = frozenset({
     "browser.open",

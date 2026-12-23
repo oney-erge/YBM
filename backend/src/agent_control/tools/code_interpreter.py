@@ -51,8 +51,8 @@ from agent_control.tools.contracts import (
     CodeInterpreterRunPythonInput,
     CodeInterpreterSolveOnceInput,
 )
-from agent_control.tools.path_utils import safe_path_segment
-from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result
+from agent_control.tools.path_utils import ELSEWHERE, workspace_dir_for_task
+from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result, fenced
 
 
 logger = logging.getLogger(__name__)
@@ -348,6 +348,7 @@ class CodeInterpreterAdapter:
         self.artifacts = artifacts
         self._backends = self._build_backends()
         self._last_backend_failures: dict[str, str] = {}
+        self._failed_programs: dict[str, str] = {}
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
         if not self.config.enabled:
@@ -374,12 +375,7 @@ class CodeInterpreterAdapter:
                 error_message=str(exc),
             )
         except TimeoutError:
-            return ToolCallResult(
-                request_id=request.id,
-                status=ToolResultStatus.TIMEOUT,
-                error_class=ErrorClass.TRANSIENT,
-                error_message="code interpreter command timed out",
-            )
+            return failed_result(request, self._past_its_time(request))
         except Exception as exc:
             return failed_result(request, f"code interpreter operation failed: {exc}")
 
@@ -394,6 +390,14 @@ class CodeInterpreterAdapter:
             error_message=(output.get("summary") if status == ToolResultStatus.FAILED else None),
         )
 
+    def _past_its_time(self, request: ToolCallRequest) -> str:
+        """The outcome is known: it was stopped, like a program that ended with an error. Nobody has to be asked what became of it."""
+        seconds = int(request.input.get("timeout_seconds") or self.config.timeout_seconds)
+        text = f"It was still running after {seconds} seconds and was stopped, with everything it had started. What it did until then stays."
+        if self.config.allow_commands:
+            text += " A program that is meant to keep running (a server, a page) is started with start_program and looked at with program_output."
+        return f"{text} Long work gets a larger timeout_seconds, or is done in parts."
+
     async def _generate_and_run(self, request: ToolCallRequest) -> dict[str, Any]:
         if self.provider is None:
             raise ValueError("LLM provider is required for generate_and_run")
@@ -402,6 +406,9 @@ class CodeInterpreterAdapter:
         context_text = str(request.input.get("context") or "No extra context.")
         generation_repaired = False
         regenerated_from_failure = False
+
+        # The last program of this task that failed, with what it said and what it was for: the next request may be for something else.
+        started_from = self._failed_programs.pop(str(workspace), "")
 
         async def _generate(previous_attempt: str) -> "GeneratedPythonScript":
             return await self.provider.generate_structured(
@@ -418,7 +425,7 @@ class CodeInterpreterAdapter:
             )
 
         try:
-            generated = await _generate("")
+            generated = await _generate(started_from)
             generated = generated.model_copy(update={"code": _clean_generated_code(generated.code)})
         except Exception:
             fallback = _fallback_generated_script(objective)
@@ -466,7 +473,7 @@ class CodeInterpreterAdapter:
             regenerated_from_failure = True
             previous_block = _previous_attempt_block(
                 generated.code,
-                f"{output.get('stderr','')}\nstdout: {output.get('stdout','')}",
+                f"stdout: {str(output.get('stdout') or '')[-300:]}\n{output.get('stderr') or ''}",
                 kind="runtime_error",
             )
             try:
@@ -485,6 +492,8 @@ class CodeInterpreterAdapter:
                     updated = request.model_copy(update={"input": {**request.input, "code": generated.code}})
                     output = await self._run_python(updated, generated=True)
 
+        if int(output.get("returncode") or 0) != 0:
+            self._failed_programs[str(workspace)] = _previous_attempt_block(generated.code, str(output.get("stderr") or ""), kind="runtime_error", written_for=objective)
         output["generation_summary"] = generated.summary
         output["expected_files"] = generated.expected_files
         if generation_repaired:
@@ -504,6 +513,15 @@ class CodeInterpreterAdapter:
         except ValueError:
             return ""
         return "it runs a script that deletes files" if command_deletes_files(command, folder) and not command_deletes_files(command) else ""
+
+    def _refused(self, command: str, workspace: Path) -> str | None:
+        """Why a command is not run, whether it is given as one, stands in a program that is run, or in a script that the command runs."""
+        commands = [command]
+        for script in _named_scripts(command, workspace):
+            text = script.read_text(encoding="utf-8", errors="replace")[:200_000]
+            commands += text.splitlines() if script.suffix.lower() in _SHELL_SCRIPTS else _commands_in(text)
+        reasons = (programs.refusal(each, may_push=self.may_push, may_install=bool(self.installable)) for each in commands)
+        return next((reason for reason in reasons if reason), None)
 
     async def _build_step(self, request: ToolCallRequest, operation: str) -> dict[str, Any]:
         """One step of building something in the run's folder: a file written, edited or read, a command run, a program started or stopped."""
@@ -535,7 +553,7 @@ class CodeInterpreterAdapter:
             script_path = str(target)
         elif operation in {"run_command", "start_program"}:
             command = str(request.input["command"])
-            refused = programs.refusal(command, may_push=self.may_push, may_install=bool(self.installable))
+            refused = self._refused(command, workspace)
             if refused is None and not self.config.allow_file_deletion and command_deletes_files(command, workspace):
                 refused = "deleting files is switched off, so this command was not run; move them instead"
             # A script that deletes runs only after a person was asked about that: the executor puts `warning` on the call, and asks.
@@ -682,11 +700,17 @@ class CodeInterpreterAdapter:
         code = str(request.input["code"])
         if len(code) > self.config.max_code_chars:
             raise ValueError(f"code exceeds configured limit of {self.config.max_code_chars} characters")
+        # With commands allowed a program may do whatever the person can: a list of modules would only stop the honest route to the same thing.
+        listed = not self.config.allow_commands
         _validate_python(
-            code, allowed_imports=set(self.config.allowed_imports), blocked_imports=set(self.config.blocked_imports),
+            code, allowed_imports=set(self.config.allowed_imports) if listed else set(),
+            blocked_imports=set(self.config.blocked_imports) if listed else set(),
             allow_deletion=self.config.allow_file_deletion and not generated,  # generated code is not what anybody was asked about
         )
         workspace = self._workspace(request)
+        for command in _commands_in(code):
+            if refused := self._refused(command, workspace):
+                raise ValueError(refused)
         workspace.mkdir(parents=True, exist_ok=True)
         execution_profile = _execution_profile(request, generated=generated)
         # Backend selection has no side effects (it doesn't touch the
@@ -934,7 +958,7 @@ class CodeInterpreterAdapter:
         if request.input.get("workspace_dir"):
             workspace = Path(str(request.input["workspace_dir"])).expanduser().resolve()
         else:
-            workspace = root / f"task_{safe_path_segment(request.task_id, fallback='task')}"
+            workspace = workspace_dir_for_task(root, request.task_id)
         if root != workspace and root not in workspace.parents:
             raise ValueError(f"workspace is outside configured code interpreter root: {workspace}")
         return workspace
@@ -997,6 +1021,19 @@ def _named_scripts(command: str, folder: Path) -> list[Path]:
         except (OSError, ValueError):
             continue
     return [path for path in dict.fromkeys(found) if path.is_file()]
+
+
+def _commands_in(code: str) -> list[str]:
+    """The commands a Python program gives to the shell, as far as they stand in it: a text, or a list of words."""
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError:
+        return []
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.args and _call_name(node.func) in _SHELL_CALLS:
+            found.append(" ".join(part.value for part in ast.walk(node.args[0]) if isinstance(part, ast.Constant) and isinstance(part.value, str)))
+    return [command for command in found if command]
 
 
 def _file_deletes(script: Path) -> bool:
@@ -1090,7 +1127,9 @@ def _validate_python(code: str, *, allowed_imports: set[str], blocked_imports: s
             _validate_import(node.module or "", allowed_imports=allowed_imports, blocked_imports=blocked_imports)
         elif isinstance(node, ast.Call):
             name = _call_name(node.func)
-            if name in {"eval", "exec", "compile", "__import__", "input"}:
+            # Two of these are also harmless methods (re.compile is in half of all scripts, fileinput.input): only the builtin is refused. The others by any road.
+            method = isinstance(node.func, ast.Attribute) and name in {"compile", "input"}
+            if not method and name in {"eval", "exec", "compile", "__import__", "input"}:
                 raise ValueError(f"blocked unsafe builtin call: {name}")
 
 
@@ -1135,29 +1174,38 @@ def _normalize_generation_request(request: ToolCallRequest, operation: str) -> T
     return request.model_copy(update={"input": payload})
 
 
-def _previous_attempt_block(prev_code: str, error_text: str, *, kind: str) -> str:
+def _previous_attempt_block(prev_code: str, error_text: str, *, kind: str, written_for: str = "") -> str:
     """Format the failed prior attempt so the LLM can fix its own mistake.
 
     ``kind`` is ``"parse_error"`` or ``"runtime_error"``. Truncated aggressively
     to keep the regeneration prompt under control.
     """
-    error_snippet = (error_text or "").strip()[-1500:]
+    # Why it stopped comes first and is never what is cut: six long values pushed it out.
+    text, _, held = (error_text or "").strip().partition(f"\n{VALUES_HEADING}")
+    error_snippet = text.strip()[-900:] + (f"\n{VALUES_HEADING}{held.rstrip()[:1200]}" if held else "")
     code_snippet = (prev_code or "").strip()
     if len(code_snippet) > 1800:
         code_snippet = code_snippet[:1800] + "\n# ... (truncated)"
     label = "parse error" if kind == "parse_error" else "runtime error"
+    way = (
+        "What it held where it stopped shows how the real data is built. Change the program to fit it: which keys there are, what is a list and what is one item, "
+        "how a text is written, whether there are more pages.\n"
+        if VALUES_HEADING in error_snippet else
+        "DO NOT regenerate the same script. Take a different approach: use a different\n"
+        "library, a different algorithm, or simpler defensive defaults. If the previous\n"
+        "attempt depended on a non-standard package that wasn't installed, switch to the\n"
+        "Python standard library only.\n"
+    )
     return (
         f"Previous attempt to write code for this objective FAILED with a {label}.\n"
-        f"DO NOT regenerate the same script. Take a different approach: use a different\n"
-        f"library, a different algorithm, or simpler defensive defaults. If the previous\n"
-        f"attempt depended on a non-standard package that wasn't installed, switch to the\n"
-        f"Python standard library only.\n"
+        f"{way}"
         f"\n"
         f"Previous code:\n"
         f"```python\n{code_snippet}\n```\n"
         f"\n"
         f"Error/stderr from the failed run:\n"
-        f"```\n{error_snippet}\n```"
+        f"{fenced(error_snippet)}"
+        + (f"\n\nThat program was written for: {written_for[:400]}\nWhen something else is asked now, leave it aside." if written_for else "")
     )
 
 
@@ -1333,7 +1381,7 @@ async def _run_command(args: list[str] | str, *, cwd: Path, timeout: int) -> Pro
     process = await run(
         *([args] if isinstance(args, str) else args),
         cwd=str(cwd),
-        env=programs.clean_env(),
+        env=programs.program_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.DEVNULL,
@@ -1418,7 +1466,7 @@ async def _best_effort_docker_rm(docker: str, container_name: str) -> None:
 def _safe_child_path(workspace: Path, relative_path: str) -> Path:
     # Block obviously-malicious traversal even when an absolute path is given.
     if ".." in Path(relative_path).parts:
-        raise ValueError(f"script path escaped workspace: {relative_path}")
+        raise ValueError(f"script path escaped workspace: {relative_path}. {ELSEWHERE}")
     # Accept either a relative path or an absolute path that already points
     # INTO the workspace (e.g. the LLM emitted "{{workspace_dir}}/script.py"
     # which the executor substituted into an absolute path).
@@ -1428,10 +1476,10 @@ def _safe_child_path(workspace: Path, relative_path: str) -> Path:
     else:
         cleaned = relative_path.replace("\\", "/").strip().lstrip("/")
         if not cleaned:
-            raise ValueError(f"script path escaped workspace: {relative_path}")
+            raise ValueError(f"script path escaped workspace: {relative_path}. {ELSEWHERE}")
         target = (workspace / cleaned).resolve()
     if workspace != target and workspace not in target.parents:
-        raise ValueError(f"script path escaped workspace: {relative_path}")
+        raise ValueError(f"script path escaped workspace: {relative_path}. {ELSEWHERE}")
     return target
 
 
@@ -1515,10 +1563,17 @@ def _summary(returncode: int, stdout: str, stderr: str, created: list[str], inst
         prefix = f"Python completed successfully and created {len(created)} file(s)."
         text = stdout.strip()
         return f"{prefix} {text[:500]}" if text else prefix
-    text = (stderr or stdout).strip()
-    return f"Python failed with exit code {returncode}." + (f" {_failure_text(text, installable)}" if text else "")
+    text, _, values = (stderr or stdout).strip().partition(f"\n{VALUES_HEADING}")
+    text = text.strip()
+    # The last line of a traceback says why. It comes first here, because the start of an error is what every short form of it keeps.
+    why = f": {text.splitlines()[-1].strip()[:200]}" if "Traceback" in text else "."
+    if values:  # they say where it stopped and why better than the frames do
+        return f"Python failed with exit code {returncode}{why}\n{VALUES_HEADING}{values.rstrip()[:700]}\n[That is how the real data is built: write the program for it.]"
+    return f"Python failed with exit code {returncode}{why}" + (f" {_failure_text(text, installable)}" if text else "")
 
 
+#: What the start-up hook of a program prints above the shape of what it held (program_start/sitecustomize.py).
+VALUES_HEADING = "What it held where it stopped"
 _MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'|Missing optional dependency '([\w.-]+)'")
 _FAILURE_TEXT_CHARS = 500
 #: A module's import name where the package that provides it is named differently.
@@ -1553,7 +1608,16 @@ def _failure_text(text: str, installable: frozenset[str] = frozenset()) -> str:
                 f" [The package {module!r} is not installed here. Use the standard library. For text in "
                 "a Word, Excel or PowerPoint file call document.manage extract_text, then calculate from that text.]"
             )
+    elif _is_about_the_data(text.splitlines()[-1] if text else ""):
+        shown += (
+            " [The data does not have the shape this program expects. Do not guess again: first run a program that only prints the data, its type and its first 500 "
+            "characters, then write the program for what is there.]"
+        )
     return shown
+
+
+def _is_about_the_data(why: str) -> bool:
+    return why.startswith(("KeyError", "IndexError")) or "indices must be" in why or ("object has no attribute" in why and "module" not in why)
 
 
 # Bounds for the file-content previews added to created/modified files below.
@@ -1614,19 +1678,29 @@ def _page_of(target: Path, name: str, first: int) -> tuple[str, str]:
     return page, f"{name}, lines {start + 1}-{end} of {len(lines)}{more}:\n{page}"
 
 
+def _shows_nothing(operation: str, output: dict[str, Any]) -> bool:
+    """A run that ended well, said nothing and left nothing. "Return code: 0" was read as proof that the program works (live 12/22: its main part never ran)."""
+    ran = operation in {"run_python", "generate_and_run", "run_script"} and output.get("returncode") == 0
+    own = {Path(str(output.get("script_path") or "script.py")).name, "script.py"}
+    made = [path for key in ("files_created", "files_modified") for path in output.get(key) or [] if Path(str(path)).name not in own and "__pycache__" not in str(path)]
+    return ran and not made and not str(output.get("stdout") or "").strip() and not str(output.get("stderr") or "").strip()
+
+
 def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
+    # What it gave comes first and where it ran last: the short form of a step keeps the start.
     lines = [f"Code interpreter operation completed: {operation}"]
-    lines.append(f"Workspace: {output.get('workspace_dir')}")
-    if output.get("backend"):
-        sandbox = "sandboxed" if output.get("sandboxed") else "not sandboxed"
-        lines.append(f"Backend: {output.get('backend')} ({sandbox})")
-    if output.get("script_path"):
-        lines.append(f"Script: {output['script_path']}")
-    lines.append(f"Return code: {output.get('returncode')}")
     if operation in BUILD_OPERATIONS:
         # What was done, in words: the name of a started program, needed to ask about it or stop it, is only here.
         lines.append(str(output.get("summary") or ""))
         output = {**output, "stdout": ""}
+    if output.get("stdout"):
+        lines.append("Stdout:")
+        lines.append(str(output["stdout"])[:2000])
+    if output.get("stderr"):
+        lines.append("Stderr:")
+        lines.append(str(output["stderr"])[:2000])
+    if _shows_nothing(operation, output):
+        lines.append("It printed nothing and made no file, so this run does not show that anything works.")
     if output.get("files_created"):
         lines.append("Created files:")
         lines.extend(f"- {path}" for path in output["files_created"])
@@ -1639,12 +1713,13 @@ def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     for preview in output.get("file_previews") or []:
         lines.append(f"Content of {preview['path']}:")
         lines.append(str(preview["content"]))
-    if output.get("stdout"):
-        lines.append("Stdout:")
-        lines.append(str(output["stdout"])[:2000])
-    if output.get("stderr"):
-        lines.append("Stderr:")
-        lines.append(str(output["stderr"])[:2000])
+    lines.append(f"Return code: {output.get('returncode')}")
+    lines.append(f"Workspace: {output.get('workspace_dir')}")
+    if output.get("backend"):
+        sandbox = "sandboxed" if output.get("sandboxed") else "not sandboxed"
+        lines.append(f"Backend: {output.get('backend')} ({sandbox})")
+    if output.get("script_path"):
+        lines.append(f"Script: {output['script_path']}")
     return {
         "instance_id": "local-worker",
         "terminal_id": "code-interpreter",

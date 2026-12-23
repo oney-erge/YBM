@@ -100,7 +100,7 @@ def test_document_manage_read_ops_require_path_or_id() -> None:
     for op in ("inspect_document", "extract_text", "summarize_pdf", "update_presentation"):
         with pytest.raises(ValidationError) as excinfo:
             DocumentManageInput(operation=op)
-        assert "identify the document" in str(excinfo.value)
+        assert "requires 'path' or 'artifact_id'" in str(excinfo.value)
 
 
 def test_document_manage_create_presentation_requires_at_least_one_field() -> None:

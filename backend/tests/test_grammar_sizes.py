@@ -26,10 +26,12 @@ CALLERS = {
     "llm/classifier.py": "agent_control.schemas",  # MessageClassification, run on every message
     "orchestration/job_start.py": "agent_control.orchestration.job_start",
     "orchestration/guards.py": "agent_control.orchestration.retry",  # the retry's one diagnosis call
+    "orchestration/planning.py": "agent_control.orchestration.planning",  # one yes or no about an answer
     "orchestration/operator.py": None,  # held to the per-tool schema of tools/call_schema.py (D6 part 1), not to OperatorDecision's own
     "persona_learning.py": "agent_control.persona_learning",
     "plans/planner.py": "agent_control.plans.planner",
     "skill_learning.py": "agent_control.skill_learning",
+    "tools/ask_each.py": "agent_control.tools.ask_each",
     "tools/code_interpreter.py": "agent_control.tools.code_interpreter",
 }
 #: The classes in agent_control.schemas that a structured call asks for.

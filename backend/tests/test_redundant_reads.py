@@ -78,6 +78,23 @@ async def test_a_model_that_keeps_re_reading_is_answered_from_the_first_read(tmp
 
 
 @pytest.mark.asyncio
+async def test_what_was_read_is_not_the_answer_after_an_answer_was_turned_down(tmp_path) -> None:
+    """Live 12/22: the Auditor said the table was missing, the model read the file twice more, and "members.csv is a document with 220 byte(s)" ended the task as done."""
+    from agent_control.orchestration.check_entries import CHECK_ENTRY_AUDIT
+
+    repos, audit = make_repos(tmp_path)
+    refused = {"tool_name": CHECK_ENTRY_AUDIT, "input": None, "status": "audit_gap", "error": "INSUFFICIENT: the table is missing"}
+    task = repos.tasks.create("What is in a.txt", metadata={"operator_loop": True, "operator_history": [_entry(), refused]})
+    repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.RUNNING)
+    executor = _executor_with_adapter(_settings(), audit, repos, StaticToolAdapter({"summary": "x"}), tool_name="filesystem.manage")
+    worker = TaskWorker(repos, audit, executor=executor, operator=QueueOperator([_read_call()] * 6), operator_max_steps=8)
+    result = task
+    for _ in range(5):
+        result = await worker.process_task(result.id)
+    assert result.status != TaskStatus.COMPLETED and "synthesized_answer" not in result.metadata
+
+
+@pytest.mark.asyncio
 async def test_a_model_that_keeps_re_reading_is_offered_its_own_answer_first(tmp_path) -> None:
     """Live: "What is the total on the receipt?" (it has none) got the whole file back, because the model re-read it."""
     repos, audit = make_repos(tmp_path)
@@ -159,3 +176,17 @@ async def test_a_task_finishes_when_the_model_writes_done_as_a_tool(tmp_path) ->
     result = await worker.process_task(task.id)
 
     assert result.status == TaskStatus.COMPLETED and result.metadata["synthesized_answer"] == "Four."
+
+
+def test_a_plan_that_moves_nothing_is_not_made_twice() -> None:
+    plan = {"operation": "organize_plan", "root": "C:\\receipts", "strategy": "by_type"}
+    made = {"tool_name": "filesystem.manage", "input": plan, "status": "succeeded", "output_summary": "Planned 12 move(s)"}
+    assert redundant_read([made], "filesystem.manage", dict(plan)) == (1, made)
+    moved = {"tool_name": "filesystem.manage", "input": {"operation": "apply_manifest"}, "status": "succeeded"}
+    assert redundant_read([made, moved], "filesystem.manage", dict(plan)) is None  # the folder is another one now
+
+
+def test_a_read_that_is_asked_for_again_is_given_back_whole() -> None:
+    entry = {**_entry(), "output_summary": "row " * 1000}
+    assert already_done_summary(3, entry, read=True).count("row ") == 1000
+    assert already_done_summary(3, entry).count("row ") < 200  # a write is only confirmed

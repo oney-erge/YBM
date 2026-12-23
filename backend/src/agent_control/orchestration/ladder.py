@@ -7,17 +7,20 @@ history and knows facts. Everything here is plain code over that history, shown 
 stuck and audit checks already use), never as a change to its prompt.
 
 The rungs, in order: the tool for the job, a wider built-in search (system.inventory walks every folder it may read and says how
-much it covered), a short Python script run on this computer (code.interpreter), an offer to hand the task to Claude Code (only
-with the user's yes), and an honest "I could not". Nothing in this module runs a tool.
+much it covered), a short Python script run on this computer (code.interpreter), and an honest "I could not". Nothing in this
+module runs a tool.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import Any
 
+from agent_control.orchestration.check_entries import DID_NOT_WORK
+from agent_control.orchestration.proof import changed_something
 from agent_control.orchestration.request_facts import RequestFacts
 from agent_control.tools.filesystem_manage import SEARCH_STOPPED_MARK
 from agent_control.tools.system_inventory import NOT_ANYWHERE_MARK
@@ -25,6 +28,9 @@ from agent_control.tools.system_inventory import NOT_ANYWHERE_MARK
 CODE_TOOL = "code.interpreter"
 FILESYSTEM_TOOL = "filesystem.manage"
 INVENTORY_TOOL = "system.inventory"
+DOCUMENT_TOOL = "document.manage"
+EACH_OPERATION = "ask_each"
+_PAGE_READERS = frozenset({"http.request", "browser.open", "browser.control"})
 
 NOT_FOUND_ERROR = re.compile(
     r"does not exist|doesn't exist|not found|no such file|could not find|couldn't find|cannot find|can't find|unable to find|"
@@ -33,7 +39,7 @@ NOT_FOUND_ERROR = re.compile(
 )
 _LOCKED = re.compile(r"access is denied|winerror 5|permissionerror|permission denied", re.IGNORECASE)
 _EMPTY_RESULT = re.compile(r"^(?:No file matching|Found 0 )", re.IGNORECASE)
-_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+_DRIVE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]")  # not the end of "http:/"
 
 #: (tool, operation) pairs that look something up, so that coming back empty from several of them means the way of looking is wrong.
 LOOKUPS = frozenset({
@@ -54,10 +60,19 @@ def _operation(step: dict[str, Any]) -> str:
 
 
 def _failed(step: dict[str, Any]) -> bool:
-    return str(step.get("status") or "") in {"failed", "denied"}
+    return step.get("status") in DID_NOT_WORK
+
+
+def _no_page_at(step: dict[str, Any]) -> str:
+    """The address a step asked for when the site answered that it has no such page."""
+    shown = str(step.get("output_summary") or "")
+    gone = step.get("tool_name") == "http.request" and (" returned 404." in shown or " returned 410." in shown)
+    return str((step.get("input") or {}).get("url") or "") if gone else ""
 
 
 def found_nothing(step: dict[str, Any]) -> bool:
+    if _no_page_at(step):
+        return True
     if (step.get("tool_name"), _operation(step)) not in LOOKUPS or str(step.get("status") or "") != "succeeded":
         return False
     return bool(_EMPTY_RESULT.search(str(step.get("output_summary") or "").lstrip()))
@@ -90,7 +105,11 @@ def proven_absent(request: str, steps: list[dict[str, Any]]) -> str | None:
     Two things prove it. A read of the very path the request names that failed because it does not exist: a path either exists or
     it does not, and no search elsewhere changes that. And a name search that went through every folder it may read and finished
     (system.inventory says so in the sentence it ends with), for a name made of words the request itself uses.
-    """
+
+    Not once the task has changed something: a file that is then missing is one the work should have made. Live (12/22): a script had put summary.csv in the wrong
+    folder, the read of the right one failed, and the task was told to report that "it is not there" and was not checked."""
+    if changed_something(steps):
+        return None
     for step in steps:
         if step.get("tool_name") == FILESYSTEM_TOOL and _failed(step) and _operation(step) in _READS:
             path = str((step.get("input") or {}).get("path") or (step.get("input") or {}).get("root") or "")
@@ -297,11 +316,81 @@ def form_hint(request: str, steps: list[dict[str, Any]], given: set[str]) -> Hin
     return None
 
 
+_EACH_CALL = (
+    "If the request needs something that stands inside every one of them (a date, an amount, a name, what somebody said), run document.manage ask_each once: source_paths is "
+    "{where}, question says what goes into each column for one of them, what to write when the answer is no, and every rule the person gave, columns are the columns of the "
+    "table. It reads them all, writes the table where you say, sorts it and adds up the amounts, and gives the rows with the {what} each is from. "
+)
+_EACH_FILE_CALL, _EACH_PAGE_CALL = _EACH_CALL.format(where="the folder", what="file"), _EACH_CALL.format(where="the page that lists them, with linked_pages true", what="page")
+_READING = "You are reading the {what} one after another, and what you read first is gone before you have read the last. "
+_ONLY_ONE = "If you need only this one, or each one says which comes next, go on as you were."
+EACH_FILE_TEXT = _READING.format(what="files of one folder") + _EACH_FILE_CALL + _ONLY_ONE
+EACH_PAGE_TEXT = _READING.format(what="pages of one website") + _EACH_PAGE_CALL + _ONLY_ONE
+FILES_LISTED_TEXT = (
+    "So far you have the names of these {count} files, not what is in them. " + _EACH_FILE_CALL + "Do not guess it from the names, and do not write a program that looks for "
+    "patterns in the text. If the request is only about the files themselves (names, sizes, where they are), or about one of them, go on as you were."
+)
+PAGES_LISTED_TEXT = (
+    "This page links to {count} pages of one kind, and you have not read them. " + _EACH_PAGE_CALL + "If you need only one of them, or something else on this page, go on as you were."
+)
+GONE_TEXT = (
+    "There is no page at {address} any more, but the site itself answers. Do not guess other addresses. Open {site} and follow the link whose words fit what was asked: "
+    "a page that moved is usually linked from there. If nothing there fits, search the web for its title."
+)
+#: Files that people write for people: what they say has to be read. A table (.csv, .xlsx) or a program is for code.
+_WRITTEN_FOR_PEOPLE = frozenset({".txt", ".md", ".eml", ".html", ".htm", ".pdf", ".docx", ".rtf"})
+_LISTED_FILE = "- [file] "
+
+
+def gone_hint_text(steps: list[dict[str, Any]]) -> str:
+    """What to say when an address has no page any more: the site's own front page knows where it went. The 9B guessed five other addresses, tried the first one
+    again in code, and asked the person for the right one (live 12/22)."""
+    address = _no_page_at(steps[-1])
+    site = "/".join(address.split("/")[:3]) + "/"
+    seen = {str((step.get("input") or {}).get("url") or "").rstrip("/") + "/" for step in steps}
+    return GONE_TEXT.format(address=address, site=site) if address and site not in seen else ""
+
+
+def listed_hint_text(step: dict[str, Any]) -> str:
+    """What to say when a step has just listed several texts, or a page that links to several pages of one kind. The way to go about it is chosen here: a small
+    model asks for all of them at once in its next step (live 12/22: four notes, five shops), and a word after the third comes too late."""
+    if step.get("status") != "succeeded":
+        return ""
+    shown = str(step.get("output_summary") or "")
+    if _operation(step) == "inspect_folder":
+        names = [line.removeprefix(_LISTED_FILE).rsplit(" (", 1)[0] for line in shown.splitlines() if line.startswith(_LISTED_FILE)]
+        texts = [name for name in names if PureWindowsPath(name).suffix.casefold() in _WRITTEN_FOR_PEOPLE]
+        return FILES_LISTED_TEXT.format(count=len(texts)) if len(texts) >= 3 else ""
+    if step.get("tool_name") in _PAGE_READERS:
+        around = Counter(link.rpartition("/")[0] for link in {piece[1:].split(piece[0], 1)[0] for piece in shown.split("href=")[1:] if piece[:1] in {"'", '"'}})
+        links = max((count for part, count in around.items() if part.strip("./")), default=0)
+        return PAGES_LISTED_TEXT.format(count=links) if links >= 3 else ""
+    return ""
+
+
+def each_hint_text(steps: list[dict[str, Any]]) -> str:
+    """What to say when three files of the same folder, or three pages of the same part of a website, were opened one by one."""
+    seen: dict[str, set[str]] = {}
+    for step in steps:
+        tool_input = step.get("input")
+        if step.get("status") != "succeeded" or not isinstance(tool_input, dict):
+            continue
+        is_page = step.get("tool_name") in _PAGE_READERS
+        place = str(tool_input.get("url") or "") if is_page else str(tool_input.get("path") or "") if _operation(step) in _CONTENT_READS else ""
+        if place:
+            around, _, name = _norm(place).rpartition("\\")
+            seen.setdefault(around, set()).add(name)
+            if len(seen[around]) >= 3:
+                return EACH_PAGE_TEXT if is_page else EACH_FILE_TEXT
+    return ""
+
+
 TALLY_TEXT = (
     "You are adding up what several files hold, and a model that adds in its head gets it wrong (4 + 5 + 6 came out as 12). Do not add or "
     "count by yourself. Run code.interpreter once: a short Python program that reads the files (os.walk covers every subfolder), works the "
     "total out and prints it, and answer with the number it printed."
 )
+TALLY_EACH_TEXT = " When the files do not all have the same layout, a program cannot find the numbers: run document.manage ask_each on the folder instead, it reads each file and adds up."
 _CONTENT_READS = frozenset({"read_file", "extract_text", "inspect_document", "describe_file"})
 
 
@@ -318,6 +407,7 @@ def next_hint(
     *,
     code_enabled: bool,
     inventory_enabled: bool = False,
+    each_enabled: bool = False,
 ) -> Hint | None:
     """The one thing worth telling the model now, or None. Each hint is given once per task."""
     if not steps:
@@ -330,10 +420,12 @@ def next_hint(
     if absent and "absent" not in given:
         return Hint(
             "absent",
-            f"That is settled: {absent} Do not search for it again. Tell the user plainly that it is not there (action done), "
-            "saying what you looked at; you may add the closest names one look at the parent folder shows.",
+            f"That is settled: {absent} Do not search for it again. If the request asks for it to be made, make it. Otherwise tell the user plainly that it is "
+            "not there (action done), saying what you looked at; you may add the closest names one look at the parent folder shows.",
         )
-    empty = [step for step in steps if found_nothing(step)]
+    if "gone" not in given and (gone := gone_hint_text(steps)):
+        return Hint("gone", gone)
+    empty = [step for step in steps if found_nothing(step) and not _no_page_at(step)]
     if empty and NOT_ANYWHERE_MARK in str(empty[-1].get("output_summary") or "") and "complete" not in given and not absent:
         return Hint(
             "complete",
@@ -348,8 +440,13 @@ def next_hint(
             "rest. A Python program run with code.interpreter can skip folders it cannot open.",
         )
     used_code = any(step.get("tool_name") == CODE_TOOL for step in steps)
+    each_open = each_enabled and not any(_operation(step) == EACH_OPERATION for step in steps)
     if code_enabled and not used_code and "tally" not in given and tally_hint_due(request, steps):
-        return Hint("tally", TALLY_TEXT)
+        return Hint("tally", TALLY_TEXT + (TALLY_EACH_TEXT if each_open else ""))
+    if each_open and "listed" not in given and (listed := listed_hint_text(last)):
+        return Hint("listed", listed)
+    if each_open and "each" not in given and (each := each_hint_text(steps)):
+        return Hint("each", each)
     incomplete_walk = any(
         found_nothing(step)
         and ("does not prove" in str(step.get("output_summary") or "") or SEARCH_STOPPED_MARK in str(step.get("output_summary") or ""))
@@ -361,17 +458,6 @@ def next_hint(
     if code_enabled and not used_code and "code_search" not in given and (len(empty) >= 2 or incomplete_walk):
         return Hint("code_search", CODE_SEARCH_TEXT)
     return None
-
-
-def exhausted(steps: list[dict[str, Any]]) -> bool:
-    """The local model has used the rungs it has: a script was tried and did not settle it, or six steps came to nothing."""
-    code_steps = [step for step in steps if step.get("tool_name") == CODE_TOOL]
-    code_failed = sum(1 for step in code_steps if _failed(step))
-    if code_failed >= 2:
-        return True
-    if code_steps and _failed(code_steps[-1]) and sum(1 for step in steps if _failed(step) or found_nothing(step)) >= 5:
-        return True
-    return sum(1 for step in steps if _failed(step) or found_nothing(step)) >= 8
 
 
 FEASIBILITY_TEXT = (
