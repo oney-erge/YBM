@@ -194,7 +194,7 @@ class ComputerUseAdapter:
                 continue
             left_at = self._cursor()
             actions_taken.append({**action, "result": result})
-            record.done(screen.describe(action, observation), action, seen)
+            record.done(screen.describe(action, observation), action, seen, field=_in_a_field(pixels, observation))
             await asyncio.sleep(self.config.step_delay_seconds)
 
         return stop(f"Stopped after {max_steps} step(s) without reaching the goal. Last seen: {seen}" if seen else f"Stopped after {max_steps} step(s) without reaching the goal.")
@@ -253,14 +253,16 @@ class _Record:
         self._nothing: list[str] = []  # the run of actions that changed nothing
         self._unreadable = 0
         self._key = ""
+        self._field = False
         self.stuck = ""
 
     @property
     def pending(self) -> bool:
         return self._last is not None
 
-    def done(self, what: str, action: dict[str, Any], seen: str) -> None:
+    def done(self, what: str, action: dict[str, Any], seen: str, *, field: bool = False) -> None:
         self._last = (what, seen)
+        self._field = field
         self._key = "wait" if action.get("type") == "wait" else json.dumps(action, sort_keys=True, default=str)
         self._unreadable = 0
 
@@ -269,7 +271,9 @@ class _Record:
             return
         what, seen = self._last
         self._last = None
-        line = f"{what}: {change}" + (f" | you saw: {seen[:140]}" if seen else "")
+        # A click on a text field shows nothing (the cursor is not counted) and still worked: a 9B clicked it again and again.
+        hint = "; it is a text field and has the focus now: type into it" if self._field and change.startswith("nothing") else ""
+        line = f"{what}: {change}{hint}" + (f" | you saw: {seen[:140]}" if seen else "")
         if change.startswith("nothing") and self._key != "wait":
             self._nothing = [*self._nothing, self._key] if self._nothing and self._nothing[-1] == self._key else [self._key]
             if len(self._nothing) == 2:
@@ -305,6 +309,17 @@ class _Record:
 
     def _add(self, line: str) -> None:
         self._lines.append(line)
+
+
+def _in_a_field(pixels: dict[str, Any], observation: dict[str, Any]) -> bool:
+    """Whether this is a click on a control the window lists as a text field."""
+    if pixels.get("type") not in ("click", "double_click") or pixels.get("x") is None:
+        return False
+    return any(
+        item.get("control_type") == "Edit" and (box := item.get("rectangle"))
+        and box["left"] <= pixels["x"] <= box["right"] and box["top"] <= pixels["y"] <= box["bottom"]
+        for item in observation.get("ui_tree") or []
+    )
 
 
 #: Enter (which can send a form whatever has the keyboard) and Space (which presses what has it), under every name pyautogui takes.

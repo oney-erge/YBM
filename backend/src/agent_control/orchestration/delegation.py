@@ -29,11 +29,13 @@ from agent_control.orchestration.task_record import (
     tool_output_text,
 )
 from agent_control.schemas import (
+    ApprovalStatus,
     OperatorAction,
     OperatorDecision,
     ParallelToolCall,
     TaskRecord,
     ToolCallRequest,
+    ToolCallResult,
     ToolResultStatus,
     new_id,
     utc_now,
@@ -168,9 +170,10 @@ class DelegationStage:
             )
             result = await self.executor.execute(request, approval_id=approval_id)
             if result.status == ToolResultStatus.NEEDS_APPROVAL:
+                self._drop_approval(result)
                 return {
                     "tool_name": tool_name, "input": tool_input,
-                    "status": "failed",
+                    "status": "failed", "needs_approval": True,
                     "error": (
                         "this call still needs approval after the batch was decided - "
                         "it was not one of the calls the batch listed"
@@ -243,6 +246,12 @@ class DelegationStage:
 
         return list(await asyncio.gather(*[_one(call) for call in calls]))
 
+    def _drop_approval(self, result: ToolCallResult) -> None:
+        """A request that nothing will ever wait for is closed: left pending, a typed "approve" answers it for nothing."""
+        approval_id = str((result.output or {}).get("approval_id") or "")
+        if approval_id:
+            self.repositories.approvals.set_status(approval_id, ApprovalStatus.CANCELLED)
+
     async def _run_delegate(
         self, task: TaskRecord, decision: OperatorDecision, *, step_id: str
     ) -> tuple[TaskRecord, dict[str, Any]]:
@@ -305,6 +314,14 @@ class DelegationStage:
             return current, {
                 "tool_name": "delegate", "input": summary_input, "status": "interrupted",
                 "error": "delegated work stopped before another call; review any completed work before repeating",
+                "origin": delegate_origin, "step_id": step_id,
+            }
+
+        def needs_yes(current: TaskRecord, tool: str) -> tuple[TaskRecord, dict[str, Any]]:
+            return current, {
+                "tool_name": "delegate", "input": summary_input, "status": "failed", "output_summary": None,
+                "error": f"sub-task reached {tool}, which needs the person's approval, and a delegated part cannot wait for it: "
+                         "make that call yourself with call_tool",
                 "origin": delegate_origin, "step_id": step_id,
             }
 
@@ -392,6 +409,8 @@ class DelegationStage:
                     report["uncertain_calls"] = uncertain
                     report["interrupted_batch_results"] = entries
                     return current, report
+                if waiting := [entry["tool_name"] for entry in entries if entry.get("needs_approval")]:
+                    return needs_yes(task, waiting[0])
                 continue
 
             # CALL_TOOL
@@ -432,13 +451,9 @@ class DelegationStage:
                 return interrupted(current)
             result = await self.executor.execute(request)
             if result.status == ToolResultStatus.NEEDS_APPROVAL:
-                sub_history.append({
-                    "tool_name": tool_name, "input": tool_input, "status": "failed",
-                    "error": "this call needs approval, which delegation does not support",
-                    "step_id": sub_step_id,
-                    **normalization,
-                })
-                continue
+                # It was asked again and again here, leaving a request open each time: the sub-loop cannot get the yes.
+                self._drop_approval(result)
+                return needs_yes(task, tool_name)
             if is_background_external_tool_result(tool_name, result):
                 current, report = interrupted(task)
                 report["uncertain_calls"] = [{

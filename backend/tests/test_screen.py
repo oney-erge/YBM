@@ -357,3 +357,17 @@ def test_a_click_on_a_button_that_only_says_pay_or_buy_is_held(label) -> None:
 def test_a_button_in_a_window_behind_is_seen_by_what_is_under_the_click() -> None:
     assert _on_a_page({"type": "click", "x": 5, "y": 5}) is None
     assert _on_a_page({"type": "click", "x": 5, "y": 5}, under=lambda x, y: ["Place your order"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind, told", [("Edit", True), ("Button", False)])
+async def test_a_click_on_a_text_field_that_shows_nothing_says_to_type(tmp_path, kind, told) -> None:
+    class Field(_Desk):
+        def observe(self, screenshot_path: Path, *, include_ui_tree: bool, max_ui_elements: int) -> dict[str, Any]:
+            seen = super().observe(screenshot_path, include_ui_tree=include_ui_tree, max_ui_elements=max_ui_elements)
+            return {**seen, "ui_tree": [_element("Code", 100, 100, 200, 140, control_type=kind)]}
+
+    model = _Says({"seen": "a Code box", "action": {"type": "click", "element": 1}}, {"action": {"type": "done"}})
+    await _work(tmp_path, Field(), model)
+
+    assert ("nothing on the screen changed; it is a text field and has the focus now: type into it" in model.prompts[1]) is told
