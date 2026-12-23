@@ -228,7 +228,7 @@ does, and Full access or away mode do not answer for that (the autonomous level 
 inherited all of them before. A push, an install and a delete are refused on the command's text unless their own settings allow them; this is a second line, not a
 sandbox. A card shows the command itself; allowing file writes for a task does not allow commands. A command past its time or cancelled is stopped with everything it started. At most three programs run at once; each is seen only by the task that started it, and all are stopped when that task is cancelled or the worker stops. The steps are a starter skill (`skills/starter/build-a-program.md`).
 **What it replaces and deletes.** Nothing. **Measured.** Unit tests (`test_programs.py`). Not run with a model: whether a 9B builds a working app with these is not
-known, and the planned `builder` suite of 8 apps and 2 connectors is not written.
+known: the `builder` suite of 8 apps and 2 connectors (`scripts/agent_benchmark/builder_goals.py`) has not been run with one.
 
 ### E7.1. The live page (2026-12-22)
 
