@@ -19,7 +19,9 @@ CHECK_ENTRY_STRATEGY = "_strategy_check"
 # A change of approach after the task went nowhere (orchestration/retry.py): why, what to do instead, what already failed. The prompt shows what came before it as
 # short lines, not as the failed transcript.
 CHECK_ENTRY_APPROACH = "_approach_check"
+# Left at a check-in: a task that ran past its step limit and goes on (operator.check_ins), with the calls that already worked.
+CHECK_ENTRY_CHECK_IN = "_check_in"
 CHECK_ENTRY_NAMES = frozenset(
     {CHECK_ENTRY_FULFILLMENT, CHECK_ENTRY_AUDIT, CHECK_ENTRY_CLARIFICATION, CHECK_ENTRY_STUCK, CHECK_ENTRY_NUMBER,
-     CHECK_ENTRY_STRATEGY, CHECK_ENTRY_APPROACH}
+     CHECK_ENTRY_STRATEGY, CHECK_ENTRY_APPROACH, CHECK_ENTRY_CHECK_IN}
 )

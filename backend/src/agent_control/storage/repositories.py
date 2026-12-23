@@ -407,6 +407,9 @@ class TaskRepository:
     ) -> TaskRecord | None:
         """Atomically claim the oldest workable task for ``worker_id``.
 
+        A task that has checked in (it ran past its step limit, ``operator.check_ins``) goes behind one that has checked in
+        less, so a newer request is not held up by long work. The worker holds no claim on it between its steps.
+
         Uses a single ``UPDATE ... WHERE id = (SELECT ... LIMIT 1) RETURNING *``
         statement, which SQLite serializes via its write lock. Two workers
         cannot both succeed at the same SELECT here - exactly one gets the
@@ -458,7 +461,7 @@ class TaskRepository:
                       json_extract(metadata_json, '$.next_retry_at') IS NULL
                       OR json_extract(metadata_json, '$.next_retry_at') <= ?
                   )
-                ORDER BY created_at ASC, rowid ASC
+                ORDER BY COALESCE(json_extract(metadata_json, '$.check_ins'), 0) ASC, created_at ASC, rowid ASC
                 LIMIT 1
             )
             RETURNING *
