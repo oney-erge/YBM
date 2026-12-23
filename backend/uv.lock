@@ -54,6 +54,7 @@ tray = [
     { name = "pystray" },
 ]
 voice = [
+    { name = "av" },
     { name = "faster-whisper" },
     { name = "kokoro-onnx" },
     { name = "numpy" },
@@ -63,6 +64,7 @@ voice = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=0.40" },
+    { name = "av", marker = "extra == 'voice'", specifier = "<19" },
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "faster-whisper", marker = "extra == 'voice'", specifier = ">=1.1" },

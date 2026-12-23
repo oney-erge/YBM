@@ -59,6 +59,7 @@ desktop = [
 ]
 voice = [
   "faster-whisper>=1.1",
+  "av<19",  # faster-whisper 1.2.1 opens a recording with an argument that av 19 no longer has
   "kokoro-onnx>=0.5",
   "numpy>=2.0.2",
   "pyarrow>=24",
