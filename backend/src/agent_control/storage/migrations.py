@@ -413,6 +413,8 @@ def apply_additive_migrations(connection) -> None:
         existing = {row[1] for row in rows}
         if column not in existing:
             connection.execute(statement)
+    # Here and not in SCHEMA_STATEMENTS: a database from before the claim columns gets them only now.
+    connection.execute("CREATE INDEX IF NOT EXISTS idx_tasks_claimed ON tasks(claimed_by, claim_expires_at) WHERE claimed_by IS NOT NULL")
     drop_empty_legacy_tables(connection)
     backfill_episodes(connection)
 
