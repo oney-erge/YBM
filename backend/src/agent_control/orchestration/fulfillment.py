@@ -834,7 +834,7 @@ def fulfillment_guidance(gap: str, delivery_call: str | None = None) -> str:
     """
     guidance = {
         "expected_workspace_dir_missing": "Use workspace.manage or code.interpreter and retain its workspace_dir.",
-        "expected_preview_url_missing": "Use workspace.manage launch_static/web_app_preview and retain preview_url.",
+        "expected_preview_url_missing": "Use workspace.manage launch_static and retain preview_url.",
         "expected_adapter_proposal_missing": "Call adapter.factory with operation=scaffold and retain adapter_dir.",
         "expected_schedule_created_missing": "Call schedule.manage with operation=create and retain schedule_id.",
         "expected_artifact_delivery_missing": (

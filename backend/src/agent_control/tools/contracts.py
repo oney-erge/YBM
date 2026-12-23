@@ -54,22 +54,12 @@ class WorkspaceMaterializeStaticAppInput(ToolInputModel):
     prompt: str | None = None
     source_text: str | None = None
     assistant_output: str | None = None
-    allow_fallback_template: bool = True
     require_index: bool = False
     overwrite: bool = False
 
 
 class WorkspaceLaunchStaticInput(ToolInputModel):
     operation: Literal["launch_static"] = "launch_static"
-    objective: str | None = None
-    prompt: str | None = None
-    web_port_start: int | None = Field(default=None, ge=1, le=65535)
-    open_browser: bool | None = None
-    ensure_index: bool = True
-
-
-class WorkspaceWebAppPreviewInput(ToolInputModel):
-    operation: Literal["web_app_preview"] = "web_app_preview"
     objective: str | None = None
     prompt: str | None = None
     web_port_start: int | None = Field(default=None, ge=1, le=65535)
@@ -883,16 +873,12 @@ class WorkspaceWriteFilesOutput(WorkspacePrepareOutput):
 
 
 class WorkspaceMaterializeStaticAppOutput(WorkspacePrepareOutput):
-    materialized_from: Literal["assistant_output", "fallback_template", "existing_files"]
+    materialized_from: Literal["assistant_output", "existing_files"]
 
 
 class WorkspaceLaunchStaticOutput(WorkspacePrepareOutput):
     url: str = Field(pattern=r"^https?://")
     server_pid: int = Field(ge=1)
-
-
-class WorkspaceWebAppPreviewOutput(WorkspaceLaunchStaticOutput):
-    pass
 
 
 class CodeInterpreterRunPythonInput(ToolInputModel):
