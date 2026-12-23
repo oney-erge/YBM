@@ -28,6 +28,7 @@ that stops new work from landing outside a home.
 | **Seeing and using the screen** | `tools/screen.py`: the picture, the numbered elements, the one conversion from the model's 0 to 1000 scale to pixels, what changed between two pictures, and the actions | The desktop goal loop stays in `tools/computer_use.py` until the engine of [PLAN.md](PLAN.md) takes it |
 | **One program that starts, watches and ends the services** | `supervisor.py`, with `processes.py` for what is asked about or done to a program by its number. `scripts/ybm.ps1` and `ybm.sh` only call it | Nothing |
 | **Where things are** | `places.py`: the person's folder (`config/`, `.env`, `.agent_control/`) and what came with the program. `backend/hatch_build.py` puts the second into the Python package | Nothing |
+| **The local model server** | `llm/ollama.py`: where Ollama answers, what it has, the models offered to someone who has none, and the download that brings one | Nothing |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
 
 **Planned, not built:** [PLAN.md](PLAN.md#4-the-design-one-engine) puts the rows "After a failure", "Done, and true" and "Long work", and the loop inside `computer.use`, into one
@@ -296,6 +297,18 @@ already uses. (2) What waits for the owner is asked on their phone, with who ask
 from. **The rule.** Another agent never decides for the owner: the server has no way to approve anything, a test reads its source for one, and it answers only the questions of tasks
 it made. **What it replaces and deletes.** The morning line's own guess. **Left out.** Asking the owner about something the other agent wants to do itself: that waits for the
 comparison with Hermes ([PLAN.md](PLAN.md)), which decides whether YBM becomes that layer. **Measured.** Unit tests over a real MCP connection. No live case of a model changes with this.
+
+### R5. A local model is one click (2026-12-23)
+
+**What failed.** The first screen offered five local models and said that picking one "installs LocalDeploy if it is missing, downloads the model, and runs it on this computer". No code
+did any of that. Picking one wrote a profile, said "selected", and left a new user with an assistant that could not answer. Without Ollama the screen recommended a cloud key as the
+quickest way to start, with Ollama and no model it named an older model than the one YBM is measured with, and every Mac was told that a local model would be slow. **Home.** A new
+row, "The local model server": `llm/ollama.py`. **What it adds.** (1) One look at Ollama for everything that asks where it is and what it has, also from inside a container. (2) The
+models to offer, each with whether this computer's graphics memory holds it. (3) A download with progress, a stop that is called stopped only when it is, and the model in use once
+Ollama has it, unless the person picked another one meanwhile. (4) The recorded runs of `docs/demo/stage` inside the console, to watch while a model downloads. **What it replaces and
+deletes.** The five presets, their memory table, their endpoint and the two lists in the wizard and in Settings; three other copies of Ollama's address; the call to `wmic`, which
+Windows 11 no longer has. **Measured.** The first screen of an empty install in a real browser, with a real Ollama and a 0.5 GB model: download, stop (0.3 s), again (it continued
+from where it was), and the model in use. No live case of a model changes with this.
 
 ### S1. What a third review broke (2026-12-22)
 

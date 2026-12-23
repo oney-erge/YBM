@@ -45,7 +45,9 @@ import {
   watchWorkflow,
   saveWorkflow,
   undoTask,
-  selectLLMPreset,
+  selectLocalModel,
+  stopModelDownload,
+  getModelDownload,
   sendChatMessage,
   sendTaskSignal,
   setSecret,
@@ -112,6 +114,8 @@ export function useSetupDetect(enabled: boolean) {
     queryFn: getSetupDetect,
     enabled,
     staleTime: 10_000,
+    // Someone who has just installed Ollama comes back to a page that knows.
+    refetchInterval: (query) => (query.state.data && !query.state.data.ollama.reachable ? 4000 : false),
   })
 }
 
@@ -510,8 +514,32 @@ export function useUpdateLLMConfig() {
   return useSettingsMutation((input: LLMConfigInput) => updateLLMConfig(input))
 }
 
-export function useSelectLLMPreset() {
-  return useSettingsMutation((preset: string) => selectLLMPreset(preset))
+/** The model download, asked for every second while one is going. */
+export function useModelDownload() {
+  return useQuery({
+    queryKey: ["setup", "local-model"],
+    queryFn: getModelDownload,
+    refetchInterval: (query) =>
+      ["running", "stopping"].includes(query.state.data?.download?.state ?? "") ? 1000 : false,
+  })
+}
+
+export function useSelectLocalModel() {
+  const queryClient = useQueryClient()
+  const mutation = useSettingsMutation(async (model: string) => {
+    const answer = await selectLocalModel(model)
+    queryClient.setQueryData(["setup", "local-model"], { download: answer.download })
+    return answer
+  })
+  return mutation
+}
+
+export function useStopModelDownload() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: stopModelDownload,
+    onSuccess: (answer) => queryClient.setQueryData(["setup", "local-model"], answer),
+  })
 }
 
 export function useUpdateLLMRoles() {

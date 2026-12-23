@@ -30,6 +30,7 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The first screen gets you a local model (docs/DESIGN.md, R5). It said that picking one installs and downloads it, and only wrote a line of config. Now it finds Ollama, offers the models with whether they fit this computer, downloads the one you pick with its progress and a Stop button, and uses it when it is there. Meanwhile you can watch three recorded runs in the console.
 - The daily morning line reaches the phone also when the newest task came from the console or from another agent.
 - An agent connected over MCP can no longer answer a question that was asked of the owner.
 - The console shows which services run on Linux and macOS, and finds the logs on Windows: it read files that only the other supervisor wrote.

@@ -159,8 +159,10 @@ running Ollama, or a provider API key in your environment or `.env`), without as
 calling a paid API, and says which one it chose. The browser wizard is shown only when none of those
 exist. It lets you:
 
-1. Select Ollama, LM Studio, LocalDeploy, a cloud provider, or another OpenAI-compatible endpoint.
-2. Verify the key or endpoint, select a model, and run one small completion before saving.
+1. Download a model that fits this computer and use it. This goes through [Ollama](https://ollama.com/download), which you
+   install yourself; the wizard notices when it is there, shows the download's progress, and can stop it.
+2. Or use LM Studio, LocalDeploy, a cloud provider, or another OpenAI-compatible endpoint. The key or endpoint is verified
+   and the model must answer once before anything is saved.
 3. Use web chat immediately or optionally verify and connect a Telegram bot.
 
 The wizard can be skipped. Without a working model, chat replies and task classification remain

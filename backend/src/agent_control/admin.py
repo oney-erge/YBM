@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -22,13 +23,13 @@ import re
 
 import httpx
 from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import Field, SecretStr, field_validator
 
 from agent_control.analytics import build_reliability_dashboard
 from agent_control.security_review import build_security_review
-from agent_control.bootstrap import OLLAMA_TAGS_URL, _http_json, check_llm_configured, collect_checks, describe_active_model
-from agent_control.llm.autodetect import recommended_ollama_model
+from agent_control.bootstrap import check_llm_configured, collect_checks, describe_active_model
 from agent_control.work_folders import (
     FolderRejected,
     apply_work_folders,
@@ -55,6 +56,8 @@ from agent_control.channels import catalog as channel_catalog
 from agent_control.error_text import explain_voice_failure
 from agent_control.llm import catalog as llm_catalog
 from agent_control.llm import hardware as llm_hardware
+from agent_control.llm import ollama
+from agent_control.llm.autodetect import PROFILE_NAME
 from agent_control.llm.providers import build_provider_for_profile
 from agent_control.observation.artifacts import ArtifactService
 from agent_control.orchestration.signals import apply_task_signal, requeue_after_approval_decision
@@ -194,8 +197,8 @@ class AdminLLMConfigRequest(StrictBaseModel):
     api_key_value: str | None = None
 
 
-class AdminLLMPresetRequest(StrictBaseModel):
-    preset: str = Field(min_length=1, max_length=80)
+class AdminLocalModelRequest(StrictBaseModel):
+    model: str = Field(min_length=1, max_length=200)
 
 
 class AdminLLMRolesRequest(StrictBaseModel):
@@ -587,6 +590,12 @@ def _has_valid_credentials(request: Request, settings: AppSettings, expected: st
     return bool(cookie) and secrets.compare_digest(cookie, _session_cookie_value(expected))
 
 
+_REPLAY_CSP = (
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; "
+    "frame-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+)
+
+
 def _serve_admin_app(request: Request, sub_path: str) -> FileResponse | HTMLResponse:
     """Serve the React console (docs/archive/UI_REWRITE_PLAN.md §4/§9 Phase 0.2).
 
@@ -619,91 +628,17 @@ def _serve_admin_app(request: Request, sub_path: str) -> FileResponse | HTMLResp
         except ValueError:
             raise HTTPException(status_code=404, detail="not found") from None
         if candidate.is_file():
-            return FileResponse(candidate)
+            # The replays are a page of their own with their script written in it, and one of them runs the web page YBM wrote in that run. Both
+            # are files this package ships, and nothing on them may talk to the console or anywhere else.
+            return FileResponse(candidate, headers={"Content-Security-Policy": _REPLAY_CSP} if sub_path.startswith("replay/") else None)
     index_path = _STATIC_ADMIN_DIR / "index.html"
     if index_path.is_file():
         return FileResponse(index_path)
     return HTMLResponse(_ADMIN_HTML)
 
 
-# Which installed Ollama model to preselect lives with the rest of model
-# auto-detection (llm/autodetect.py); the wizard and first-run setup share it.
-_recommended_ollama_model = recommended_ollama_model
-
-
-LLM_PRESETS: dict[str, dict[str, Any]] = {
-    "localdeploy_qwen3vl_8b": {
-        "label": "Qwen3-VL 8B - free and private, runs locally (~6 GB download)",
-        "profile_name": "localdeploy_qwen3vl_8b",
-        "provider": "openai_compatible",
-        "model": "qwen3vl_8b_ollama",
-        "base_url": "http://127.0.0.1:8000/v1",
-        "api_key_env": None,
-        "timeout_seconds": 800,
-        "max_tokens": 4096,
-        "temperature": 0.1,
-        "context_limit": 32768,
-    },
-    "localdeploy_gemma3_12b": {
-        "label": "Gemma 3 12B - free and private, runs locally (~8 GB download)",
-        "profile_name": "localdeploy_gemma3_12b",
-        "provider": "openai_compatible",
-        "model": "gemma3_12b_ollama_safe",
-        "base_url": "http://127.0.0.1:8000/v1",
-        "api_key_env": None,
-        "timeout_seconds": 360,
-        "max_tokens": 9000,
-        "temperature": 0.2,
-        "context_limit": 32768,
-    },
-    "localdeploy_gemma3_4b": {
-        "label": "Gemma 3 4B - free and private, smallest and fastest (~3 GB download)",
-        "profile_name": "localdeploy_gemma3_4b",
-        "provider": "openai_compatible",
-        "model": "gemma3_4b_ollama_safe",
-        "base_url": "http://127.0.0.1:8000/v1",
-        "api_key_env": None,
-        "timeout_seconds": 180,
-        "max_tokens": 1024,
-        "temperature": 0.2,
-        "context_limit": 32768,
-    },
-    # Local runtimes only. A cloud model needs a key, and the provider picker
-    # is the only path that verifies one and proves the model answers before
-    # saving - offering a cloud preset here as well was two routes to the same
-    # place with different quality.
-    #
-    # Inside a container, 127.0.0.1 is the container - so every preset above is
-    # unreachable there, including the recommended one. compose already maps
-    # host.docker.internal, so this is the same local model seen from inside.
-    # A container install that could only be offered the 8B had nothing to
-    # choose when the card was busy: the filter hides loopback presets, and the
-    # 8B needs ~7 GB. A small model has to be reachable from a container too.
-    "localdeploy_gemma3_4b_container": {
-        "label": "Gemma 3 4B on your computer - free and private (~3 GB download)",
-        "profile_name": "localdeploy_gemma3_4b_container",
-        "provider": "openai_compatible",
-        "model": "gemma3_4b_ollama_safe",
-        "base_url": "http://host.docker.internal:8000/v1",
-        "api_key_env": None,
-        "timeout_seconds": 180,
-        "max_tokens": 9000,
-        "temperature": 0.2,
-        "context_limit": 32768,
-    },
-    "localdeploy_qwen3vl_8b_container": {
-        "label": "Qwen3-VL 8B on your computer - free and private (~6 GB download)",
-        "profile_name": "localdeploy_qwen3vl_8b_container",
-        "provider": "openai_compatible",
-        "model": "qwen3vl_8b_ollama",
-        "base_url": "http://host.docker.internal:8000/v1",
-        "api_key_env": None,
-        "timeout_seconds": 800,
-        "max_tokens": 4096,
-        "temperature": 0.1,
-        "context_limit": 32768,
-    },
-}
+#: The model download this console can run (llm/ollama.py). One for the process, because there is one graphics card to fit it on.
+_downloads = ollama.Downloads()
 
 
 #: How long an answer to "is the default model usable" is trusted before it is checked again in the background.
@@ -867,7 +802,7 @@ def create_admin_router(
     @router.get("/api/setup/detect")
     def admin_setup_detect(request: Request) -> dict[str, Any]:
         """What the first-run wizard needs to ask real questions instead of
-        blind ones - a local Ollama server's actual installed models, whether
+        blind ones - a local Ollama server's actual installed models, the ones it could get, whether
         LocalDeploy/a cloud key/a Telegram token are already present (never
         the values), and the current LLM profile's status. Runs after the
         token gate (App.tsx checks bootstrap.token_required before ever
@@ -875,20 +810,18 @@ def create_admin_router(
         unlike /api/bootstrap.
         """
         loaded = require_admin(request)
-        ollama = _http_json(OLLAMA_TAGS_URL, timeout=2.0)
-        ollama_models = [str(m.get("name")) for m in (ollama or {}).get("models", []) if m.get("name")]
+        found = ollama.look()
         return {
             "ollama": {
-                # `available` conflated two very different states: a server that
-                # is not running, and one that is running with nothing pulled.
-                # The second is the only point in onboarding where the user has
-                # to leave YBM, find a model name, and come back - so the wizard
-                # needs to tell them apart to offer the pull.
-                "available": bool(ollama_models),
-                "reachable": ollama is not None,
-                "models": ollama_models,
-                "recommended": _recommended_ollama_model(ollama_models),
+                # Not running, and running with no model yet, are two states: the first asks the person to install a program, the second only
+                # to choose a model, which the console then downloads itself.
+                "available": bool(found.models),
+                "reachable": found.address is not None,
+                "models": list(found.models),
+                "recommended": ollama.recommended(found.models),
             },
+            "in_container": llm_hardware.in_container(),
+            "local_models": ollama.offers(_hardware_probe(), found.models),
             "localdeploy_root_present": bool(read_env_value("YBM_LOCALDEPLOY_ROOT")),
             "openai_key_present": bool(read_env_value("OPENAI_API_KEY")),
             "telegram_token_present": bool(read_env_value("TELEGRAM_BOT_TOKEN")),
@@ -949,17 +882,6 @@ def create_admin_router(
                     "profile_count": len(loaded.llm.profiles),
                     "default_profile_configured": loaded.llm.default_profile in loaded.llm.profiles,
                     "hardware": _hardware_probe().as_dict(),
-                    "presets": [
-                        {
-                            **preset,
-                            "key": key,
-                            "active": loaded.llm.default_profile == preset["profile_name"],
-                            # Earned, not asserted: "fits" / "too_big" /
-                            # "unknown", with the reason for whichever it is.
-                            "fit": llm_hardware.fit(key, _hardware_probe()),
-                        }
-                        for key, preset in _presets_that_can_work().items()
-                    ],
                 },
             },
             "admin": {
@@ -1948,33 +1870,68 @@ def create_admin_router(
         _audit_config_update(repositories_loader(), loaded, "llm", payload.model_dump(mode="json"))
         return {"config_file": str(CONFIG_FILE_PATH), "llm": llm}
 
-    @router.post("/api/config/llm/preset")
-    def admin_select_llm_preset(request: Request, payload: AdminLLMPresetRequest) -> dict[str, Any]:
-        loaded = require_admin(request)
-        preset = LLM_PRESETS.get(payload.preset)
-        if preset is None:
-            raise HTTPException(status_code=400, detail=f"unknown LLM preset: {payload.preset}")
+    @router.get("/api/setup/local-model")
+    def admin_local_model_download(request: Request) -> dict[str, Any]:
+        """The download that is going, or the last one, and None when there has been none."""
+        require_admin(request)
+        return {"download": _download_view(_downloads.current())}
 
-        config = _read_config_file(config_manager)
-        llm = config.setdefault("llm", {})
-        profiles = llm.setdefault("profiles", {})
-        profile_name = preset["profile_name"]
-        llm["default_profile"] = profile_name
-        profiles[profile_name] = {
-            "provider": preset["provider"],
-            "model": preset["model"],
-            "base_url": preset["base_url"],
-            "api_key_env": preset["api_key_env"],
-            "timeout_seconds": preset["timeout_seconds"],
-            "max_tokens": preset["max_tokens"],
-            "temperature": preset["temperature"],
-        }
-        if preset.get("context_limit") is not None:
-            profiles[profile_name]["context_limit"] = preset["context_limit"]
-        _write_config_file(config_manager, config)
-        config_manager.remove_env_keys(["AGENT_LLM__DEFAULT_PROFILE", *_legacy_default_llm_env_keys(), *_llm_profile_env_keys(profile_name)])
-        _audit_config_update(repositories_loader(), loaded, "llm_preset", {"preset": payload.preset, "profile": profile_name})
-        return {"config_file": str(CONFIG_FILE_PATH), "preset": payload.preset, "llm": llm}
+    @router.post("/api/setup/local-model")
+    async def admin_use_local_model(request: Request, payload: AdminLocalModelRequest) -> dict[str, Any]:
+        """Use a model of the Ollama on this computer, downloading it first when it is not there.
+
+        Returns {"using": model} when it is in use now, or the download, which `GET` follows. A model that is not installed must be one of
+        those offered (llm/ollama.py): the console does not download whatever a request names.
+        """
+        loaded = require_admin(request)
+        found = await run_in_threadpool(ollama.look)
+        if found.address is None and await ollama.start():
+            found = await run_in_threadpool(ollama.look)
+        if found.address is None:
+            raise HTTPException(status_code=409, detail="Ollama is not running on this computer. Install it from ollama.com, or start it.")
+
+        address = found.address
+
+        def use(model: str) -> None:
+            config = _read_config_file(config_manager)
+            llm = config.setdefault("llm", {})
+            llm["default_profile"] = PROFILE_NAME
+            llm.setdefault("profiles", {})[PROFILE_NAME] = ollama.profile(model, address)
+            _write_config_file(config_manager, config)
+            config_manager.remove_env_keys(
+                ["AGENT_LLM__DEFAULT_PROFILE", *_legacy_default_llm_env_keys(), *_llm_profile_env_keys(PROFILE_NAME)]
+            )
+            _audit_config_update(repositories_loader(), loaded, "llm_local_model", {"model": model, "profile": PROFILE_NAME})
+
+        if payload.model in found.models:
+            use(payload.model)
+            return {"using": payload.model, "download": None}
+        if payload.model not in {model.tag for model in ollama.OFFERED}:
+            raise HTTPException(status_code=400, detail=f"{payload.model} is not installed in Ollama, and is not a model YBM offers to download")
+
+        def chosen() -> Any:
+            llm = _read_config_file(config_manager).get("llm") or {}
+            return llm.get("default_profile"), (llm.get("profiles") or {}).get(llm.get("default_profile"))
+
+        before = chosen()
+
+        def finished(model: str) -> str:
+            # Minutes have passed. A model picked in the meantime is the newer decision and stays.
+            if chosen() != before:
+                return f"{model} is ready. You picked another model while it downloaded, so that one stays in use."
+            use(model)
+            return f"{model} is ready and in use."
+
+        try:
+            return {"using": None, "download": _download_view(_downloads.start(address, payload.model, finished))}
+        except ollama.Busy as busy:
+            raise HTTPException(status_code=409, detail=f"{busy} is being downloaded. Stop that first.") from None
+
+    @router.delete("/api/setup/local-model")
+    def admin_stop_local_model_download(request: Request) -> dict[str, Any]:
+        """Ask the download to end. It says `stopping` until it has; what was downloaded is kept by Ollama for the next try."""
+        require_admin(request)
+        return {"download": _download_view(_downloads.stop())}
 
     @router.post("/api/config/llm/roles")
     def admin_update_llm_roles(request: Request, payload: AdminLLMRolesRequest) -> dict[str, Any]:
@@ -3351,41 +3308,12 @@ def _provider_error(spec: "llm_catalog.ProviderSpec", exc: Exception) -> str:
 
 @lru_cache(maxsize=1)
 def _hardware_probe() -> "llm_hardware.Hardware":
-    """Probing shells out, so do it once per process rather than per preset."""
+    """Probing shells out, so do it once per process."""
     return llm_hardware.probe()
 
 
-def _in_container() -> bool:
-    """Whether this process is running inside the shipped container image.
-
-    The Dockerfile sets YBM_HEADLESS=1; /.dockerenv is the belt-and-braces
-    check for other container runtimes.
-    """
-    if os.environ.get("YBM_HEADLESS"):
-        return True
-    try:
-        return Path("/.dockerenv").exists()
-    except OSError:
-        return False
-
-
-def _presets_that_can_work() -> dict[str, dict[str, Any]]:
-    """Only offer presets that could actually serve a request here.
-
-    Inside a container, 127.0.0.1 is the container itself, so every loopback
-    preset is unreachable - offering them means the recommended choice is the
-    one that cannot work. Outside a container the reverse is true: the
-    host-gateway preset is meaningless and just looks like a duplicate of the
-    loopback one with confusing wording. Which environment we are in is
-    something we can actually check, so it should not be a question put to the
-    user.
-    """
-    containerised = _in_container()
-    return {
-        key: preset
-        for key, preset in LLM_PRESETS.items()
-        if key.endswith("_container") == containerised
-    }
+def _download_view(download: ollama.Download | None) -> dict[str, Any] | None:
+    return None if download is None else asdict(download)
 
 
 def _web_inbound_message(text: str) -> Any:

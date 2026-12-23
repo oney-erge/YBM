@@ -19,10 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from agent_control.abilities.model import NEED_APPROVAL, Ability, AbilityKind, AbilityState
 from agent_control.config import AppSettings
+from agent_control.llm import ollama
 
 #: A recipe at or above this size is always put to the user, whatever the model decides: a download that big is not a small thing to do
 #: without being asked. Below it, whether to ask is the model's judgment (`ask_first`).
@@ -104,11 +103,7 @@ def _video_ready(settings: AppSettings) -> bool:
 
 def _ollama_has(prefix: str) -> bool:
     """Whether Ollama, if it is running, has a model with this name. Asked over HTTP: the command line starts Ollama as a side effect."""
-    try:
-        reply = httpx.get("http://127.0.0.1:11434/api/tags", timeout=1.5)
-        return any(str(model.get("name", "")).startswith(prefix) for model in reply.json().get("models", []))
-    except (httpx.HTTPError, ValueError):
-        return False
+    return any(model.startswith(prefix) for model in ollama.look(timeout=1.5).models)
 
 
 def _vision_ready(settings: AppSettings) -> bool:

@@ -14,9 +14,6 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
-import subprocess
-import sys
-import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Protocol
@@ -26,6 +23,7 @@ import httpx
 import structlog
 
 from agent_control.config import AppSettings, LLMProfileConfig
+from agent_control.llm.ollama import start as _start_ollama
 from agent_control.llm.providers import OpenAICompatibleProvider
 from agent_control.schemas import Capability, ToolCallRequest, ToolCallResult, ToolResultStatus
 from agent_control.tools.contracts import ImageDescribeInput, ImageDescribeOutput
@@ -47,7 +45,6 @@ SYSTEM_PROMPT = (
 DEFAULT_QUESTION = "Describe this picture and quote any text that is in it."
 #: How long the first call may take: the model has to be loaded from disk, and the main model may be using the GPU.
 VISION_TIMEOUT_SECONDS = 240
-OLLAMA_START_WAIT_SECONDS = 25.0
 
 Listing = Callable[[str], Awaitable[list[dict[str, Any]]]]
 
@@ -257,28 +254,6 @@ class ImageDescribeAdapter:
 def _reason(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     return text[:240] or type(exc).__name__
-
-
-async def _start_ollama() -> bool:
-    """Start `ollama serve` detached, when it is installed and not running, and wait until it answers. True if it came up."""
-    executable = shutil.which("ollama") or str(Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe")
-    if not Path(executable).exists():
-        return False
-    flags = (subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS) if sys.platform == "win32" else 0  # type: ignore[attr-defined]
-    try:
-        subprocess.Popen([executable, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)  # noqa: S603
-    except OSError:
-        return False
-    deadline = time.monotonic() + OLLAMA_START_WAIT_SECONDS
-    async with httpx.AsyncClient(timeout=2) as client:
-        while time.monotonic() < deadline:
-            try:
-                if (await client.get("http://127.0.0.1:11434/api/tags")).status_code == 200:
-                    return True
-            except httpx.HTTPError:
-                pass
-            await asyncio.sleep(1)
-    return False
 
 
 def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -> None:

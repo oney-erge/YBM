@@ -1,6 +1,6 @@
-"""Hardware probing and preset fit.
+"""Hardware probing.
 
-These exist because the preset labels used to say "runs on this machine"
+These exist because the wizard used to say a model "runs on this machine"
 without anyone having looked at the machine.
 """
 
@@ -30,7 +30,7 @@ def test_container_refuses_to_report_the_hosts_hardware(monkeypatch) -> None:
 
 def test_undetectable_hardware_says_so_rather_than_guessing(monkeypatch) -> None:
     monkeypatch.delenv("YBM_HEADLESS", raising=False)
-    monkeypatch.setattr(hw, "_in_container", lambda: False)
+    monkeypatch.setattr(hw, "in_container", lambda: False)
     monkeypatch.setattr(hw, "_nvidia_gpu", lambda: None)
     monkeypatch.setattr(hw, "_system_ram_gb", lambda: None)
     probe = hw.probe()
@@ -39,8 +39,9 @@ def test_undetectable_hardware_says_so_rather_than_guessing(monkeypatch) -> None
 
 
 def test_no_gpu_is_reported_as_slow_not_as_impossible(monkeypatch) -> None:
-    monkeypatch.setattr(hw, "_in_container", lambda: False)
+    monkeypatch.setattr(hw, "in_container", lambda: False)
     monkeypatch.setattr(hw, "_nvidia_gpu", lambda: None)
+    monkeypatch.setattr(hw, "_apple_gpu", lambda ram_gb: None)  # the Mac that runs this test has one
     monkeypatch.setattr(hw, "_system_ram_gb", lambda: 32.0)
     probe = hw.probe()
     assert probe.detected is True
@@ -49,7 +50,7 @@ def test_no_gpu_is_reported_as_slow_not_as_impossible(monkeypatch) -> None:
 
 
 def test_a_detected_gpu_is_reported_with_its_vram(monkeypatch) -> None:
-    monkeypatch.setattr(hw, "_in_container", lambda: False)
+    monkeypatch.setattr(hw, "in_container", lambda: False)
     monkeypatch.setattr(hw, "_nvidia_gpu", lambda: ("NVIDIA GeForce RTX 3080 Laptop GPU", 8.0))
     monkeypatch.setattr(hw, "_system_ram_gb", lambda: 32.0)
     probe = hw.probe()
@@ -58,34 +59,21 @@ def test_a_detected_gpu_is_reported_with_its_vram(monkeypatch) -> None:
     assert "3080" in (probe.gpu_name or "")
 
 
-def test_a_model_that_does_not_fit_says_so_with_both_numbers() -> None:
-    machine = hw.Hardware(detected=True, gpu_name="RTX 3080", vram_gb=8.0)
-    verdict = hw.fit("localdeploy_gemma3_12b", machine)
-    assert verdict["status"] == "too_big"
-    assert "10" in verdict["reason"] and "8" in verdict["reason"]
+def test_an_apple_silicon_mac_has_graphics_memory_to_offer(monkeypatch) -> None:
+    """Its graphics share the computer's memory. Asking only for an NVIDIA card told every Mac that a local model would be slow."""
+    monkeypatch.setattr(hw, "in_container", lambda: False)
+    monkeypatch.setattr(hw, "_nvidia_gpu", lambda: None)
+    monkeypatch.setattr(hw, "_system_ram_gb", lambda: 18.0)
+    monkeypatch.setattr(hw.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(hw.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(hw, "_run", lambda command, timeout=6: "Apple M3 Pro\n")
+    probe = hw.probe()
+    assert (probe.gpu_name, probe.vram_gb, probe.notes) == ("Apple M3 Pro", 12.0, [])
 
 
-def test_a_model_that_fits_is_marked_as_fitting() -> None:
-    machine = hw.Hardware(detected=True, gpu_name="RTX 3080", vram_gb=8.0)
-    assert hw.fit("localdeploy_qwen3vl_8b", machine)["status"] == "fits"
-
-
-def test_unknown_hardware_yields_no_claim_either_way() -> None:
-    """A choice with no verdict attached is correct; an unearned
-    recommendation is not."""
-    machine = hw.Hardware(detected=False, reason="no idea")
-    verdict = hw.fit("localdeploy_qwen3vl_8b", machine)
-    assert verdict["status"] == "unknown"
-    assert verdict["reason"] is None
-
-
-def test_every_local_preset_has_a_vram_estimate() -> None:
-    """A preset with no estimate silently degrades to "unknown", which reads as
-    a missing recommendation rather than a missing table entry."""
-    from agent_control.admin import LLM_PRESETS
-
-    for key in LLM_PRESETS:
-        assert key in hw.PRESET_VRAM_GB, f"{key} has no VRAM estimate"
+def test_the_memory_of_this_computer_is_found_on_every_system() -> None:
+    """On Windows it was asked of `wmic`, which Windows 11 no longer has."""
+    assert (hw._system_ram_gb() or 0) > 0.5
 
 
 # -- LocalDeploy is preferred when it is running -----------------------------
@@ -140,23 +128,13 @@ def test_an_unsuccessful_localdeploy_response_is_not_trusted() -> None:
 def test_probe_prefers_localdeploy_over_local_detection(monkeypatch) -> None:
     monkeypatch.setattr(hw, "probe_localdeploy", lambda timeout=2.5: hw.Hardware(detected=True, gpu_name="from-ld", vram_gb=5.6))
     # Local detection would say something different; it must not be consulted.
-    monkeypatch.setattr(hw, "_in_container", lambda: True)
+    monkeypatch.setattr(hw, "in_container", lambda: True)
     assert hw.probe().gpu_name == "from-ld"
 
 
 def test_probe_falls_back_when_localdeploy_is_not_running(monkeypatch) -> None:
     monkeypatch.setattr(hw, "probe_localdeploy", lambda timeout=2.5: None)
-    monkeypatch.setattr(hw, "_in_container", lambda: False)
+    monkeypatch.setattr(hw, "in_container", lambda: False)
     monkeypatch.setattr(hw, "_nvidia_gpu", lambda: ("RTX 3080", 8.0))
     monkeypatch.setattr(hw, "_system_ram_gb", lambda: 32.0)
     assert hw.probe().vram_gb == 8.0
-
-
-def test_a_free_vram_gpu_that_cannot_fit_a_model_is_reported_honestly() -> None:
-    """5.6 GB free against a 7 GB model: exactly the case the old label got
-    wrong by claiming it 'runs on this machine'."""
-    machine = hw._from_localdeploy(_REAL_PAYLOAD)
-    assert machine is not None
-    verdict = hw.fit("localdeploy_qwen3vl_8b", machine)
-    assert verdict["status"] == "too_big"
-    assert "5.6" in verdict["reason"]
