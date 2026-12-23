@@ -144,7 +144,6 @@ _EFFECT_BY_TOOL_OPERATION: dict[tuple[str, str], EffectKind] = {
     ("workspace.manage", "write_files"): "modified",
     ("workspace.manage", "materialize_static_app"): "created",
     ("workspace.manage", "launch_static"): "command_executed",
-    ("workspace.manage", "web_app_preview"): "read",
 }
 
 # Tools whose input has no `operation` field at all - confirmed against

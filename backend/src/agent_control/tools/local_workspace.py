@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-import json
 import os
 from pathlib import Path
 import re
@@ -20,8 +19,6 @@ from agent_control.tools.contracts import (
     WorkspaceMaterializeStaticAppOutput,
     WorkspacePrepareInput,
     WorkspacePrepareOutput,
-    WorkspaceWebAppPreviewInput,
-    WorkspaceWebAppPreviewOutput,
     WorkspaceWriteFilesInput,
     WorkspaceWriteFilesOutput,
 )
@@ -40,7 +37,7 @@ class LocalWorkspaceAdapter:
         if not self.config.enabled:
             return failed_result(request, "workspace adapter is disabled")
 
-        operation = str(request.input.get("operation") or _default_operation(request.tool_name))
+        operation = str(request.input.get("operation") or "prepare")
         try:
             if operation == "prepare":
                 output = self._prepare(request)
@@ -50,8 +47,6 @@ class LocalWorkspaceAdapter:
                 output = self._materialize_static_app(request)
             elif operation == "launch_static":
                 output = self._launch_static(request)
-            elif operation == "web_app_preview":
-                output = self._web_app_preview(request)
             else:
                 return failed_result(request, f"unsupported workspace operation: {operation}")
         except Exception as exc:
@@ -104,13 +99,12 @@ class LocalWorkspaceAdapter:
         prepared = self._prepare(request)
         workspace_dir = Path(prepared["workspace_dir"])
         objective = str(request.input.get("objective") or request.input.get("prompt") or "").strip()
-        index_file = workspace_dir / "index.html"
-        fallback_files: list[str] = []
-        if bool(request.input.get("ensure_index", True)) and not index_file.exists():
-            title = _title_from_objective(objective)
-            index_file.write_text(_web_app_html(request.task_id, title, objective), encoding="utf-8")
-            fallback_files.append(str(index_file))
-        fallback_files.extend(_ensure_referenced_local_assets(workspace_dir, objective))
+        if not (workspace_dir / "index.html").exists():
+            elsewhere = _pages_not_served(workspace_dir)
+            raise ValueError(
+                "there is no index.html in the top folder of the workspace, and that is the page the server shows"
+                + (f" (there is a page at {elsewhere[0]}). Write it again with the path index.html and no folder in it" if elsewhere else ". Write it first with write_files")
+            )
         port = _free_port(self.config.web_host, int(request.input.get("web_port_start") or self.config.web_port_start))
         url = f"http://{self.config.web_host}:{port}/"
         process = _start_static_server(workspace_dir, self.config.web_host, port)
@@ -120,8 +114,8 @@ class LocalWorkspaceAdapter:
             "workspace_dir": str(workspace_dir),
             "url": url,
             "server_pid": process.pid,
-            "files": sorted(set([*prepared.get("files", []), *_workspace_preview_files(workspace_dir), *fallback_files])),
-            "changed_paths": fallback_files,
+            "files": sorted(set([*prepared.get("files", []), *_workspace_preview_files(workspace_dir)])),
+            "changed_paths": [],
         }
         # Read the page back: the model's own report of what it built is the weakest evidence there is.
         html = fetch_page(url)
@@ -129,100 +123,44 @@ class LocalWorkspaceAdapter:
             page = inspect_html(html)
             launched["page_controls"] = page.as_dict()
             launched["page_check"] = describe(page, unmet_items(objective, page))
-            if not page.controls and not page.buttons:
-                elsewhere = _pages_not_served(workspace_dir)
-                if elsewhere:
-                    launched["page_check"] += (
-                        f" The workspace has a page at {elsewhere[0]}, but the server only serves index.html in the top folder of the "
-                        "workspace, so that is not what is shown. Write the page again with the path index.html and no folder in it."
-                    )
+            if missing := _missing_assets(workspace_dir, html):
+                launched["page_check"] += f" The page asks for {', '.join(missing)}, and there is no such file: write it, or take it out of the page."
         return launched
 
     def _materialize_static_app(self, request: ToolCallRequest) -> dict[str, Any]:
         prepared = self._prepare(request)
         workspace_dir = Path(prepared["workspace_dir"])
         overwrite = bool(request.input.get("overwrite", False))
-        allow_fallback_template = bool(request.input.get("allow_fallback_template", True))
         require_index = bool(request.input.get("require_index", False))
         source_text = str(request.input.get("source_text") or request.input.get("assistant_output") or "").strip()
-        objective = str(request.input.get("objective") or request.input.get("prompt") or "").strip()
 
         parsed_files = _extract_files_from_text(source_text)
         existing_index = workspace_dir / "index.html"
         if existing_index.exists() and not overwrite:
-            fallback_files = _ensure_referenced_local_assets(workspace_dir, objective)
             return {
                 "workspace_dir": str(workspace_dir),
-                "files": sorted(set([*prepared.get("files", []), str(existing_index), *fallback_files])),
-                "changed_paths": fallback_files,
+                "files": sorted(set([*prepared.get("files", []), str(existing_index)])),
+                "changed_paths": [],
                 "materialized_from": "existing_files",
             }
 
+        if not parsed_files:
+            raise ValueError("assistant output did not include materializable static app files")
+        if require_index and not _has_index_html(parsed_files):
+            raise ValueError("assistant output did not include an index.html file")
         files = []
-        if parsed_files:
-            if require_index and not _has_index_html(parsed_files):
-                raise ValueError("assistant output did not include an index.html file")
-            for relative_path, content in parsed_files.items():
-                target = _safe_child_path(workspace_dir, relative_path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists() and not overwrite:
-                    files.append(str(target))
-                    continue
+        for relative_path, content in parsed_files.items():
+            target = _safe_child_path(workspace_dir, relative_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists() or overwrite:
                 target.write_text(content, encoding="utf-8")
-                files.append(str(target))
-            materialized_from = "assistant_output"
-            files.extend(_ensure_referenced_local_assets(workspace_dir, objective))
-        else:
-            if not allow_fallback_template:
-                raise ValueError("assistant output did not include materializable static app files")
-            title = _title_from_objective(objective)
-            target = workspace_dir / "index.html"
-            target.write_text(_web_app_html(request.task_id, title, objective), encoding="utf-8")
             files.append(str(target))
-            materialized_from = "fallback_template"
-            files.extend(_ensure_referenced_local_assets(workspace_dir, objective))
-
-        readme = workspace_dir / "README.md"
-        if not readme.exists() or overwrite:
-            readme.write_text(_web_app_readme(_title_from_objective(objective), request.task_id, objective), encoding="utf-8")
-            files.append(str(readme))
-
         return {
             "workspace_dir": str(workspace_dir),
             "files": sorted(set([*prepared.get("files", []), *files])),
             "changed_paths": sorted(set(files)),
-            "materialized_from": materialized_from,
+            "materialized_from": "assistant_output",
         }
-
-    def _web_app_preview(self, request: ToolCallRequest) -> dict[str, Any]:
-        objective = str(request.input.get("objective") or request.input.get("prompt") or "").strip()
-        title = _title_from_objective(objective)
-        write_output = self._write_files(
-            request.model_copy(
-                update={
-                    "input": {
-                        **request.input,
-                        "objective": objective,
-                        "files": [
-                            {"path": "index.html", "content": _web_app_html(request.task_id, title, objective)},
-                            {"path": "README.md", "content": _web_app_readme(title, request.task_id, objective)},
-                        ],
-                    }
-                }
-            )
-        )
-        launch_output = self._launch_static(request)
-        return {
-            **launch_output,
-            "workspace_dir": write_output["workspace_dir"],
-            "files": sorted(set([*write_output.get("files", []), *launch_output.get("files", [])])),
-            "changed_paths": sorted(
-                set([*write_output.get("changed_paths", []), *launch_output.get("changed_paths", [])])
-            ),
-        }
-
-
-LocalWorkspaceWebAppAdapter = LocalWorkspaceAdapter
 
 
 def workspace_dir_for_task(root_dir: str, task_id: str) -> Path:
@@ -231,12 +169,6 @@ def workspace_dir_for_task(root_dir: str, task_id: str) -> Path:
     if root != workspace and root not in workspace.parents:
         raise ValueError("workspace path escaped configured root")
     return workspace
-
-
-def _default_operation(tool_name: str) -> str:
-    if tool_name == "workspace.web_app":
-        return "web_app_preview"
-    return "prepare"
 
 
 def _safe_child_path(workspace_dir: Path, relative_path: str) -> Path:
@@ -346,29 +278,9 @@ def _has_index_html(files: dict[str, str]) -> bool:
     return any(path.replace("\\", "/").lower().endswith("index.html") for path in files)
 
 
-def _ensure_referenced_local_assets(workspace_dir: Path, objective: str) -> list[str]:
-    index_file = workspace_dir / "index.html"
-    if not index_file.exists():
-        return []
-    html = index_file.read_text(encoding="utf-8", errors="replace")
-    created: list[str] = []
-    for reference in sorted(_local_asset_references(html)):
-        try:
-            target = _safe_child_path(workspace_dir, reference)
-        except ValueError:
-            continue
-        if target.exists():
-            continue
-        if target.suffix.lower() == ".js":
-            content = _default_script(objective)
-        elif target.suffix.lower() == ".css":
-            content = _default_stylesheet(objective)
-        else:
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        created.append(str(target))
-    return created
+def _missing_assets(workspace_dir: Path, html: str) -> list[str]:
+    """The scripts and style sheets a page asks for that are not there."""
+    return sorted(reference for reference in _local_asset_references(html) if not (workspace_dir / reference).is_file())
 
 
 def _local_asset_references(html: str) -> set[str]:
@@ -397,88 +309,6 @@ def _workspace_preview_files(workspace_dir: Path) -> list[str]:
     return files
 
 
-def _default_script(objective: str) -> str:
-    return f"""document.addEventListener("DOMContentLoaded", () => {{
-  const themeToggle = document.getElementById("themeToggle");
-  if (themeToggle) {{
-    themeToggle.addEventListener("click", () => {{
-      document.documentElement.classList.toggle("light");
-    }});
-  }}
-
-  const factText = document.getElementById("factText");
-  const factButton = document.getElementById("factBtn");
-  const facts = [
-    "Primates use social learning to solve problems and adapt to new environments.",
-    "Many monkey species live in complex groups with distinct calls and roles.",
-    "Conservation work protects habitats that support entire ecosystems."
-  ];
-  if (factText && factButton) {{
-    factButton.addEventListener("click", () => {{
-      factText.textContent = facts[Math.floor(Math.random() * facts.length)];
-    }});
-  }}
-
-  const modal = document.getElementById("modal");
-  const modalImg = document.getElementById("modalImg");
-  const modalClose = document.getElementById("modalClose");
-  document.querySelectorAll("[data-full]").forEach((item) => {{
-    item.addEventListener("click", (event) => {{
-      event.preventDefault();
-      if (!modal || !modalImg) return;
-      modalImg.src = item.getAttribute("data-full") || "";
-      modal.classList.add("open");
-      modal.setAttribute("aria-hidden", "false");
-    }});
-  }});
-  if (modalClose && modal) {{
-    modalClose.addEventListener("click", () => {{
-      modal.classList.remove("open");
-      modal.setAttribute("aria-hidden", "true");
-    }});
-  }}
-
-  console.info("Local preview ready", {{"objective": {_js_string(objective)}}});
-}});
-"""
-
-
-def _default_stylesheet(objective: str) -> str:
-    title = _title_from_objective(objective)
-    return f"""body {{
-  margin: 0;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: #f7f8fb;
-  color: #1f2328;
-}}
-main {{
-  width: min(960px, calc(100vw - 32px));
-  margin: 48px auto;
-}}
-h1::after {{
-  content: " - {title}";
-  color: #667085;
-  font-size: 0.45em;
-}}
-a {{
-  color: #0a7f5a;
-}}
-"""
-
-
-def _js_string(value: str) -> str:
-    return json.dumps(value)
-
-
-def _title_from_objective(objective: str) -> str:
-    lowered = objective.lower()
-    if "hello" in lowered and "world" in lowered:
-        return "Hello World"
-    if "web app" in lowered:
-        return "Local Web App"
-    return "Generated Web App"
-
-
 def _task_markdown(task_id: str, objective: str) -> str:
     return f"""# Task Workspace
 
@@ -492,102 +322,6 @@ Objective:
 
 Generated at: {datetime.now().isoformat(timespec="seconds")}
 """
-
-
-def _web_app_html(task_id: str, title: str, objective: str) -> str:
-    created_at = datetime.now().isoformat(timespec="seconds")
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{_html(title)}</title>
-  <style>
-    :root {{
-      color-scheme: light dark;
-      --bg: #f7f8fb;
-      --panel: #ffffff;
-      --text: #1f2328;
-      --muted: #57606a;
-      --accent: #0a7f5a;
-      --border: #d8dee4;
-    }}
-    @media (prefers-color-scheme: dark) {{
-      :root {{
-        --bg: #0d1117;
-        --panel: #161b22;
-        --text: #e6edf3;
-        --muted: #8b949e;
-        --accent: #3fb950;
-        --border: #30363d;
-      }}
-    }}
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: var(--bg);
-      color: var(--text);
-      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    }}
-    main {{
-      width: min(760px, calc(100vw - 32px));
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--panel);
-      padding: 32px;
-    }}
-    h1 {{ margin: 0 0 10px; font-size: clamp(32px, 6vw, 56px); line-height: 1.05; }}
-    p {{ margin: 0 0 18px; color: var(--muted); font-size: 18px; }}
-    dl {{ display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 24px 0 0; }}
-    dt {{ color: var(--muted); }}
-    dd {{ margin: 0; overflow-wrap: anywhere; }}
-  </style>
-</head>
-<body>
-  <main>
-    <h1>{_html(title)}</h1>
-    <p>This preview was generated from your Telegram task and is running locally.</p>
-    <dl>
-      <dt>Task</dt><dd>{_html(task_id)}</dd>
-      <dt>Objective</dt><dd>{_html(objective or "Create a local web app preview.")}</dd>
-      <dt>Created</dt><dd>{_html(created_at)}</dd>
-    </dl>
-  </main>
-</body>
-</html>
-"""
-
-
-def _web_app_readme(title: str, task_id: str, objective: str) -> str:
-    return f"""# {title}
-
-Task: `{task_id}`
-
-Objective:
-
-```text
-{objective or "Create a local web app preview."}
-```
-
-Run locally from this directory:
-
-```powershell
-python -m http.server
-```
-"""
-
-
-def _html(value: str) -> str:
-    return (
-        value.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&#39;")
-    )
 
 
 def _free_port(host: str, start: int) -> int:
@@ -684,26 +418,22 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             capability=Capability.FILESYSTEM_WRITE,
             enabled=enabled,
             description=f"manage task workspaces under {settings.adapters.workspace.root_dir}",
-            operations=("prepare", "write_files", "materialize_static_app", "launch_static", "web_app_preview"),
+            operations=("prepare", "write_files", "materialize_static_app", "launch_static"),
             operation_schemas={
                 "prepare": WorkspacePrepareInput,
                 "write_files": WorkspaceWriteFilesInput,
                 "materialize_static_app": WorkspaceMaterializeStaticAppInput,
                 "launch_static": WorkspaceLaunchStaticInput,
-                "web_app_preview": WorkspaceWebAppPreviewInput,
             },
             operation_output_schemas={
                 "prepare": WorkspacePrepareOutput,
                 "write_files": WorkspaceWriteFilesOutput,
                 "materialize_static_app": WorkspaceMaterializeStaticAppOutput,
                 "launch_static": WorkspaceLaunchStaticOutput,
-                "web_app_preview": WorkspaceWebAppPreviewOutput,
             },
             default_operation="prepare",
             verify=_verify_local_workspace,
         )
     )
     if settings.adapters.workspace.enabled:
-        workspace = LocalWorkspaceAdapter(settings.adapters.workspace)
-        adapters["workspace.manage"] = workspace
-        adapters["workspace.web_app"] = workspace
+        adapters["workspace.manage"] = LocalWorkspaceAdapter(settings.adapters.workspace)

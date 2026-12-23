@@ -400,11 +400,10 @@ class CodeInterpreterAdapter:
         objective = str(request.input["objective"]).strip()
         workspace = self._workspace(request)
         context_text = str(request.input.get("context") or "No extra context.")
-        generation_repaired = False
-        regenerated_from_failure = False
+        written_again = False
 
-        async def _generate(previous_attempt: str) -> "GeneratedPythonScript":
-            return await self.provider.generate_structured(
+        async def _write(previous_attempt: str) -> tuple[GeneratedPythonScript, ToolCallRequest]:
+            script = await self.provider.generate_structured(
                 prompt_text("base/code_interpreter_system.md"),
                 render_prompt(
                     "tasks/code_interpreter_user.md",
@@ -416,80 +415,31 @@ class CodeInterpreterAdapter:
                 GeneratedPythonScript,
                 grammar=False,  # the script is the one field that cannot have a size (docs/DESIGN.md, D6-2)
             )
+            script = script.model_copy(update={"code": _clean_generated_code(script.code)})
+            return script, request.model_copy(update={"input": {**request.input, "code": script.code}})
 
+        # A program that fails is written once more with what it said. When that fails too, the call fails with its error: nothing is made in its place.
+        generated, run = await _write("")
         try:
-            generated = await _generate("")
-            generated = generated.model_copy(update={"code": _clean_generated_code(generated.code)})
-        except Exception:
-            fallback = _fallback_generated_script(objective)
-            if fallback is None:
-                raise
-            generated = fallback
-            generation_repaired = True
-
-        updated = request.model_copy(update={"input": {**request.input, "code": generated.code}})
-        try:
-            output = await self._run_python(updated, generated=True)
+            output = await self._run_python(run, generated=True)
         except (SyntaxError, ValueError) as exc:
-            # Syntax errors mean the LLM produced invalid Python. Regenerate
-            # with the offending code + the parser error. If the retry still
-            # raises (e.g. the LLM produced the same broken code, or
-            # regeneration itself failed), fall back to the static template.
-            regenerated_from_failure = True
-            output = None
-            try:
-                retry_gen = await _generate(_previous_attempt_block(generated.code, str(exc), kind="parse_error"))
-                retry_generated = retry_gen.model_copy(update={"code": _clean_generated_code(retry_gen.code)})
-                retry_updated = request.model_copy(update={"input": {**request.input, "code": retry_generated.code}})
-                try:
-                    output = await self._run_python(retry_updated, generated=True)
-                    generated = retry_generated
-                    updated = retry_updated
-                except (SyntaxError, ValueError):
-                    output = None
-            except Exception:
-                output = None
-            if output is None:
-                fallback = _fallback_generated_script(objective)
-                if fallback is None:
-                    raise exc
-                generation_repaired = True
-                generated = fallback
-                updated = request.model_copy(update={"input": {**request.input, "code": generated.code}})
-                output = await self._run_python(updated, generated=True)
+            written_again = True
+            generated, run = await _write(_previous_attempt_block(generated.code, str(exc), kind="parse_error"))
+            output = await self._run_python(run, generated=True)
 
         if int(output.get("returncode") or 0) != 0:
-            # Runtime crash. Show the LLM what its code produced and ask it to
-            # take a different approach (different libraries, different
-            # algorithm, defensive defaults). This is the key fix for the
-            # "LLM regenerates the same broken script" failure class.
-            regenerated_from_failure = True
-            previous_block = _previous_attempt_block(
-                generated.code,
-                f"{output.get('stderr','')}\nstdout: {output.get('stdout','')}",
-                kind="runtime_error",
-            )
+            written_again = True
+            why = f"{output.get('stderr','')}\nstdout: {output.get('stdout','')}"
             try:
-                retry_gen = await _generate(previous_block)
-                generated = retry_gen.model_copy(update={"code": _clean_generated_code(retry_gen.code)})
-                updated = request.model_copy(update={"input": {**request.input, "code": generated.code}})
-                output = await self._run_python(updated, generated=True)
+                second, run = await _write(_previous_attempt_block(generated.code, why, kind="runtime_error"))
+                output = await self._run_python(run, generated=True)
+                generated = second
             except Exception:
-                # If the LLM regen call itself fails (provider error, schema
-                # validation, etc.), fall back to the static template as a
-                # final attempt - same as before.
-                fallback = _fallback_generated_script(objective)
-                if fallback is not None and fallback.code != generated.code:
-                    generation_repaired = True
-                    generated = fallback
-                    updated = request.model_copy(update={"input": {**request.input, "code": generated.code}})
-                    output = await self._run_python(updated, generated=True)
+                logger.info("a program that failed could not be written again; the task is told how the first one failed", exc_info=True)
 
         output["generation_summary"] = generated.summary
         output["expected_files"] = generated.expected_files
-        if generation_repaired:
-            output["generation_repaired"] = True
-        if regenerated_from_failure:
+        if written_again:
             output["regenerated_from_failure"] = True
         return output
 
@@ -1169,118 +1119,6 @@ def _clean_generated_code(code: str) -> str:
         except Exception:
             logger.debug("unicode_escape decode failed; leaving text unchanged", exc_info=True)
     return text
-
-
-def _fallback_generated_script(objective: str) -> GeneratedPythonScript | None:
-    output_name = _output_name_from_objective(objective)
-    if output_name is None:
-        return None
-    suffix = Path(output_name).suffix.lower()
-    if suffix == ".xlsx":
-        return _fallback_excel_script(output_name, objective)
-    if suffix not in {".md", ".txt", ".json", ".csv"}:
-        return None
-    content = _fallback_content(objective, output_name)
-    code = (
-        "from pathlib import Path\n"
-        f"output = Path({output_name!r})\n"
-        f"output.write_text({content!r}, encoding='utf-8')\n"
-        "print(f'created {output}')\n"
-    )
-    return GeneratedPythonScript(
-        summary=f"Create {output_name} with a deterministic fallback script.",
-        code=code,
-        expected_files=[output_name],
-    )
-
-
-def _output_name_from_objective(objective: str) -> str | None:
-    match = re.search(r"\b(?:named|called|file)\s+([A-Za-z0-9_.-]+\.(?:md|txt|json|csv|xlsx))\b", objective, flags=re.IGNORECASE)
-    if match:
-        return _safe_output_name(match.group(1))
-    match = re.search(r"\b([A-Za-z0-9_.-]+\.(?:md|txt|json|csv|xlsx))\b", objective, flags=re.IGNORECASE)
-    if match:
-        return _safe_output_name(match.group(1))
-    if re.search(r"\b(excel|xlsx|spreadsheet|workbook)\b", objective, flags=re.IGNORECASE):
-        return "workbook.xlsx"
-    return None
-
-
-def _safe_output_name(value: str) -> str | None:
-    name = Path(value.replace("\\", "/")).name.strip()
-    if not name or name in {".", ".."}:
-        return None
-    if ".." in Path(name).parts:
-        return None
-    return name
-
-
-def _fallback_content(objective: str, output_name: str) -> str:
-    suffix = Path(output_name).suffix.lower()
-    notes = _notes_from_objective(objective)
-    if suffix == ".md":
-        title = Path(output_name).stem.replace("-", " ").replace("_", " ").title()
-        bullets = "\n".join(f"- {item}" for item in notes) if notes else f"- Generated from request: {objective}"
-        return f"# {title}\n\n{bullets}\n"
-    if suffix == ".json":
-        import json
-
-        return json.dumps({"source": objective, "items": notes}, indent=2) + "\n"
-    if suffix == ".csv":
-        rows = ["item"] + [item.replace(",", " ") for item in notes]
-        return "\n".join(rows) + "\n"
-    return "\n".join(notes or [objective]) + "\n"
-
-
-def _fallback_excel_script(output_name: str, objective: str) -> GeneratedPythonScript:
-    rows = [["Item", "Value"], ["alpha", "2"], ["beta", "4"], ["gamma", "6"]]
-    if "hello" in objective.lower():
-        rows = [["Message"], ["Hello from the generated workbook"]]
-    code = f"""
-from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED
-from xml.sax.saxutils import escape
-import re
-
-output = Path({output_name!r})
-rows = {rows!r}
-
-def sheet_xml(rows):
-    xml_rows = []
-    for row_index, row in enumerate(rows, 1):
-        cells = []
-        for col_index, value in enumerate(row, 1):
-            col = chr(64 + col_index)
-            text = escape(str(value))
-            cells.append(f'<c r="{{col}}{{row_index}}" t="inlineStr"><is><t>{{text}}</t></is></c>')
-        xml_rows.append(f'<row r="{{row_index}}">' + ''.join(cells) + '</row>')
-    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + ''.join(xml_rows) + '</sheetData></worksheet>'
-
-with ZipFile(output, "w", ZIP_DEFLATED) as workbook:
-    workbook.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
-    workbook.writestr("_rels/.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-    workbook.writestr("xl/workbook.xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>')
-    workbook.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
-    workbook.writestr("xl/worksheets/sheet1.xml", sheet_xml(rows))
-
-with ZipFile(output) as workbook:
-    xml = workbook.read("xl/worksheets/sheet1.xml").decode("utf-8")
-loaded_values = re.findall(r"<t>(.*?)</t>", xml)
-print(f"created and loaded {{output}}")
-print("values: " + ", ".join(loaded_values))
-"""
-    return GeneratedPythonScript(
-        summary=f"Create and load {output_name} using only the Python standard library.",
-        code=_clean_generated_code(code),
-        expected_files=[output_name],
-    )
-
-
-def _notes_from_objective(objective: str) -> list[str]:
-    text = objective.split(":", 1)[1] if ":" in objective else objective
-    parts = re.split(r"[,;\n]+|\s+-\s+", text)
-    notes = [re.sub(r"\s+", " ", item).strip(" .") for item in parts]
-    return [item for item in notes if item][:20]
 
 
 def _execution_profile(request: ToolCallRequest, *, generated: bool) -> str:

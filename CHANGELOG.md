@@ -37,6 +37,7 @@ are in [docs/DESIGN.md](docs/DESIGN.md) and in its pull request. The long entrie
 
 ### Fixed
 
+- A program or a page that failed is said to have failed. Before, YBM could write a file of its own in its place (a workbook with example rows, a page with the request on it, a script with facts about monkeys) and report success.
 - A purchase could be approved from a card that showed only the model's own words. The card now says what the click lands on (S1).
 - Commands and scripts of the assistant no longer get your keys from the environment.
 - A backup is made by SQLite while YBM works, and is opened and checked before it is kept. One of seven real backups could not be opened.

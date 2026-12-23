@@ -10,30 +10,7 @@ import pytest
 from agent_control.config import AdapterFactoryConfig, WorkspaceAdapterConfig
 from agent_control.schemas import Capability, ToolCallRequest, ToolCallResult, ToolResultStatus
 from agent_control.tools.adapter_factory import AdapterFactoryAdapter
-from agent_control.tools.local_workspace import LocalWorkspaceAdapter, LocalWorkspaceWebAppAdapter, _verify_local_workspace
-
-@pytest.mark.asyncio
-async def test_local_workspace_web_app_creates_files_and_url(tmp_path) -> None:
-    adapter = LocalWorkspaceWebAppAdapter(
-        WorkspaceAdapterConfig(root_dir=str(tmp_path / "workspaces"), web_port_start=8890, open_browser=False)
-    )
-    request = ToolCallRequest(
-        task_id="task_test",
-        tool_name="workspace.web_app",
-        capability=Capability.FILESYSTEM_WRITE,
-        input={"objective": "Create a hello world web app and launch it"},
-        timeout_seconds=30,
-    )
-
-    result = await adapter.execute(request)
-
-    assert result.status == ToolResultStatus.SUCCEEDED
-    assert result.output["url"].startswith("http://127.0.0.1:")
-    workspace = tmp_path / "workspaces" / "task_test"
-    assert (workspace / "index.html").exists()
-    assert (workspace / "README.md").exists()
-
-    _stop_process(int(result.output["server_pid"]))
+from agent_control.tools.local_workspace import LocalWorkspaceAdapter, _verify_local_workspace
 
 @pytest.mark.asyncio
 async def test_local_workspace_prepare_and_write_files(tmp_path) -> None:
@@ -113,36 +90,46 @@ body { font-family: sans-serif; }
     assert "Ferret Studio" in (workspace / "index.html").read_text(encoding="utf-8")
     assert (workspace / "styles.css").exists()
 
+def _call(tmp_path, task_id: str, **payload):
+    adapter = LocalWorkspaceAdapter(WorkspaceAdapterConfig(root_dir=str(tmp_path / "workspaces"), web_port_start=8890, open_browser=False))
+    return adapter.execute(ToolCallRequest(
+        task_id=task_id, tool_name="workspace.manage", capability=Capability.FILESYSTEM_WRITE, input=payload, timeout_seconds=30,
+    ))
+
+
 @pytest.mark.asyncio
-async def test_local_workspace_materialize_creates_missing_local_assets(tmp_path) -> None:
-    adapter = LocalWorkspaceAdapter(
-        WorkspaceAdapterConfig(root_dir=str(tmp_path / "workspaces"), web_port_start=8890, open_browser=False)
-    )
-    request = ToolCallRequest(
-        task_id="task_missing_asset",
-        tool_name="workspace.manage",
-        capability=Capability.FILESYSTEM_WRITE,
-        input={
-            "operation": "materialize_static_app",
-            "objective": "Create a modern app about monkeys",
-            "source_text": """```html filename=index.html
-<!doctype html><html><head><link rel="stylesheet" href="styles.css"></head><body><h1>Monkeys</h1><script src="script.js"></script></body></html>
-```
-```css filename=styles.css
-body { font-family: sans-serif; }
-```""",
-            "allow_fallback_template": False,
-            "require_index": True,
-        },
-        timeout_seconds=30,
-    )
+async def test_a_page_that_is_not_there_is_not_made_up(tmp_path) -> None:
+    """A template with the request in it was shown as the app, and said to be running."""
+    result = await _call(tmp_path, "task_no_page", operation="launch_static", objective="Create a tip calculator")
 
-    result = await adapter.execute(request)
+    assert result.status == ToolResultStatus.FAILED
+    assert "no index.html" in result.error_message and "write_files" in result.error_message
+    assert not (tmp_path / "workspaces" / "task_no_page" / "index.html").exists()
 
-    workspace = tmp_path / "workspaces" / "task_missing_asset"
+
+@pytest.mark.asyncio
+async def test_a_page_in_another_folder_is_named(tmp_path) -> None:
+    await _call(tmp_path, "task_deep", operation="write_files", files=[{"path": "site/index.html", "content": "<h1>Tips</h1>"}])
+
+    result = await _call(tmp_path, "task_deep", operation="launch_static")
+
+    assert result.status == ToolResultStatus.FAILED
+    assert "site/index.html" in result.error_message
+
+
+@pytest.mark.asyncio
+async def test_a_script_that_is_missing_is_said_and_not_made_up(tmp_path) -> None:
+    """One with facts about monkeys was written in its place, for any page that asked for a script."""
+    page = '<link rel="stylesheet" href="styles.css"><h1>Tips</h1><button>Count</button><script src="script.js"></script>'
+    await _call(tmp_path, "task_asset", operation="write_files", files=[{"path": "index.html", "content": page}, {"path": "styles.css", "content": "h1 { color: teal; }"}])
+
+    result = await _call(tmp_path, "task_asset", operation="launch_static", objective="Create a tip calculator")
+
     assert result.status == ToolResultStatus.SUCCEEDED
-    assert (workspace / "script.js").exists()
-    assert str(workspace / "script.js") in result.output["files"]
+    _stop_process(int(result.output["server_pid"]))
+    assert "script.js" in result.output["page_check"] and "styles.css" not in result.output["page_check"]
+    assert not (tmp_path / "workspaces" / "task_asset" / "script.js").exists()
+
 
 @pytest.mark.asyncio
 async def test_local_workspace_launch_reports_existing_static_files(tmp_path) -> None:
@@ -157,7 +144,7 @@ async def test_local_workspace_launch_reports_existing_static_files(tmp_path) ->
         task_id="task_launch_files",
         tool_name="workspace.manage",
         capability=Capability.FILESYSTEM_WRITE,
-        input={"operation": "launch_static", "objective": "Launch app", "ensure_index": False},
+        input={"operation": "launch_static", "objective": "Launch app"},
         timeout_seconds=30,
     )
 
@@ -181,7 +168,6 @@ async def test_local_workspace_strict_materialize_rejects_missing_app_files(tmp_
             "operation": "materialize_static_app",
             "objective": "Create a modern duck app",
             "source_text": "I could not create files.",
-            "allow_fallback_template": False,
             "require_index": True,
         },
         timeout_seconds=30,
@@ -207,7 +193,6 @@ async def test_local_workspace_strict_materialize_requires_index(tmp_path) -> No
             "source_text": """```css filename=styles.css
 body { color: teal; }
 ```""",
-            "allow_fallback_template": False,
             "require_index": True,
         },
         timeout_seconds=30,
