@@ -42,9 +42,10 @@ A chat assistant answers in a window. YBM acts on this machine: it reads and cha
 
 ## How it asks before it acts
 
-- **High-impact tools start off.** File changes, the terminal, the browser, desktop control, installing packages, and Git pushes are each off until you turn them on. File access is limited to the folders you pick.
+- **High-impact tools start off.** File changes, the terminal, the browser, desktop control, and Git pushes are each off until you turn them on. File access is limited to the folders you pick. YBM can fetch a few add-ons on its own when a request needs one (a voice, speech recognition, ffmpeg, or a vision model), and it asks first for a large download or a program that has to be installed.
 - **Three levels of asking.** *Ask* checks with you before meaningful choices. *Balanced*, the default, chooses routine details and asks when a missing fact blocks the work. *Autonomous* does not ask, and grants routine approvals itself; each one is recorded as the assistant's own.
-- **Two things wait for you at every level.** Anything that spends your money (an order, a payment, a subscription, card details), and any operation with critical risk. For a purchase it prepares everything up to the payment page, then asks once, with the items, seller, total, the last four digits of the card, and the address.
+- **Spending money waits for you at every level.** This covers an order, a payment, a subscription, and card details. For a purchase it prepares everything up to the payment page, then asks once, with the items, seller, total, the last four digits of the card, and the address.
+- **Clicks in the browser and desktop control also wait, unless you give them Full access.** With Full access they run without asking. This is useful while you are away from the computer, and it is a risk on pages that you do not trust.
 - **An approval covers one operation.** It is bound to the exact request, it expires, and it is used once. The [threat model](docs/THREAT_MODEL.md) gives the details.
 - **A receipt for every task.** It lists what the task touched, what ran, what left the machine, and what it is unsure of. Secrets are redacted from output and logs.
 
@@ -106,13 +107,21 @@ The second row missed my target of 18. [Measured results](docs/MEASURED.md) list
 ## Limits
 
 - **Platforms.** Continuous integration starts YBM and tests the backend on Windows, macOS, and Linux, including 16 recorded task scenarios. Almost all of my own use, and every run on a real model, is on Windows. Desktop observation and control are Windows only. Docker cannot reach the host desktop or editor, and can see only mounted paths.
-- **Supervision.** At *Ask* and *Balanced* it stops for consequential actions. At *Autonomous* it does not, apart from money and critical operations. It is not a hardened production service. Keep the admin console on localhost unless you understand the authentication and network implications.
+- **Supervision.** At *Ask* and *Balanced* it stops for consequential actions. At *Autonomous* it does not, apart from money and, without Full access, browser clicks and desktop control. It is not a hardened production service. Keep the admin console on localhost unless you understand the authentication and network implications.
+- **A task has a ceiling.** It stops after 12 steps or 10 minutes (both are settings). Only research, surveys, investigations, and monitors run longer.
+- **Desktop control does not work well yet.** Its clicks land in the wrong place. Starting programs, typing and keyboard shortcuts are not affected.
 - **Small models make mistakes.** A 9B model can misread a request, take a wrong route, or claim a result without a record behind it. YBM checks a claim such as "I created the file" against a recorded write, and it says when it cannot do a task. These checks are imperfect; the measured results list the misses.
 - **WhatsApp** uses an unofficial client and carries account risk. Voice transcription is off by default and needs the `voice` extra.
 - **Undo covers moves and renames only.** It does not restore a deleted or edited file.
 - **Start with a test folder** and review access settings before granting them.
 
-YBM keeps its data in its own folder, and [Install](docs/INSTALL.md#local-data) lists every path. Read the [threat model](docs/THREAT_MODEL.md) before granting access to important files or accounts. See [Security](SECURITY.md) to report a vulnerability.
+YBM keeps its data in its own folder, and [Install](docs/INSTALL.md#local-data) lists the paths. Read the [threat model](docs/THREAT_MODEL.md) before granting access to important files or accounts. See [Security](SECURITY.md) to report a vulnerability.
+
+## Where it is going
+
+I would like to send one message from my phone and have the computer keep working on it until it is done, on a local model and without another coding assistant doing the work. Three things are missing today. The model works from a description of the screen, a task stops at its ceiling, and tasks, desktop goals, and long jobs each run on a separate path.
+
+The next version replaces these paths with one loop that looks at the screen, keeps its own notes, and checks the result before it says that it is done. It will also show the screen in Telegram while it works. The [plan](docs/PLAN.md) has the steps in order and the first measurements. None of it is built yet.
 
 ## Documentation
 

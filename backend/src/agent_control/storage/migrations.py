@@ -328,18 +328,6 @@ SCHEMA_STATEMENTS = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_goals_conversation ON goals(conversation_id, status, updated_at)",
-    # The tables that grow with every task. The worker asks for tasks and approvals by status once a second, and the rest are read by task on every step and
-    # every receipt; without these each of those reads went through the whole table (tests/test_database.py holds the polls to it).
-    "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, expires_at)",
-    "CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_approval_grants_task ON approval_grants(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_task_signals_task ON task_signals(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_tool_invocations_task ON tool_invocations(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_llm_calls_task ON llm_calls(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_audit_events_task ON audit_events(task_id, created_at)",
-    "CREATE INDEX IF NOT EXISTS idx_audit_events_type ON audit_events(event_type, created_at)",
 ]
 
 

@@ -207,8 +207,9 @@ capabilities:
 
 approval_policy:
   default_timeout_seconds: 900
-  # Authoritative across every capability and access mode. A capability's
-  # requires_approval: false does not bypass this floor.
+  # Applies to every capability, also one with requires_approval: false. The one way
+  # around it is "Full access" on the Access page, which sets
+  # exempt_from_approval_floor on that group's capabilities. A payment always asks.
   require_approval_at_or_above: "medium"
 
 storage:
@@ -280,7 +281,8 @@ plans:
 
 # Jobs that take hours ("read a hundred sources about heat pumps and come back to me"): `job.manage` starts one after you approve it, and the worker carries
 # it out one small unit at a time whenever nothing else is running, saving after every unit, so a restart or a question in between loses nothing. It messages
-# you as it goes and ends with a cited report. Needs web search and the public web read tool (both on by default). Install "Research a topic in depth".
+# you as it goes and ends with a cited report. Needs web search and the public web read tool: turn on network.http and set
+# adapters.http_request.allow_public_reads (both are off here). Install "Research a topic in depth".
 jobs:
   enabled: true
   default_pages: 60   # pages a research job reads when you give no number
@@ -327,11 +329,13 @@ vision:
 operator:
   # Hard ceiling on REAL tool calls per task - the only backstop against a
   # model that never converges. Fulfillment/audit check entries do not count
-  # against it. Raise for genuinely long multi-tool work; lower to fail fast.
+  # against it. Raise for genuinely long multi-tool work (50 at most); lower to
+  # fail fast. limits.task_budget_seconds (600) ends a task too, by the clock.
   max_steps: 12
-  # 1 asks about meaningful choices; 5 chooses routine details whenever possible.
-  # This does not change approval requirements or tool permissions.
-  autonomy_level: 2  # 1 Ask, 2 Balanced, 3 Autonomous (never asks; payments and unrecoverable changes still wait for you)
+  # 1 Ask, 2 Balanced, 3 Autonomous. Level 3 never asks a question and grants routine approvals itself, on the record.
+  # A payment still waits for you, and so does a call with critical risk (browser clicks, desktop control) unless that
+  # group has Full access. No level turns a tool on.
+  autonomy_level: 2
 
 adapters:
   vscode:
@@ -475,7 +479,10 @@ adapters:
       - "zipfile"
     blocked_imports:
       - "ctypes"
+      - "ftplib"
       - "httpx"
+      - "importlib"
+      - "multiprocessing"
       - "os"
       - "pip"
       - "requests"
@@ -484,13 +491,14 @@ adapters:
       - "subprocess"
       - "sys"
       - "urllib"
+      - "winreg"
   desktop:
     screenshot_enabled: false
     control_enabled: false
     screenshot_format: "png"
   computer_use:
     enabled: false
-    max_steps: 8
+    max_steps: 8   # steps of one run_goal
     step_delay_seconds: 0.4
     screenshot_dir: ".agent_control/computer_use/screenshots"
     allowed_apps: []

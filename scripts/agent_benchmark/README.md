@@ -56,6 +56,18 @@ placement. A model whose first eight steps have a median above 40 s is stopped a
 `replay.py --url http://127.0.0.1:8000/v1 --model <profile>` scores any OpenAI-compatible endpoint, such as the
 production path through LocalDeploy and Ollama.
 
+## The screen
+
+`screen_goals.py` is a separate, small test: can a model that sees find a button, and finish a goal of a few steps from the picture alone? It draws its own program, so no real window
+is opened and nothing is clicked. It needs Ollama and Pillow, and a model that takes pictures.
+
+```powershell
+python scripts\agent_benchmark\screen_goals.py aim --model qwen3.5:9b
+python scripts\agent_benchmark\screen_goals.py goals --model qwen3.5:9b --arms today,notes
+```
+
+The results of 2026-12-22 are in [docs/PLAN.md](../../docs/PLAN.md#3-what-i-measured-on-1222).
+
 ## Limits
 
 - One attempt per step. YBM retries a failed answer up to three times; here a model that needs the retry fails the step.
