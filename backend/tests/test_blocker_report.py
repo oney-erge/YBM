@@ -44,3 +44,12 @@ def test_a_coding_agent_is_never_named_as_a_way_forward(tmp_path) -> None:
     for name, history, more in (("code", script, {}), ("dev", [], {"task_type": "development"}), ("tv", [], {})):
         text = format_task_message(_blocked(tmp_path / name, "it did not work", history, **more))
         assert "Claude" not in text and "Codex" not in text and "Ways forward:" in text
+
+
+def test_a_tool_that_stopped_is_not_reported_as_a_model_that_is_away() -> None:
+    """Live: "I couldn't reach the model" for a program named connector.py that had a TypeError."""
+    from agent_control.error_text import explain_step
+
+    trace = "Python failed with exit code 1: TypeError: string indices must be integers\nTraceback (most recent call last):\n  File \"connector.py\", line 14"
+    assert explain_step(trace) == "The last step stopped with an error: Python failed with exit code 1: TypeError: string indices must be integers"
+    assert explain_step("The connection to shop.example was refused.") == "The connection to shop.example was refused."

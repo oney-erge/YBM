@@ -156,7 +156,8 @@ async def test_a_written_file_counts_as_a_write_and_a_command_past_its_time_is_s
     assert written.output["files_created"] == ["slow.py"]
     began = time.monotonic()
     result = await _step(adapter, "run_command", command=f"{PYTHON} slow.py", timeout_seconds=2)
-    assert result.status == ToolResultStatus.TIMEOUT and time.monotonic() - began < 30
+    assert result.status == ToolResultStatus.FAILED and time.monotonic() - began < 30
+    assert "still running after 2 seconds and was stopped" in result.error_message and "start_program" in result.error_message
 
     # A child left behind by a command does not outlive it, so it never gets to write its file.
     await _step(adapter, "write_file", path="late.py", content="import time\ntime.sleep(3)\nopen('late.txt', 'w').write('x')\n")

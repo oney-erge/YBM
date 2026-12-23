@@ -258,7 +258,9 @@ the pieces of a request, each done, checked and told by itself by the ordinary l
 something, for the Auditor. (3) The gate: another kind of approach (`retry.py`, cause `gave_up`, a program first) before any ending but a no. (4) Turns: one step, one claim, and the
 next step goes to the task with the fewest. (5) A model that is away is waited for, a step that never came back is a way that did not work, and the claim of a dead process ends at once.
 (6) The history has 9,500 characters of the prompt instead of 5,000, and gives them back first. (7) A manifest the model wrote is run as written. (8) The lists of allowed and blocked modules
-no longer hold when `allow_commands` lets a program run commands anyway. **What it replaces and deletes.** `planner.py`; the sub-loop of split requests in the worker; the offer to
+no longer hold when `allow_commands` lets a program run commands anyway. (9) Three facts that
+code can check before done: a command the request gives was run, a table has the columns and the place that were asked for, a program was left where it can be found. (10) The files a piece made are
+named to the next one, and a file that was asked for is shown to the Auditor first. **What it replaces and deletes.** `planner.py`; the sub-loop of split requests in the worker; the offer to
 hand over to Claude Code with its question, buttons, metadata and budget; `ladder.exhausted`; the replacement of the model's own manifest and the move and offer checks in `call_rewrites.py`
 (19 lines fewer). `delegate` stays as a tool the model may call. **Measured.** Unit tests (`test_work_order.py`, `test_keeps_going.py`, `test_proof.py`). Live comparison: @@LIVE@@
 
@@ -276,6 +278,25 @@ success between counts as stuck (`retry.py`; 130 steps of write, fail, write, fa
 times); a JSON answer comes with its status and with its lists counted by code (26 said for 27), and without white space. **What it replaces and deletes.** Nothing. It is the one
 model call inside a hand, and bounded: one question, one file, rows of the columns asked for (PLAN.md section 4.2). **Measured.** Unit tests (`test_ask_each.py`). Live:
 @@EACH@@
+
+### E3.4. One format for each call, one folder for a task, and results that say what they show (2026-12-22)
+
+**What failed.** The traces of the first runs on the new engine. (1) A small model wrote calls that could not be run: all five `ask_each` calls of one task had a text where a
+list belongs or a field that does not exist, because a reply with several calls let any arguments through. (2) The workspace, the code runner and the documents had a folder
+each, and the model went back and forth between them, looking for its own file. (3) A result did not say what happened: a script that printed nothing looked like a success, the
+same script failed eighteen times on a page that answered with an object where it expected a list, a name that is not there gave "not found" and the next guess. (4) A third of
+the requests were cut into "read the files" and "write the table", and the second piece had none of what the first had read. **Home.** "Turning the model's call into a real
+call" (`tools/call_schema.py`, `tools/contracts.py`), "What it can do" (the tools' results), "A request with several pieces" (`work_order.py`), "After a failure"
+(`ladder.py`). **What it adds.** (1) Each operation of a shared tool has its own format in the grammar: what it needs, what else it takes, nothing of the others. The formats are
+named once and used by the reply with one call and by the one with two to eight. What code decides (the approval mark, the folder, the sandbox) is not offered to the model.
+(2) `path_utils.workspace_dir_for_task`: one folder per task, whichever tool writes in it, and the file tool may take what was made there to where it belongs.
+(3) `tools/program_start/sitecustomize.py`, loaded by every Python program YBM runs: an error comes with the line and the values it held, secrets hidden, and the next program of
+the task starts from the one that failed. A run that printed nothing and made no file says so. A name that is not there is answered with the names that are. A page that is gone
+points to the front page of its site. (4) The model says what each piece leaves behind (a file, a program, an answer), and pieces that leave nothing are joined to the one that
+uses them. (5) A step that does not fit in the history is one line with what it gave, instead of being dropped. **What it replaces and deletes.** The lists of required fields per operation
+written by hand in `contracts.py`, and the separate scratch folders of the code runner and the documents. **Measured.** Unit tests (`test_call_schema.py`, `test_work_order.py`, `test_ask_each.py`, `test_code_interpreter.py`).
+With Qwen3.5 9B, the 24 requests of the delivery suite: none is cut into reading and writing any more (a third were). The grammar has 181,000 characters; Ollama accepts it and a
+call takes 3 to 4 seconds. The delivery suite: @@E34@@
 
 ### S1. What a third review broke (2026-12-22)
 

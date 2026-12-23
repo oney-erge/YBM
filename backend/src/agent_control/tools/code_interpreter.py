@@ -375,12 +375,7 @@ class CodeInterpreterAdapter:
                 error_message=str(exc),
             )
         except TimeoutError:
-            return ToolCallResult(
-                request_id=request.id,
-                status=ToolResultStatus.TIMEOUT,
-                error_class=ErrorClass.TRANSIENT,
-                error_message="code interpreter command timed out",
-            )
+            return failed_result(request, self._past_its_time(request))
         except Exception as exc:
             return failed_result(request, f"code interpreter operation failed: {exc}")
 
@@ -394,6 +389,14 @@ class CodeInterpreterAdapter:
             error_class=ErrorClass.ADAPTER_FAILED if status == ToolResultStatus.FAILED else None,
             error_message=(output.get("summary") if status == ToolResultStatus.FAILED else None),
         )
+
+    def _past_its_time(self, request: ToolCallRequest) -> str:
+        """The outcome is known: it was stopped, like a program that ended with an error. Nobody has to be asked what became of it."""
+        seconds = int(request.input.get("timeout_seconds") or self.config.timeout_seconds)
+        text = f"It was still running after {seconds} seconds and was stopped, with everything it had started. What it did until then stays."
+        if self.config.allow_commands:
+            text += " A program that is meant to keep running (a server, a page) is started with start_program and looked at with program_output."
+        return f"{text} Long work gets a larger timeout_seconds, or is done in parts."
 
     async def _generate_and_run(self, request: ToolCallRequest) -> dict[str, Any]:
         if self.provider is None:

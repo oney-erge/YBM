@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
+from agent_control.channels.task_notify import progress_text
 from agent_control.llm.cloud_gate import CloudFallbackNeeded
 from agent_control.orchestration import call_policy, context, ladder, retry, work_order
 from agent_control.orchestration.asking import users_own_words
@@ -39,10 +41,13 @@ from agent_control.schemas import (
     TaskRecord,
     TaskStatus,
     ToolResultStatus,
+    utc_now,
 )
 
 logger = logging.getLogger(__name__)
 
+#: How often a long task speaks up by itself. Between two times the line in the chat that is edited in place says where it is.
+TOLD_EVERY = timedelta(minutes=10)
 #: Endings that are somebody's no, or have no model to try anything with, or say that a message to a running job was not understood (guessing would act on it).
 _REFUSED = frozenset({"approval_not_granted", "hosted_model_declined", "operator_loop_not_configured", "job_stage_stopped"})
 #: Tools that are the machinery of a task, not a different way of doing it: never offered as "another tool".
@@ -51,7 +56,7 @@ _NOT_AN_APPROACH = frozenset({"delegate", "task.status", "ability.search", "abil
 
 class GuardStage:
     async def _check_in(self, task: TaskRecord, history: list[dict[str, Any]], used: int) -> TaskRecord | None:
-        """At the step limit, give a task that is still getting somewhere another `max_steps` and say so in the chat.
+        """At the step limit, give a task that is still getting somewhere another `max_steps`. The chat hears of it by the clock: a small model is through its steps in seconds.
 
         None when it ends as it would have: check-ins are off or used up, or nothing new has worked since the last one.
         """
@@ -70,7 +75,10 @@ class GuardStage:
             AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id,
             payload={"reason": "check_in", "steps": used, "check_ins": done + 1},
         )
-        await self._say(task, f"{used} steps on \"{task.objective[:80]}\" and still getting somewhere, so I am carrying on. /stop ends it.")
+        told = task.metadata.get("check_in_told_at")
+        if utc_now() - (datetime.fromisoformat(told) if told else task.created_at) >= TOLD_EVERY:
+            updated = self.repositories.tasks.update_metadata(task.id, {**updated.metadata, "check_in_told_at": utc_now().isoformat()})
+            await self._say(task, f"{progress_text(updated)} I am carrying on; /stop ends it.")
         return updated
 
     async def _say(self, task: TaskRecord, text: str) -> None:

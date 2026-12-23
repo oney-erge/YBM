@@ -7,6 +7,7 @@ import platform
 from typing import Any
 from uuid import uuid4
 
+from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of
 from agent_control.schemas import (
     AuditEventType,
     Capability,
@@ -80,6 +81,30 @@ def in_flight_is_ambiguous(in_flight: dict[str, Any]) -> bool:
     }
 
 
+#: What such a call changes stays on this computer, so that it can be looked at and then done again. Not a message, a purchase, a push or a click in a window.
+_CAN_BE_LOOKED_AT = frozenset({
+    Capability.TERMINAL_RUN.value, Capability.FILESYSTEM_WRITE.value, Capability.VSCODE_WRITE_FILES.value, Capability.MEMORY_MANAGE.value,
+    Capability.SCHEDULE_MANAGE.value, Capability.DEPENDENCIES_INSTALL.value, Capability.SYSTEM_INVENTORY.value,
+})
+
+
+def _look_first(metadata: dict[str, Any], in_flight: dict[str, Any]) -> dict[str, Any] | None:
+    """The record with a note to look at what is there before the step is done again, for a task that does not stop to ask. None when the person has to be asked."""
+    calls = in_flight.get("parallel_calls") or [in_flight]
+    if autonomy_of(metadata) < AUTONOMOUS or any(
+        in_flight_is_ambiguous(call) and (str(call.get("capability")) not in _CAN_BE_LOOKED_AT or call.get("risk_level") == RiskLevel.CRITICAL.value) for call in calls
+    ):
+        return None
+    history = list(metadata.get("operator_history") or [])
+    step_id = in_flight.get("step_id")
+    if not step_id or not any(entry.get("step_id") == step_id for entry in history[-len(calls):]):
+        history += [{
+            "tool_name": call.get("tool_name"), "input": call.get("input"), "status": ToolResultStatus.TIMEOUT.value, "output_summary": None, "step_id": step_id,
+            "error": "YBM stopped while this ran. It may be done, done in part, or not at all: look at what is there now, then do only what is missing.",
+        } for call in calls]
+    return {**{key: value for key, value in metadata.items() if key != "last_worker_error"}, "operator_history": history, "resumed_after_interrupt": calls[0].get("tool_name")}
+
+
 def _in_flight_record_incomplete(record: Any) -> bool:
     """A persisted reservation must retain its operation identity and input."""
     if not isinstance(record, dict) or not isinstance(record.get("tool_name"), str) or not record["tool_name"]:
@@ -137,6 +162,9 @@ def interrupted_task_recovery(task: TaskRecord, *, force_review: bool = False) -
     recorded = task.metadata.get("operator_in_flight")
     in_flight = recorded if isinstance(recorded, dict) else {"unreadable_record": recorded}
     if has_in_flight and (force_review or _in_flight_record_incomplete(recorded) or in_flight_is_ambiguous(in_flight)):
+        others = {key: value for key, value in task.metadata.items() if key != "operator_in_flight"}
+        if not _in_flight_record_incomplete(recorded) and (carried_on := _look_first(others, in_flight)) is not None:
+            return carried_on, TaskStatus.RUNNING
         tool_name = in_flight.get("tool_name") or "an unidentified operation"
         question = (
             f"I was interrupted part-way through `{tool_name}` "
@@ -145,7 +173,7 @@ def interrupted_task_recovery(task: TaskRecord, *, force_review: bool = False) -
             f"then tell me to continue or to redo that step."
         )
         return {
-            **{k: v for k, v in task.metadata.items() if k != "operator_in_flight"},
+            **others,
             "clarifying_question": question,
             "interrupted_step": in_flight,
         }, TaskStatus.CLARIFYING

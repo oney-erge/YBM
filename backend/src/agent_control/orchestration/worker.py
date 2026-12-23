@@ -394,9 +394,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         if latest is None:
             raise KeyError(f"task not found: {task_id}")
         metadata, recovered_status = interrupted_task_recovery(latest)
-        if recovered_status != TaskStatus.CLARIFYING and budget_seconds is not None and latest.status == TaskStatus.RUNNING:
-            # A step that never came back is a way that did not work. It is written down as one, so that the next way does not begin with the same call.
-            slow, call = f"It took longer than {budget_seconds:.0f} seconds and was stopped.", latest.metadata.get("operator_in_flight") or {}
+        if recovered_status != TaskStatus.CLARIFYING and latest.status == TaskStatus.RUNNING:
+            # A step that never came back, or broke, is a way that did not work. It is written down as one, so that the next way does not begin with the same call.
+            slow = f"It took longer than {budget_seconds:.0f} seconds and was stopped." if budget_seconds is not None else reason
+            call = latest.metadata.get("operator_in_flight") or {}
             stopped = [{"tool_name": call["tool_name"], "input": call.get("input"), "status": ToolResultStatus.TIMEOUT.value, "error": slow}] if call.get("tool_name") else []
             history = [*(latest.metadata.get("operator_history") or []), *stopped]
             carried_on = self._another_way(latest, {**metadata, "operator_history": history, "last_worker_error": slow}, "step_timed_out")

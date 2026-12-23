@@ -174,7 +174,7 @@ def approve_latest_pending(repositories: Repositories, audit: AuditLogger, inbou
             )
         if approved_count:
             requeue_after_approval_decision(repositories, task.id)
-            return _reply(inbound, f"Approved {approved_count} pending approval(s) for {task.id}.")
+            return _reply(inbound, "Approved, I am carrying on." if approved_count == 1 else f"Approved all {approved_count} steps, I am carrying on.")
     return _reply(inbound, "No live pending approval found.")
 
 

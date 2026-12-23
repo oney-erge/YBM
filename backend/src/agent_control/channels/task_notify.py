@@ -16,7 +16,7 @@ from pathlib import Path
 
 from agent_control.human_text import clip_exact, describe_action, humanize, outside_exact, progress_phrase
 from agent_control.orchestration import work_order
-from agent_control.error_text import explain_for_user, explain_tool_input_error, readable_reason
+from agent_control.error_text import explain_for_user, explain_step, explain_tool_input_error, readable_reason
 from agent_control.text import trim_text as _trim
 from agent_control.schemas import TaskRecord, TaskStatus, utc_now
 from agent_control.storage.redaction import redact_text
@@ -614,7 +614,9 @@ def _last_error(task: TaskRecord) -> str | None:
     result = task.metadata.get("last_tool_result")
     if not isinstance(result, dict):
         return fallback
-    value = result.get("error_message") or fallback
+    if result.get("error_message"):
+        return explain_step(explain_tool_input_error(str(result["error_message"])))
+    value = fallback
     if not value:
         return None
     # Stored worker errors are describe_exception strings - correct for the
