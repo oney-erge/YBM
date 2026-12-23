@@ -2,9 +2,9 @@
 
 Four things, once a day at `upkeep.hour`, by the scheduler process (scheduler.py), with nothing for the person to start:
 
-    backup         a backup (backup.py) when the last one is older than a day
-    restore check  once a month, the newest backup is opened in a scratch folder and what it holds is counted (tasks, facts, episodes, projects), so a backup that cannot be
-                   read is found while it still matters, not on the day it is needed
+    backup         a backup (backup.py) when the last one is older than a day; it is opened and checked before it is kept
+    restore check  once a month, the newest backup is opened again and what it holds is counted (tasks, facts, episodes, projects), so a file that went bad on the disk is
+                   found while it still matters, not on the day it is needed; a check that failed is made again the next day
     project tidy   notes a project holds twice are kept once, and the readable copy of the memory (.agent_control/memory: INDEX.md, about-you.md, one PROJECT.md per project)
                    is written again, so it is there to open
     morning line   one message: whether the model answers, how much disk is free, what the background jobs are doing, how old the last backup is and what the last restore
@@ -17,19 +17,17 @@ from __future__ import annotations
 
 import json
 import shutil
-import sqlite3
 import urllib.request
-import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from agent_control.backup import restore_check, run_backup
 from agent_control.jobs.model import JobStatus
 
 MIN_FREE_GB = 20.0
 BACKUP_MAX_AGE = timedelta(days=2)
 STATE_FILE = Path(".agent_control") / "upkeep.json"
-COUNTED_TABLES = ("tasks", "memory_facts", "episodes", "projects", "project_notes", "goals", "messages")
 
 
 def _read_state(path: Path = STATE_FILE) -> dict[str, Any]:
@@ -48,44 +46,6 @@ def _write_state(state: dict[str, Any], path: Path = STATE_FILE) -> None:
 def newest_backup(folder: str | Path = Path(".agent_control") / "backups") -> Path | None:
     files = sorted(Path(folder).glob("ybm-backup-*.zip"), key=lambda p: p.stat().st_mtime) if Path(folder).is_dir() else []
     return files[-1] if files else None
-
-
-def restore_check(archive: Path, scratch: Path = Path(".agent_control") / "restore-check") -> dict[str, Any]:
-    """Open a backup the way a restore would and count what it holds. The scratch folder is made and removed here; nothing of the live data is touched."""
-    result: dict[str, Any] = {"archive": archive.name, "ok": False, "counts": {}, "problem": ""}
-    if scratch.exists():
-        shutil.rmtree(scratch, ignore_errors=True)
-    scratch.mkdir(parents=True, exist_ok=True)
-    try:
-        with zipfile.ZipFile(archive) as bundle:
-            bad = bundle.testzip()
-            if bad:
-                result["problem"] = f"the archive is damaged at {bad}"
-                return result
-            names = bundle.namelist()
-            database = next((n for n in names if n.endswith(".db")), None)
-            if database is None:
-                result["problem"] = "the archive holds no database"
-                return result
-            bundle.extract(database, scratch)
-        connection = sqlite3.connect(f"file:{(scratch / database).as_posix()}?mode=ro", uri=True)
-        try:
-            if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                result["problem"] = "the database in the backup fails its integrity check"
-                return result
-            existing = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            for table in COUNTED_TABLES:
-                if table in existing:
-                    result["counts"][table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608 - a fixed list of table names
-        finally:
-            connection.close()
-        result["ok"] = True
-        return result
-    except (OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
-        result["problem"] = f"{type(exc).__name__}: {str(exc)[:120]}"
-        return result
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _model_answers(base_url: str) -> bool:
@@ -124,6 +84,8 @@ def morning_line(settings: Any, repositories: Any, *, state: dict[str, Any] | No
     else:
         age = now - datetime.fromtimestamp(backup.stat().st_mtime, tz=timezone.utc)
         (problems if age > BACKUP_MAX_AGE else facts).append(f"last backup {age.days} day(s) old" if age > BACKUP_MAX_AGE else "backed up")
+    if state.get("backup_failed"):
+        problems.append("today's backup could not be made")
     check = state.get("restore_check") or {}
     if check and not check.get("ok"):
         problems.append(f"the last restore check failed: {check.get('problem') or 'unknown'}")
@@ -145,11 +107,12 @@ async def run_daily(settings: Any, repositories: Any, say, *, now: datetime | No
     state["last_run"] = today
     if config.backup and (newest_backup() is None or local.timestamp() - newest_backup().stat().st_mtime > 20 * 3600):
         try:
-            (backup or _run_backup)()
-        except Exception:  # noqa: BLE001 - the line below says the backup is old; a failed chore must not stop the others
-            pass
+            state["backup_failed"] = bool((backup or run_backup)())
+        except Exception:  # noqa: BLE001 - the morning line says it; a failed chore must not stop the others
+            state["backup_failed"] = True
     last_check = state.get("restore_checked_on")
-    due = not last_check or (local.date() - datetime.fromisoformat(last_check).date()).days >= config.restore_check_days
+    failed_before = not (state.get("restore_check") or {}).get("ok", True)
+    due = not last_check or failed_before or (local.date() - datetime.fromisoformat(last_check).date()).days >= config.restore_check_days
     latest = newest_backup()
     if due and latest is not None:
         state["restore_check"] = restore_check(latest)
@@ -170,9 +133,3 @@ async def run_daily(settings: Any, repositories: Any, say, *, now: datetime | No
     line, _problems = morning_line(settings, repositories, state=state, now=local.astimezone(timezone.utc), model_check=model_check)
     await say(line)
     return line
-
-
-def _run_backup() -> None:
-    from agent_control.backup import run_backup
-
-    run_backup(None)
