@@ -108,8 +108,7 @@ class LocalWorkspaceAdapter:
         port = _free_port(self.config.web_host, int(request.input.get("web_port_start") or self.config.web_port_start))
         url = f"http://{self.config.web_host}:{port}/"
         process = _start_static_server(workspace_dir, self.config.web_host, port)
-        # Read the page back: the model's own report of what it built is the weakest evidence there is. The wait is long because Python's server
-        # looks up the name of the computer before it answers, which takes seconds on a Mac.
+        # Read the page back: the model's own report of what it built is the weakest evidence there is.
         html = fetch_page(url, timeout=20.0)
         if html is None:
             process.kill()
@@ -336,12 +335,19 @@ def _free_port(host: str, start: int) -> int:
     raise RuntimeError(f"no free port found from {start}")
 
 
+#: What `python -m http.server` does, without its look-up of the computer's name before it listens: on a Mac that can take longer than half a minute.
+_SERVER = """import http.server, socketserver, sys
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+Server((sys.argv[1], int(sys.argv[2])), http.server.SimpleHTTPRequestHandler).serve_forever()"""
+
+
 def _start_static_server(workspace_dir: Path, host: str, port: int) -> subprocess.Popen:
     log = (workspace_dir / "server.log").open("ab")
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
         return subprocess.Popen(
-            [sys.executable, "-m", "http.server", str(port), "--bind", host],
+            [sys.executable, "-c", _SERVER, host, str(port)],
             cwd=str(workspace_dir),
             stdout=log,
             stderr=subprocess.STDOUT,
