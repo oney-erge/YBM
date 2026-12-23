@@ -59,7 +59,7 @@ def test_stopping_an_app_checks_the_process_before_killing_it(chat, up, monkeypa
     _app(repos, conv, "Build a recipe scaler", "http://127.0.0.1:8891/", pid=4242, title="Recipe Scaler")
     up["up"] = {"http://127.0.0.1:8891/"}
     killed = []
-    monkeypatch.setattr(chat_commands, "_command_line", lambda pid: "python -m http.server 8891 --bind 127.0.0.1")
+    monkeypatch.setattr(chat_commands, "command_line", lambda pid: "python -m http.server 8891 --bind 127.0.0.1")
     monkeypatch.setattr(chat_commands.subprocess, "run", lambda cmd, **kw: killed.append(cmd) or None)
     monkeypatch.setattr(chat_commands.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     original_fetch = chat_commands.fetch_page
@@ -78,7 +78,7 @@ def test_a_reused_process_id_is_never_killed(chat, up, monkeypatch):
     _app(repos, conv, "Build a recipe scaler", "http://127.0.0.1:8891/", pid=4242, title="Recipe Scaler")
     up["up"] = {"http://127.0.0.1:8891/"}
     killed = []
-    monkeypatch.setattr(chat_commands, "_command_line", lambda pid: "C:\\Windows\\notepad.exe")
+    monkeypatch.setattr(chat_commands, "command_line", lambda pid: "C:\\Windows\\notepad.exe")
     monkeypatch.setattr(chat_commands.subprocess, "run", lambda cmd, **kw: killed.append(cmd))
     monkeypatch.setattr(chat_commands.os, "kill", lambda pid, sig: killed.append(pid))
     reply = _say(repos, conv, "stop that app")

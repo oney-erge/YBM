@@ -160,8 +160,6 @@ Git history and [archive/](archive/), not here.
 - WhatsApp is text-only (no buttons, voice, or artifact delivery) and uses an unofficial client.
 - GitHub Copilot Chat panel responses cannot be captured through the VS Code API; the bridge and the
   CLI-based coding-agent flow are supported.
-- The Windows PowerShell supervisor and the cross-platform `ybm` supervisor are separate
-  implementations.
 - The task worker and the Telegram and WhatsApp intake follow `config.yaml` and `.env` while they run,
   except that rotating a channel's own token needs a restart.
 - The launchers (`run.*`, `scripts/ybm.ps1`) and the tray icon assume the default port 8765 when they

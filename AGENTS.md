@@ -123,7 +123,8 @@ Additional operator workflows:
   builds it into `backend/src/agent_control/static/admin/`, served at `/admin`.
 - `vscode-extension/` is a TypeScript bridge; keep editor-specific behavior out of
   the backend domain layer.
-- `scripts/ybm.ps1` is the public lifecycle interface. Keep service scripts behind it.
+- `scripts/ybm.ps1` and the `ybm` command are the public lifecycle interface. Both use one supervisor,
+  `backend/src/agent_control/supervisor.py`; a service, or a rule about starting and stopping, is added there and nowhere else.
 - `config/config.example.yaml` is safe, committed configuration. Local
   `config/config.yaml` and `.env` are private runtime state.
 - `.agent_control/`, `backend/agent_control.db`, logs, screenshots, generated

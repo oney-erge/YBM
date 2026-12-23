@@ -14,6 +14,7 @@ import sys
 from typing import Any, Protocol
 from uuid import uuid4
 
+from agent_control import processes
 from agent_control.config import CodingAgentAdapterConfig
 from agent_control.schemas import Capability, ErrorClass, RiskLevel, ToolCallRequest, ToolCallResult, ToolResultStatus
 from agent_control.storage.redaction import redact_text
@@ -700,26 +701,9 @@ def _stop_pid(pid: str) -> bool:
 def session_process_alive(session: dict) -> bool:
     for key in ("runner_pid", "pid", "child_pid"):
         pid = session.get(key)
-        if pid and _pid_alive(int(pid)):
+        if pid and processes.started(int(pid)) is not None:
             return True
     return False
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        if sys.platform == "win32":
-            result = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            return str(pid) in result.stdout
-        os.kill(pid, 0)
-        return True
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return False
 
 
 def format_session_status(session: dict, *, log_tail: str = "", changed_files: list[str] | None = None) -> str:

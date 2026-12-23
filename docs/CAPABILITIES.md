@@ -124,8 +124,6 @@ With `channels.telegram.live_card` on, a task that uses the screen or a browser 
 - Direct GitHub Copilot **Chat panel** capture - no stable public API exists. Copilot routing
   goes through the VS Code terminal or the CLI fallback instead.
 - Persistent editable config for every advanced adapter field.
-- A single unified process supervisor: Windows `scripts\ybm.ps1` and the cross-platform `ybm`
-  command are both complete, but they're two implementations.
 
 ## Platform limits
 
