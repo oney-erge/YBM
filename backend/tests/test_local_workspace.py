@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from agent_control.channels.chat_commands import _stop_server
 from agent_control.config import AdapterFactoryConfig, WorkspaceAdapterConfig
 from agent_control.schemas import Capability, ToolCallRequest, ToolCallResult, ToolResultStatus
 from agent_control.tools import local_workspace
@@ -170,7 +171,7 @@ async def test_local_workspace_launch_reports_existing_static_files(tmp_path) ->
     assert result.status == ToolResultStatus.SUCCEEDED
     assert str(workspace / "index.html") in result.output["files"]
     assert str(workspace / "styles.css") in result.output["files"]
-    _stop_process(int(result.output["server_pid"]))
+    assert _stop_server({"pid": result.output["server_pid"], "url": result.output["url"]}), "the owner's \"stop the app\" knows the server by its command"
 
 @pytest.mark.asyncio
 async def test_local_workspace_strict_materialize_rejects_missing_app_files(tmp_path) -> None:
