@@ -169,7 +169,7 @@ jobs:
           & "$installDir\scripts\ybm.ps1" doctor
           if ($LASTEXITCODE -ne 0) { throw "installed runtime doctor failed (exit $LASTEXITCODE)" }
           try {
-            & "$installDir\scripts\ybm.ps1" start -NoTelegram -NoWhatsApp -NoWorker -NoScheduler -NoLocalDeploy -SkipDoctor
+            & "$installDir\scripts\ybm.ps1" start -NoTelegram -NoWhatsApp -NoWorker -NoLocalDeploy -SkipDoctor
             if ($LASTEXITCODE -ne 0) { throw "installed backend start failed (exit $LASTEXITCODE)" }
             $health = Invoke-RestMethod -Uri "http://127.0.0.1:8765/health" -TimeoutSec 10
             if ($health.status -ne "ok") { throw "installed backend health was not ok" }

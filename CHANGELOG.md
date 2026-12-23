@@ -7,6 +7,7 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Waiting costs less (docs/DESIGN.md, R2). The schedules and the coding-session watcher run inside the worker instead of as two programs of their own, and the speech model no longer brings 500 MB of buffers that nothing used. `run-scheduler`, `run-coding-session-watcher` and `--no-scheduler` are gone: the setting `scheduler.enabled` turns schedules off without a restart.
 - One supervisor, in Python, starts, watches and ends the services on every system (docs/DESIGN.md, R1). On Windows four processes looked after each service, and ten PowerShells held 685 MB; now a service is one process. On Linux and macOS a service that fell stayed down; it is started again after five seconds, and one that keeps falling is given up and shown as failed. The PowerShell supervisor, seven service scripts and the command `ybm channel-enabled` are gone.
 - The worker no longer reads every task ever made once a second: the tables that grow with use have indexes for each read by status and by task. On a copy of a database with 1,866 tasks, an idle worker went from 4.8 to 0.8 percent of a processor core.
 - Every pull request runs the full CI, also one that builds on another pull request. The WhatsApp bridge takes the fixed `axios`, `protobufjs` and `semver`, and the backend the fixed `pypdf` (7.4.2).

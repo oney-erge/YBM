@@ -740,6 +740,7 @@ async def run_worker() -> None:
                 interval_seconds=float(settings.limits.heartbeat_interval_seconds),
             )
         )
+    loops += [_kept_running("scheduler", run_scheduler), _kept_running("coding_session_watcher", run_coding_session_watcher)]
     telegram = settings.channels.telegram
     if telegram.enabled and telegram.live_page_url:
         # Read once: a changed address or port needs a restart of the worker.
@@ -756,6 +757,16 @@ async def run_worker() -> None:
         # the terminating traceback durable so a self-restart is diagnosable.
         logger.exception("worker_service_terminated")
         raise
+
+
+async def _kept_running(name: str, start: Callable[[], Awaitable[None]], wait_seconds: float = 30.0) -> None:
+    """A small service inside the worker: when it falls it is started again, and the tasks that are being worked on do not notice."""
+    while True:
+        try:
+            await start()
+        except Exception:  # noqa: BLE001 - it is written down here, and a fault in a schedule must not end somebody's task
+            logger.exception("%s_failed: starting it again in %d s", name, wait_seconds)
+        await asyncio.sleep(wait_seconds)
 
 
 def run_health() -> int:
@@ -1063,10 +1074,8 @@ Prefer conservative plans. Use registered tool names exactly and include explici
 # utility commands (doctor, db-*, config-*) share a catch-all "cli" log.
 _COMMAND_SERVICE_NAMES = {
     "run-worker": "worker",
-    "run-scheduler": "scheduler",
     "poll-telegram": "telegram_polling",
     "poll-whatsapp": "whatsapp",
-    "run-coding-session-watcher": "coding_session_watcher",
     "run-coding-agent-session": "coding_agent_session",
 }
 
@@ -1109,9 +1118,7 @@ def main() -> None:
             "poll-telegram",
             "poll-whatsapp",
             "run-worker",
-            "run-scheduler",
             "run-coding-agent-session",
-            "run-coding-session-watcher",
             "backup",
             "export",
             "health",
@@ -1123,7 +1130,6 @@ def main() -> None:
     )
     parser.add_argument("--session-root", default=None)
     parser.add_argument("--session-id", default=None)
-    parser.add_argument("--poll-interval-seconds", type=float, default=5.0)
     parser.add_argument("--telegram-token", default=None, help="used by `setup` to save TELEGRAM_BOT_TOKEN")
     parser.add_argument("path", nargs="?", default=None,
                          help="dotted config path (config-set) / task id (trace-task) / service name (logs)")
@@ -1135,8 +1141,7 @@ def main() -> None:
     parser.add_argument("--lines", type=int, default=60, help="tail line count, for `logs`")
     parser.add_argument("--no-telegram", action="store_true", help="for `start`: skip the Telegram polling service")
     parser.add_argument("--no-whatsapp", action="store_true", help="for `start`: skip the WhatsApp polling service")
-    parser.add_argument("--no-worker", action="store_true", help="for `start`: skip the worker + coding session watcher")
-    parser.add_argument("--no-scheduler", action="store_true", help="for `start`: skip the scheduler")
+    parser.add_argument("--no-worker", action="store_true", help="for `start`: skip the worker, and with it the schedules and the coding session watcher")
     parser.add_argument("--no-localdeploy", action="store_true", help="for `start`: skip launching LocalDeploy")
     parser.add_argument("--open", action="store_true", help="for `start`: open the admin console in a browser once ready")
     parser.add_argument(
@@ -1170,7 +1175,6 @@ def main() -> None:
         launch = run_foreground if args.foreground else start_all
         raise SystemExit(launch(
             no_telegram=args.no_telegram, no_whatsapp=args.no_whatsapp, no_worker=args.no_worker,
-            no_scheduler=args.no_scheduler,
             no_localdeploy=args.no_localdeploy,
             open_browser=args.open,
         ))
@@ -1215,14 +1219,10 @@ def main() -> None:
         asyncio.run(poll_whatsapp())
     elif args.command == "run-worker":
         asyncio.run(run_worker())
-    elif args.command == "run-scheduler":
-        asyncio.run(run_scheduler())
     elif args.command == "run-coding-agent-session":
         if not args.session_root or not args.session_id:
             raise SystemExit("--session-root and --session-id are required")
         asyncio.run(run_coding_agent_session(args.session_root, args.session_id))
-    elif args.command == "run-coding-session-watcher":
-        asyncio.run(run_coding_session_watcher(args.poll_interval_seconds))
     elif args.command == "backup":
         raise SystemExit(run_backup(args.out))
     elif args.command == "export":

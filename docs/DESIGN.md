@@ -262,6 +262,17 @@ children". **Temporary.** `_end_older_supervisors` ends what YBM 0.2 left runnin
 backend, the worker, the watcher and the scheduler: one process each and 312 MB with the supervisor, which is 30 MB of it. A worker that was killed was back after 6 seconds. A killed
 supervisor left four services, and the next `stop` ended those four and nothing of a second YBM on the same computer. No live case of a model changes with this.
 
+### R2. What waits costs little (2026-12-23)
+
+**What failed.** Waiting for the next message, YBM held about 1.6 GB. Two of its programs, the scheduler and the coding-session watcher, each loaded all of YBM (69 MB) to look at a
+table every few seconds. The Telegram poller held 683 MB, and the speech model in it is only 120 MB of that: `numpy` sets aside a buffer for every thread of the processor, 506 MB on
+the 16 threads of the reference laptop, for matrix work that nothing here does. **Home.** The worker (`cli.run_worker`) and `processes.py`. **What it adds.** (1) The schedules and the
+watcher run inside the worker. When one falls it is started again by itself after 30 seconds, and the tasks go on. (2) The daily chores run in a thread, because a backup takes
+seconds. (3) `import_numpy()` loads `numpy` without the buffers. The setting is taken back at once, so a program that a task starts still uses the whole processor. **What it replaces
+and deletes.** Two services, the commands `run-scheduler` and `run-coding-session-watcher`, and the option `--no-scheduler` (the setting `scheduler.enabled` does it, without a
+restart). **Measured.** On the reference laptop, without Telegram: three processes and 174 MB where R1 had five and 312 MB, and 0.6% of one core while waiting. The speech model with its
+libraries: 174 MB where it was 681 MB. A spoken note of 12 seconds takes the same 2.3 seconds to write out, with and without the buffers. No live case of a model changes with this.
+
 ### S1. What a third review broke (2026-12-22)
 
 **What failed.** A review that tried to break the rules of E1, E2, E4 and E7 got through: a purchase click could be approved from a card that showed only the model's own goal;

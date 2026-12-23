@@ -494,8 +494,7 @@ flowchart TD
     WA --> CORE
     WEB --> CORE
     CORE --> DB[("SQLite<br/>agent_control.db")]
-    W["worker<br/>Operator loop"] --> DB
-    S["scheduler"] --> DB
+    W["worker<br/>Operator loop, schedules,<br/>coding session watcher"] --> DB
     BE["backend<br/>FastAPI + /admin"] --> DB
     W --> NOTIF["RoutingNotificationSink<br/>routes by source_channel"]
     NOTIF --> TG
