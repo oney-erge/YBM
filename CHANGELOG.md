@@ -7,6 +7,8 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The worker no longer reads every task ever made once a second: the tables that grow with use have indexes for each read by status and by task. On a copy of a database with 1,866 tasks, an idle worker went from 4.8 to 0.8 percent of a processor core.
+- Every pull request runs the full CI, also one that builds on another pull request. The WhatsApp bridge takes the fixed `axios`, `protobufjs` and `semver`.
 - Removed what nothing used (docs/PLAN.md, C1 to C3): ten settings that no code read, among them the whole `adapters.terminal` block (its blocked-command list promised a check that was never applied; the `terminal.run` capability and its approval are the control), the code interpreter's `jupyter` block, and four limits and timeouts; the module `plans/review.py`; and, from a database, the empty legacy tables `plans`, `subtasks` and `plan_steps`. A `config.yaml` that still sets a removed key loads, the key dropped with a warning. Schedules the person deleted are removed after 30 days by the daily upkeep (the live database held 59).
 
 ### Added
@@ -21,6 +23,10 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - The live test runner takes a real chat reply as the answer when no task came, whatever the stored classifier verdict says (`expects_task: auto`). On 11/20 `cont_a_fact_that_changes_keeps_its_history` failed as "intake or worker layer dropped it" although "I work at Initech." was answered in chat in 18 seconds; a message that is really dropped still fails, because the only reply it gets is the acknowledgment.
 - Claude Code is offered only for code work. Found by the sealed Verdict 4 exam (`v4_plan_revise_twice`, 11/19): a plan revision, blocked by a false check, ended with "say 'hand it to Claude Code'", which the owner had said must never be offered for a simple thing. The autonomy fix (D2) had stopped the question at the autonomous level, but the blocker report named the route for every task and the question was asked for any task below that level. Both now need code work, judged from the task's own record: taken for development, routed to a code tool, or a step that ran or wrote code (`code.interpreter`, `coding.agent`, `adapter.factory`, `workspace.manage`).
 - Every field the model writes under the JSON grammar has a size, and code is asked for without the grammar (docs/DESIGN.md, D6-2). Found by the sealed Verdict 4 exam and the suites after it: an open field let the 9B write on to the 4,096-token cap (a plan made and revised lost three minutes to each of two planner calls; 19 such calls in 2,523 on 11/19); code, the one field that cannot have a size, is asked for without the grammar. (Corrected 11/20: the twelve-minute stall of `v4_script_rename`, first given as code crawling under the grammar, was the laptop in connected standby, 19:59:35 to 20:11:51 on 11/19 by Windows' power log.) The classifier that reads every message, the planner, the research, survey and investigation jobs, the job starter and the learning calls now have sizes the grammar holds (what is read back is not refused for its length); the code interpreter asks for its script in words; a structured call that stops at the cap or takes over a minute is named in the log (`structured_call_ran_long`); `tests/test_grammar_sizes.py` fails when a field is left open. Same calls on the live model, before and after: a plan 32.4 s and 13.0 s, survey rows 20.2 s and 13.8 s.
+
+### Fixed
+
+- A backup is a snapshot that SQLite makes while the assistant goes on working, and it is opened and checked before it is kept. The file was copied as it lay on the disk, and one of seven real backups could not be opened. A failed check is made again the next day.
 
 ## [0.2.1] - 2026-11-19
 
