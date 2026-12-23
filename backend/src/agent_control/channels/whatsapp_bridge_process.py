@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
+from agent_control import places
 from agent_control.config import WhatsAppConfig
 
 
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-BRIDGE_DIR = Path("whatsapp-bridge")
+BRIDGE_DIR = places.shipped("whatsapp-bridge")
 AUTH_DIR = Path(".agent_control/whatsapp_auth")
 # Where the running bridge's base_url/secret are shared with OTHER local
 # processes (notably run-worker, a separate process from poll-whatsapp,
@@ -107,6 +108,8 @@ def install_bridge_dependencies() -> tuple[bool, str]:
     channel on gets them installed here the first time the bridge starts.
     Returns ``(ok, detail)``; never raises, so the caller decides how to report.
     """
+    if not BRIDGE_DIR.is_dir():
+        return False, "the Python package comes without the WhatsApp part: install YBM with an installer or from its repository to use it"
     if shutil.which("npm") is None:
         return False, "npm was not found on PATH - install Node.js 22.22+ (https://nodejs.org)"
     use_lockfile = (BRIDGE_DIR / "package-lock.json").exists()

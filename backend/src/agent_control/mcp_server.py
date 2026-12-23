@@ -15,6 +15,7 @@ from functools import lru_cache
 
 from mcp.server.fastmcp import FastMCP
 
+from agent_control import places
 from agent_control.clarification import objective_after_answer
 from agent_control.config import load_settings
 from agent_control.schemas import TaskRecord, TaskStatus
@@ -163,6 +164,7 @@ def _session_brief(session: dict) -> dict:
 
 
 def main() -> None:
+    places.go_home()
     mcp.run()
 
 

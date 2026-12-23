@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from agent_control import places
 from agent_control.config import AppSettings
 
 
@@ -110,7 +111,7 @@ def _run_dir() -> Path:
     cwd_run_dir = Path.cwd() / ".agent_control" / "run"
     if cwd_run_dir.exists():
         return cwd_run_dir
-    return Path(__file__).resolve().parents[3] / ".agent_control" / "run"
+    return places.home() / ".agent_control" / "run"
 
 
 def _parse_datetime(value: Any) -> datetime | None:

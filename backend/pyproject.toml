@@ -1,7 +1,8 @@
 [project]
-name = "agent-control-backend"
+name = "ybm"
 version = "0.2.1"
-description = "Configurable local agentic control system backend"
+description = "A personal assistant on your own computer, with a local model, approvals, receipts and undo"
+readme = "README.md"
 authors = [{ name = "oney-erge" }]
 license = { text = "MIT" }
 requires-python = ">=3.12"
@@ -59,6 +60,7 @@ desktop = [
 ]
 voice = [
   "faster-whisper>=1.1",
+  "av<19",  # faster-whisper 1.2.1 opens every recording with an option that av 19 no longer has: goes when faster-whisper works with it
   "kokoro-onnx>=0.5",
   "numpy>=2.0.2",
   "pyarrow>=24",
@@ -89,6 +91,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_control"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

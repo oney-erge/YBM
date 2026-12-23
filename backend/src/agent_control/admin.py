@@ -37,6 +37,7 @@ from agent_control.work_folders import (
     validate_work_folder,
 )
 from agent_control.config_sync import CONFIG_FILE_PATH, ConfigManager, read_env_value
+from agent_control import places
 from agent_control.config import AppSettings, backend_base_url, is_loopback_host
 from agent_control.config import DecisionConfig, LLMProfileConfig
 from agent_control.llm.decision import (
@@ -478,7 +479,7 @@ def _task_with_artifacts(task: TaskRecord, repositories: Repositories, settings:
 
 
 try:
-    _APP_VERSION = _pkg_version("agent-control-backend")
+    _APP_VERSION = _pkg_version("ybm")
 except PackageNotFoundError:
     # Running from a source checkout without an installed distribution
     # (e.g. a fresh clone before `uv sync`) - not a real version, but not a
@@ -489,14 +490,14 @@ except PackageNotFoundError:
 # frontend/vite.config.ts's build.outDir). Resolved relative to this file,
 # not cwd, so it works the same whether the backend is started from the
 # repo root (ybm start) or as an installed package.
-_STATIC_ADMIN_DIR = Path(__file__).parent / "static" / "admin"
+_STATIC_ADMIN_DIR = places.CONSOLE
 
 # Bundled starter skills (docs/archive/UI_UX_AUDIT.md Phase 11) - committed, unlike
 # adapters.skills.root_dir which is generated/gitignored, so a starter
 # catalog has somewhere to actually ship from. Same file-based-not-cwd-based
 # resolution as _STATIC_ADMIN_DIR above, four parents up from
 # backend/src/agent_control/admin.py to the repo root.
-_STARTER_SKILLS_DIR = Path(__file__).resolve().parents[3] / "skills" / "starter"
+_STARTER_SKILLS_DIR = places.shipped("skills/starter")
 
 # Browser-renderable formats that do not execute script. Active content such
 # as HTML and SVG is always served as an attachment, even when the caller asks
