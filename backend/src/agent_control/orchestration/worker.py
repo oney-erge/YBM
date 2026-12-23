@@ -799,7 +799,6 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         elif self.operator is None:
             return self._transition_operator(latest, latest.metadata, TaskStatus.BLOCKED, "operator_loop_not_configured")
         else:
-            latest = await self._with_facts_for_the_prompt(latest)
             latest = await self._with_ability_notes(latest)
             staged = await self._planned(latest)
             if staged is not None:

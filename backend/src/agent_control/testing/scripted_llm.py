@@ -151,6 +151,8 @@ SCRATCH_PLACEHOLDER = "<scenario_scratch_root>"
 _PLACEHOLDER_PATH = re.compile(re.escape(SCRATCH_PLACEHOLDER) + r"(?:/[^\s'\"),\]}]+)*")
 
 
+#: The line that tells the Operator the date (orchestration/request_facts.py), which is another one every day.
+_TODAY = re.compile(r"\n\nToday is [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}, \d{4};[^\n]*")
 _MODIFIED_TIME = re.compile(r", modified \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
 
 
@@ -206,9 +208,9 @@ def _normalize(text: str) -> str:
 
     text = _RUN_TIME.sub("<run time>", text)
 
-    # A listing carries each file's modified time (filesystem_manage): the time a test's files were made, which differs every run. Taken out, a recording
-    # made before listings had dates still matches, and one made after it matches on every run.
-    text = _MODIFIED_TIME.sub("", text)
+    # A listing carries each file's modified time (filesystem_manage): the time a test's files were made, which differs every run, and the
+    # Operator is told the date. Taken out, a recording made before either still matches, and one made after it matches on every run.
+    text = _TODAY.sub("", _MODIFIED_TIME.sub("", text))
 
     return _HEX_RUN.sub("<id>", _TEMPDIR_RUN.sub("<tmpdir>", text))
 
