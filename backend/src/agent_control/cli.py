@@ -511,6 +511,7 @@ def _worker_kwargs(settings: AppSettings, repositories: Repositories, audit: Aud
             else None
         ),
         "operator_max_steps": settings.operator.max_steps,
+        "operator_check_ins": settings.operator.check_ins,
         "initiative_level": settings.operator.effective_autonomy,
         "auto_close_blocked_hours": settings.limits.auto_close_blocked_hours,
         "fulfillment_mode": settings.operator.fulfillment_mode,

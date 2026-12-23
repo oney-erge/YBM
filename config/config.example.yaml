@@ -338,8 +338,12 @@ operator:
   # Hard ceiling on REAL tool calls per task - the only backstop against a
   # model that never converges. Fulfillment/audit check entries do not count
   # against it. Raise for genuinely long multi-tool work (50 at most); lower to
-  # fail fast. limits.task_budget_seconds (600) ends a task too, by the clock.
+  # fail fast. limits.task_budget_seconds (600) is the clock for one step: a step that runs longer fails the task.
   max_steps: 12
+  # How many times a task that is still getting somewhere is given another `max_steps` instead of ending, with a note in
+  # the chat each time (/stop ends it). "Getting somewhere" means that a call which had not worked before worked and found
+  # something. 0 (the default) ends it at max_steps.
+  check_ins: 0
   # 1 Ask, 2 Balanced, 3 Autonomous. Level 3 never asks a question and grants routine approvals itself, on the record.
   # A payment still waits for you, and so does a call with critical risk (browser clicks, desktop control) unless that
   # group has Full access. No level turns a tool on.

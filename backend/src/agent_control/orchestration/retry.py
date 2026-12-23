@@ -14,6 +14,7 @@ Nothing here runs a tool.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -108,6 +109,26 @@ def tried_lines(history: list[dict[str, Any]]) -> list[str]:
             outcome = "worked"
         lines.append(f"- {called}: {outcome}")
     return lines
+
+
+def _call(step: dict[str, Any]) -> str:
+    return f"{step.get('tool_name')} {json.dumps(step.get('input'), sort_keys=True, ensure_ascii=False, default=str)}"
+
+
+def _worked(step: dict[str, Any]) -> bool:
+    return str(step.get("status") or "") == "succeeded" and not ladder.found_nothing(step)
+
+
+def got_somewhere(history: list[dict[str, Any]], since: int) -> bool:
+    """Whether, from entry `since` on, a call worked and found something that had not worked before. Repeating earlier calls is not."""
+    before = {_call(step) for step in work_steps(history[:since]) if _worked(step)}
+    return any(_worked(step) and _call(step) not in before for step in work_steps(history[since:]))
+
+
+def done_lines(history: list[dict[str, Any]], limit: int = 14) -> list[str]:
+    """The latest calls that worked, one short line each, so a long task does not do them again."""
+    calls = list(dict.fromkeys(_call(step) for step in work_steps(history) if _worked(step)))
+    return [f"- {call[:110]}" for call in calls[-limit:]]
 
 
 # --- choosing ---------------------------------------------------------------------------------------------------------------------------

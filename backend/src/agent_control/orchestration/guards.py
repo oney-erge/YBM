@@ -11,6 +11,7 @@ from agent_control.orchestration.asking import users_own_words
 from agent_control.orchestration.autonomy import is_code_work, may_ask_to_hand_over
 from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_APPROACH,
+    CHECK_ENTRY_CHECK_IN,
     CHECK_ENTRY_NAMES,
     CHECK_ENTRY_STRATEGY,
     CHECK_ENTRY_STUCK,
@@ -43,6 +44,35 @@ _NOT_AN_APPROACH = frozenset({"delegate", "task.status", "ability.search", "abil
 
 
 class GuardStage:
+    async def _check_in(self, task: TaskRecord, history: list[dict[str, Any]], used: int) -> TaskRecord | None:
+        """At the step limit, give a task that is still getting somewhere another `max_steps` and say so in the chat.
+
+        None when it ends as it would have: check-ins are off or used up, or nothing new has worked since the last one.
+        """
+        done = int(task.metadata.get("check_ins") or 0)
+        if done >= self.operator_check_ins or not retry.got_somewhere(history, int(task.metadata.get("check_in_history_length") or 0)):
+            return None
+        history.append({
+            "tool_name": CHECK_ENTRY_CHECK_IN, "input": None, "status": "check_in",
+            "error": "\n".join([f"Carry on. {used} steps so far; these already worked, do not repeat them:", *retry.done_lines(history)]),
+        })
+        updated = self.repositories.tasks.update_metadata(task.id, {
+            **task.metadata, "operator_history": history, "check_ins": done + 1,
+            "check_in_step_limit": used + self.operator_max_steps, "check_in_history_length": len(history),
+        }, TaskStatus.RUNNING)
+        self.audit.append(
+            AuditEventType.TASK_STATE_CHANGED, actor="worker", task_id=task.id,
+            payload={"reason": "check_in", "steps": used, "check_ins": done + 1},
+        )
+        say = getattr(self.notification_sink, "say", None)
+        if say is not None:
+            routing = {key: str(task.metadata[key]) for key in ("source_channel", "source_chat_id") if task.metadata.get(key)}
+            try:
+                await say(routing, f"{used} steps on \"{task.objective[:80]}\" and still getting somewhere, so I am carrying on. /stop ends it.")
+            except Exception:  # noqa: BLE001 - a note that cannot be sent must not end the task it is about
+                logger.warning("check_in_note_failed", exc_info=True)
+        return updated
+
     def _transition_operator(
         self, task: TaskRecord, metadata: dict[str, Any], status: TaskStatus, reason: str
     ) -> TaskRecord:

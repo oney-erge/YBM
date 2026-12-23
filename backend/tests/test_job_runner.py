@@ -537,6 +537,17 @@ async def test_the_job_gives_way_to_a_person_who_is_waiting(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_job_goes_on_while_a_task_waits_for_an_approval(tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    _job(repos)
+    runner, _chat = _runner(repos, audit, tmp_path)
+    task = repos.tasks.create("Send the letter")
+    repos.tasks.update_status(task.id, TaskStatus.AWAITING_APPROVAL)  # nobody may answer for hours
+
+    assert await runner.tick() == 1
+
+
+@pytest.mark.asyncio
 async def test_a_paused_job_does_nothing_until_resumed(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
     job = _job(repos)
