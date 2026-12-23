@@ -26,6 +26,7 @@ that stops new work from landing outside a home.
 | **What it can do** | `abilities/` (one index) and `skills/` (procedures) | Nothing: a new capability is a record in the index |
 | **The phone while it works** | `channels/live_card.py` (the picture card), `channels/live_page.py` (the page behind Watch) and `channels/telegram_notifications.py` (the text line); `orchestration/away.py` (away mode) | Nothing |
 | **Seeing and using the screen** | `tools/screen.py`: the picture, the numbered elements, the one conversion from the model's 0 to 1000 scale to pixels, what changed between two pictures, and the actions | The desktop goal loop stays in `tools/computer_use.py` until the engine of [PLAN.md](PLAN.md) takes it |
+| **One program that starts, watches and ends the services** | `supervisor.py`, with `processes.py` for what is asked about or done to a program by its number. `scripts/ybm.ps1` and `ybm.sh` only call it | Nothing |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
 
 **Planned, not built:** [PLAN.md](PLAN.md#4-the-design-one-engine) puts the rows "After a failure", "Done, and true" and "Long work", and the loop inside `computer.use`, into one
@@ -246,6 +247,20 @@ works", `channels/live_page.py`, with the screen of `tools/screen.py`. **What it
 capability and control switched on (read again on every request): a tap on the desktop picture clicks there, and text and Enter can be typed. Only while the task is paused, clarifying or awaiting approval and nothing else runs, only on the newest picture when it is under a minute old (else a new one is taken), only from a page
 opened within the last hour, and each action is recorded without its text. The owner's own tap is not held by the money check. **What it replaces and deletes.** Nothing.
 **Measured.** Unit tests (`test_live_page.py`) with a stand-in screen. Not tried on a real screen or from a phone.
+
+### R1. One supervisor (2026-12-23)
+
+**What failed.** Starting, watching and stopping the services was done twice. On Windows a PowerShell script watched each service: four processes for one service, twenty for
+YBM, and 685 MB of memory for ten PowerShells that do nothing. Everywhere else a Python one started the services and never looked at them again, so a service that fell stayed
+down. They wrote different files, and the console read half of each: it showed no service as running on Linux and macOS, and found no log on Windows. A process was known by its
+number alone, or by words in its command line, which is how one YBM came to stop another. **Home.** "One program that starts, watches and ends the services":
+`supervisor.py`. **What it adds.** (1) A supervisor that stays: it starts a service again after five seconds, gives up on one that falls four times within a minute, and writes the
+status file the console already reads. (2) The module `processes.py`: a program is its number and the moment it started, so a number that was given to another program is never
+stopped. (3) A service is the real interpreter and not the launcher of the virtual environment in front of it. **What it replaces and deletes.** `run_supervised.ps1`, the seven
+scripts of `scripts/services/`, 380 lines of `ybm.ps1` and `common.ps1`, the command `channel-enabled`, and four other copies of "is this process alive" and "stop it with its
+children". **Temporary.** `_end_older_supervisors` ends what YBM 0.2 left running when somebody updates over it; it goes with 0.4. **Measured.** On the reference laptop, the
+backend, the worker, the watcher and the scheduler: one process each and 312 MB with the supervisor, which is 30 MB of it. A worker that was killed was back after 6 seconds. A killed
+supervisor left four services, and the next `stop` ended those four and nothing of a second YBM on the same computer. No live case of a model changes with this.
 
 ### S1. What a third review broke (2026-12-22)
 

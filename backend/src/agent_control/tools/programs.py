@@ -16,9 +16,10 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import signal
 import subprocess
 import sys
+
+from agent_control.processes import end_tree
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +68,7 @@ class Group:
         if self._job:
             ctypes.windll.kernel32.TerminateJobObject(wintypes.HANDLE(self._job), 1)
         else:
-            kill_tree(self.pid)
+            end_tree(self.pid)
 
     def close(self) -> None:
         """Whatever of the group still runs ends here."""
@@ -75,7 +76,7 @@ class Group:
             ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(self._job))
             self._job = None
         elif sys.platform != "win32":
-            kill_tree(self.pid)
+            end_tree(self.pid)
 
 
 def _job_of(pid: int) -> int | None:
@@ -112,17 +113,6 @@ def _job_of(pid: int) -> int | None:
         kernel.CloseHandle(job)
         return None
     return job
-
-
-def kill_tree(pid: int) -> None:
-    """Stop a program and everything it started."""
-    try:
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
-        else:
-            os.killpg(pid, signal.SIGKILL)
-    except (OSError, subprocess.SubprocessError):
-        logger.debug("could not stop program %s", pid, exc_info=True)
 
 
 @dataclass

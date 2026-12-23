@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from agent_control.channels.agent_check import agent_check_reply
+from agent_control.processes import command_line
 from agent_control.schemas import ChannelType, InboundMessage, OutboundMessage, TaskRecord
 from agent_control.storage.repositories import Repositories
 from agent_control.tools.page_check import fetch_page
@@ -84,21 +85,6 @@ def running_apps(repositories: Repositories, inbound: InboundMessage, conversati
     return found
 
 
-def _command_line(pid: int) -> str:
-    try:
-        if os.name == "nt":
-            done = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
-                capture_output=True, text=True, timeout=15,
-            )
-        else:
-            done = subprocess.run(["ps", "-p", str(int(pid)), "-o", "args="], capture_output=True, text=True, timeout=10)
-        return done.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
 def _stop_server(app: dict[str, Any]) -> bool:
     """Stop the static server for an app, only if the process with that id is still the one that was started.
 
@@ -107,7 +93,7 @@ def _stop_server(app: dict[str, Any]) -> bool:
     pid, port = int(app["pid"]), urlparse(app["url"]).port
     if not pid or not port:
         return False
-    cmdline = _command_line(pid)
+    cmdline = command_line(pid)
     if "http.server" not in cmdline or str(port) not in cmdline:
         return False
     try:

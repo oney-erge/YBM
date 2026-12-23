@@ -1597,7 +1597,7 @@ def test_admin_service_log_returns_the_tail_of_a_real_log_file(monkeypatch, tmp_
     monkeypatch.setattr("agent_control.supervisor._repo_root", lambda: tmp_path)
     log_dir = tmp_path / ".agent_control" / "logs"
     log_dir.mkdir(parents=True)
-    (log_dir / "worker.ybmpy.log").write_text("line 1\nline 2\nline 3\n", encoding="utf-8")
+    (log_dir / "worker.log").write_text("line 1\nline 2\nline 3\n", encoding="utf-8")
     database_url = f"sqlite:///{tmp_path / 'admin.db'}"
     repositories = _repositories(database_url)
     client = _admin_client(repositories)
