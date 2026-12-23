@@ -526,6 +526,10 @@ class CodeInterpreterAdapterConfig(StrictBaseModel):
     max_output_chars: int = Field(default=12000, ge=100, le=100000)
     max_files_listed: int = Field(default=200, ge=1, le=5000)
     python_executable: str | None = None
+    # Lets the assistant write and edit files in the run's folder, run shell commands there and keep a program (a web server) running,
+    # so it can build something, start it and look at it. A command runs with the owner's rights, without the environment's secrets,
+    # and asks first like running code does.
+    allow_commands: bool = False
     allowed_imports: list[str] = Field(default_factory=list)
     # YBM has no delete operation: a request to delete files is refused and a move is offered instead. A script is the other way to
     # delete (os.remove, shutil.rmtree, Path.unlink, a shell `rm`), so a script that does is refused too, however the approval and

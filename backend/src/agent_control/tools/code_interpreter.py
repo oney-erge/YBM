@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from agent_control.config import CodeInterpreterAdapterConfig
 from agent_control.llm.providers import LLMProvider, strip_code_fences
 from agent_control.prompts import prompt_text, render_prompt
+from agent_control.tools import programs
 from agent_control.schemas import (
     Artifact,
     ArtifactType,
@@ -33,6 +34,13 @@ from agent_control.schemas import (
     ToolVerification,
 )
 from agent_control.tools.contracts import (
+    CodeInterpreterEditFileInput,
+    CodeInterpreterProgramOutputInput,
+    CodeInterpreterReadFileInput,
+    CodeInterpreterRunCommandInput,
+    CodeInterpreterStartProgramInput,
+    CodeInterpreterStopProgramInput,
+    CodeInterpreterWriteFileInput,
     CodeInterpreterBuildTempHelperInput,
     CodeInterpreterGenerateAndRunInput,
     CodeInterpreterHealthInput,
@@ -324,8 +332,11 @@ class CodeInterpreterAdapter:
         provider: LLMProvider | None = None,
         artifacts: object | None = None,
         installable: frozenset[str] = frozenset(),
+        may_push: bool = False,
     ) -> None:
         self.config = config
+        # A command is no way around the switches for Git pushes and installs (tools/programs.py).
+        self.may_push = may_push
         self.provider = provider
         # The packages `dependencies.install` may install (normalized names; empty when that tool is off): a script that fails for want
         # of one of them is told to install it instead of to do without.
@@ -350,6 +361,8 @@ class CodeInterpreterAdapter:
                 output = self._inspect_state(request)
             elif operation == "health":
                 output = await self._health(request)
+            elif operation in BUILD_OPERATIONS and self.config.allow_commands:
+                output = await self._build_step(request, operation)
             else:
                 return failed_result(request, f"unsupported code interpreter operation: {operation}")
         except ApprovalRequired as exc:
@@ -478,6 +491,71 @@ class CodeInterpreterAdapter:
         if regenerated_from_failure:
             output["regenerated_from_failure"] = True
         return output
+
+    async def _build_step(self, request: ToolCallRequest, operation: str) -> dict[str, Any]:
+        """One step of building something in the run's folder: a file written, edited or read, a command run, a program started or stopped."""
+        workspace = self._workspace(request)
+        workspace.mkdir(parents=True, exist_ok=True)
+        returncode, stdout, script_path = 0, "", None
+        created, modified = set(), set()
+        before = _file_snapshot(workspace, max_files=self.config.max_files_listed)
+        if operation in {"write_file", "edit_file", "read_file"}:
+            target = _safe_child_path(workspace, str(request.input["path"]))
+            name = str(target.relative_to(workspace))
+            if operation != "read_file":
+                (modified if target.exists() else created).add(name)
+            if operation == "write_file":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(str(request.input["content"]), encoding="utf-8", newline="")
+                summary = f"Wrote {name} ({target.stat().st_size} bytes)."
+            elif operation == "edit_file":
+                text = target.read_bytes().decode("utf-8")
+                find, replace = str(request.input["find"]), str(request.input["replace"])
+                if "\r\n" in text and "\r\n" not in find:
+                    find, replace = find.replace("\n", "\r\n"), replace.replace("\n", "\r\n")
+                if text.count(find) != 1:
+                    raise ValueError(f"the text to replace is in {name} {text.count(find)} times; give a longer piece that is there once")
+                target.write_bytes(text.replace(find, replace).encode("utf-8"))
+                summary = f"Edited {name}."
+            else:
+                stdout, summary = _page_of(target, name, int(request.input.get("from_line") or 1))
+            script_path = str(target)
+        elif operation in {"run_command", "start_program"}:
+            command = str(request.input["command"])
+            refused = programs.refusal(command, may_push=self.may_push, may_install=bool(self.installable))
+            if refused is None and not self.config.allow_file_deletion and command_deletes_files(command, workspace):
+                refused = "deleting files is switched off, so this command was not run; move them instead"
+            # A script that deletes was not seen when the call was judged, so nobody was asked for it as a delete.
+            if refused is None and command_deletes_files(command, workspace) and not command_deletes_files(command):
+                refused = "this runs a script that deletes files; delete them with a command of its own, so that the person is asked"
+            if refused:
+                raise ValueError(refused)
+            if operation == "run_command":
+                timeout = int(request.input.get("timeout_seconds") or self.config.timeout_seconds)
+                result = await _run_command(command, cwd=workspace, timeout=min(timeout, 900))
+                returncode, stdout = result.returncode, (result.stdout + result.stderr)[-self.config.max_output_chars :]
+                summary = f"The command ended with exit code {returncode}.\n{stdout[-_TAIL_SHOWN:]}"
+            else:
+                key, program = programs.start(command, workspace, request.task_id or "")
+                await asyncio.sleep(3)  # long enough for a server to say where it listens, or to fail
+                returncode, stdout = program.process.poll() or 0, program.tail()
+                state = "is running" if program.process.poll() is None else f"ended with exit code {returncode}"
+                summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
+        else:
+            key = str(request.input["program"])
+            program = programs.stop(key, request.task_id or "") if operation == "stop_program" else programs.get(key, request.task_id or "")
+            code = program.process.poll()
+            stdout = program.tail()
+            state = "was stopped" if operation == "stop_program" else "is running" if code is None else f"ended with exit code {code}"
+            summary = f"Program {key} {state}.\n{stdout[-_TAIL_SHOWN:]}"
+        after = _file_snapshot(workspace, max_files=self.config.max_files_listed)
+        return {
+            "workspace_dir": str(workspace), "script_path": script_path, "stdout": stdout, "stderr": "", "returncode": returncode,
+            "summary": summary, "generated": False, "backend": None, "execution_profile": "build", "sandboxed": False,
+            # What the step made or changed is the record an answer's "I wrote it" is checked against.
+            "files_created": sorted(created | (set(after) - set(before))),
+            "files_modified": sorted((modified | {name for name in set(after) & set(before) if after[name] != before[name]}) - created),
+        }
 
     def _inspect_state(self, request: ToolCallRequest) -> dict[str, Any]:
         workspace = self._workspace(request)
@@ -853,7 +931,32 @@ class CodeInterpreterAdapter:
 _DELETING_METHODS = frozenset({"unlink", "rmtree", "rmdir", "removedirs", "send2trash", "trash"})
 _DELETING_MODULE_NAMES = {"os": {"remove", "unlink", "rmdir", "removedirs"}, "shutil": {"rmtree"}, "pathlib": set()}
 _SHELL_CALLS = frozenset({"run", "call", "Popen", "check_call", "check_output", "system", "popen"})
-_SHELL_DELETE = re.compile(r"(?:^|[\s;&|(])(?:rm|del|erase|rd|rmdir|Remove-Item|ri)(?=[\s;&|)]|$)", re.IGNORECASE)
+#: Also in the quotes a shell takes a command in (`cmd /c "del x"`, `powershell -Command "Remove-Item x"`), and with a switch
+#: stuck to the word (`del/q`). A quoted word anywhere else (`findstr "del"`) is only text.
+_SHELL_DELETE = re.compile(
+    r"""(?:^|[\s;&|({]|(?:/c|/k|-c|-command)\s+["']|(?:powershell|pwsh)(?:\.exe)?\s+["'])"""
+    r"""(?:rm|del|erase|rd|rmdir|Remove-Item|ri)(?=[\s;&|)}"']|/[a-z?](?![\w])|$)""",
+    re.IGNORECASE,
+)
+_PYTHON_INLINE = re.compile(r"""\s-c\s+(?:"((?:\\.|[^"\\])*)"|'([^']*)')""")
+_PYTHON_FILE = re.compile(r"""[^\s"'|;&<>]+\.py\b""")
+
+
+def command_deletes_files(command: str, folder: Path | None = None) -> bool:
+    """Whether a command deletes files: in its own words, in Python given with -c, or in a script of the run folder that it names.
+    A second line, not a sandbox: a program can delete in ways nobody can read from its command."""
+    if _SHELL_DELETE.search(command):
+        return True
+    if any(script_deletes_files(double.replace('\\"', '"') or single) for double, single in _PYTHON_INLINE.findall(command)):
+        return True
+    for named in _PYTHON_FILE.findall(command) if folder else ():
+        try:
+            script = _safe_child_path(folder, named)
+            if script.is_file() and script_deletes_files(script.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def script_deletes_files(code: str) -> list[str]:
@@ -887,7 +990,19 @@ def script_deletes_files(code: str) -> list[str]:
     return sorted(found)
 
 
+#: Offered only with `allow_commands`: what it takes to build something in the run's folder, start it and fix it.
+BUILD_OPERATIONS = ("write_file", "edit_file", "read_file", "run_command", "start_program", "program_output", "stop_program")
+_BUILD_SCHEMAS = {
+    "write_file": CodeInterpreterWriteFileInput, "edit_file": CodeInterpreterEditFileInput, "read_file": CodeInterpreterReadFileInput,
+    "run_command": CodeInterpreterRunCommandInput, "start_program": CodeInterpreterStartProgramInput,
+    "program_output": CodeInterpreterProgramOutputInput, "stop_program": CodeInterpreterStopProgramInput,
+}
+_BUILD_RISKS = {
+    "write_file": RiskLevel.MEDIUM, "edit_file": RiskLevel.MEDIUM, "read_file": RiskLevel.LOW, "run_command": RiskLevel.HIGH,
+    "start_program": RiskLevel.HIGH, "program_output": RiskLevel.LOW, "stop_program": RiskLevel.LOW,
+}
 _CODE_OPERATION_RISKS = {
+    **_BUILD_RISKS,
     "inspect_state": RiskLevel.LOW, "health": RiskLevel.LOW, "run_python": RiskLevel.HIGH, "generate_and_run": RiskLevel.HIGH,
     "solve_once": RiskLevel.HIGH, "build_temp_helper": RiskLevel.HIGH, "repair_script": RiskLevel.HIGH,
 }
@@ -1139,7 +1254,8 @@ async def _run_python_script(executable: str, script_path: Path, workspace: Path
     return await _run_command([executable, str(script_path)], cwd=workspace, timeout=timeout)
 
 
-async def _run_command(args: list[str], *, cwd: Path, timeout: int) -> ProcessExecutionResult:
+async def _run_command(args: list[str] | str, *, cwd: Path, timeout: int) -> ProcessExecutionResult:
+    """Run a program (a list of arguments) or a shell command (one string), with no secrets in its environment."""
     creationflags = 0
     start_new_session = False
     if sys.platform == "win32":
@@ -1147,21 +1263,32 @@ async def _run_command(args: list[str], *, cwd: Path, timeout: int) -> ProcessEx
     else:
         start_new_session = True
     started = time.perf_counter()
-    process = await asyncio.create_subprocess_exec(
-        *args,
+    run = asyncio.create_subprocess_shell if isinstance(args, str) else asyncio.create_subprocess_exec
+    process = await run(
+        *([args] if isinstance(args, str) else args),
         cwd=str(cwd),
+        env=programs.clean_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.DEVNULL,
         creationflags=creationflags,
         start_new_session=start_new_session,
     )
+    group = programs.Group(process.pid)
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError as exc:
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        group.kill()
         await _terminate_process_tree(process)
-        await process.communicate()
+        try:
+            await asyncio.wait_for(process.communicate(), timeout=10)
+        except asyncio.TimeoutError:
+            logger.warning("a stopped command still holds its output: %s", process.pid)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise TimeoutError from exc
+    finally:
+        group.close()
     duration = time.perf_counter() - started
     return ProcessExecutionResult(
         returncode=process.returncode or 0,
@@ -1401,6 +1528,26 @@ def _file_content_previews(workspace: Path, names: list[str]) -> list[tuple[str,
     return previews
 
 
+#: The model is shown about a thousand characters of a step (orchestration/operator.py): the end of what a command printed, where the
+#: error is, and a file a part at a time.
+_TAIL_SHOWN = 600
+_PAGE_CHARS = 1_500
+
+
+def _page_of(target: Path, name: str, first: int) -> tuple[str, str]:
+    """Whole lines of a file from line `first` on, as much as is shown at once, and a heading that says which lines they are."""
+    lines = target.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    if not lines:
+        return "", f"{name} is empty."
+    start = min(first, len(lines)) - 1
+    page, end = "", start
+    while end < len(lines) and (end == start or len(page) + len(lines[end]) <= _PAGE_CHARS):
+        page += lines[end][:_PAGE_CHARS]
+        end += 1
+    more = "" if end >= len(lines) else f" (from_line {end + 1} shows more)"
+    return page, f"{name}, lines {start + 1}-{end} of {len(lines)}{more}:\n{page}"
+
+
 def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     lines = [f"Code interpreter operation completed: {operation}"]
     lines.append(f"Workspace: {output.get('workspace_dir')}")
@@ -1410,6 +1557,10 @@ def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
     if output.get("script_path"):
         lines.append(f"Script: {output['script_path']}")
     lines.append(f"Return code: {output.get('returncode')}")
+    if operation in BUILD_OPERATIONS:
+        # What was done, in words: the name of a started program, needed to ask about it or stop it, is only here.
+        lines.append(str(output.get("summary") or ""))
+        output = {**output, "stdout": ""}
     if output.get("files_created"):
         lines.append("Created files:")
         lines.extend(f"- {path}" for path in output["files_created"])
@@ -1485,6 +1636,8 @@ def _verify_code_interpreter(request: ToolCallRequest, result: ToolCallResult) -
 def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -> None:
     settings = deps.settings
     enabled = capability_enabled(settings, Capability.TERMINAL_RUN) and settings.adapters.code_interpreter.enabled
+    build = BUILD_OPERATIONS if settings.adapters.code_interpreter.allow_commands else ()
+    ask_first = settings.adapters.code_interpreter.require_approval_for_untrusted_run_python
     definitions.append(
         ToolDefinition(
             name="code.interpreter",
@@ -1495,6 +1648,11 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             description=(
                 "generate and run bounded Python scripts through configured local/container backends under "
                 f"{settings.adapters.code_interpreter.workspace_root}"
+            )
+            + (
+                ". To build or change a program there: write_file and edit_file its files, run_command to build or test it, "
+                "start_program for one that keeps running (a web server), program_output to read what it prints, stop_program"
+                if build else ""
             ),
             operations=(
                 "run_python",
@@ -1504,6 +1662,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "build_temp_helper",
                 "repair_script",
                 "health",
+                *build,
             ),
             operation_schemas={
                 "run_python": CodeInterpreterRunPythonInput,
@@ -1513,6 +1672,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "build_temp_helper": CodeInterpreterBuildTempHelperInput,
                 "repair_script": CodeInterpreterRepairScriptInput,
                 "health": CodeInterpreterHealthInput,
+                **{name: _BUILD_SCHEMAS[name] for name in build},
             },
             operation_output_schemas={
                 "run_python": CodeInterpreterOutput,
@@ -1522,11 +1682,13 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "build_temp_helper": CodeInterpreterOutput,
                 "repair_script": CodeInterpreterOutput,
                 "health": CodeInterpreterOutput,
+                **{name: CodeInterpreterOutput for name in build},
             },
             default_operation="run_python",
             risk_resolver=lambda value: (
                 RiskLevel.CRITICAL
-                if settings.adapters.code_interpreter.allow_file_deletion and script_deletes_files(str(value.get("code") or ""))
+                if settings.adapters.code_interpreter.allow_file_deletion
+                and (script_deletes_files(str(value.get("code") or "")) or command_deletes_files(str(value.get("command") or "")))
                 else _CODE_OPERATION_RISKS.get(str(value.get("operation") or "run_python"), RiskLevel.HIGH)
             ),
             operation_risks={
@@ -1537,6 +1699,7 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "solve_once": RiskLevel.HIGH,
                 "build_temp_helper": RiskLevel.HIGH,
                 "repair_script": RiskLevel.HIGH,
+                **{name: _BUILD_RISKS[name] for name in build},
             },
             # Execution may fall back to a local unsandboxed process. This
             # gate is runtime-owned and cannot be bypassed by Full Access or
@@ -1550,8 +1713,9 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                     "solve_once",
                     "build_temp_helper",
                     "repair_script",
+                    *(name for name in ("run_command", "start_program") if name in build),
                 )
-                if settings.adapters.code_interpreter.require_approval_for_untrusted_run_python
+                if ask_first
                 else ()
             ),
             approval_reasons={
@@ -1560,6 +1724,8 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "solve_once": "generates and runs Python code to answer a one-off computation",
                 "build_temp_helper": "generates and runs a helper Python script",
                 "repair_script": "generates and runs a modified version of a previously failing script",
+                **({"run_command": "runs this command on your computer, with your rights",
+                    "start_program": "starts this program on your computer and leaves it running"} if build else {}),
             },
             verify=_verify_code_interpreter,
             examples=(
@@ -1578,4 +1744,5 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             provider=deps.provider,  # type: ignore[arg-type]
             artifacts=deps.artifact_repository,
             installable=frozenset(_normalized_package(name) for name in dependencies.allowed_packages) if installer_on else frozenset(),
+            may_push=capability_enabled(settings, Capability.GITHUB_PUSH),
         )
