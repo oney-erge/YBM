@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from agent_control.backup import run_backup
+from agent_control.backup import restore_check, run_backup
 from agent_control.export import run_export
 from agent_control.bootstrap import admin_console_url, run_doctor, run_setup
 from agent_control.updates import check_for_updates
@@ -762,7 +762,7 @@ def run_health() -> int:
 
 def run_restore_check() -> int:
     """Open the newest backup in a scratch folder and count what it holds (upkeep.py): a backup that cannot be read is found now, not when it is needed."""
-    from agent_control.upkeep import newest_backup, restore_check
+    from agent_control.upkeep import newest_backup
 
     latest = newest_backup()
     if latest is None:

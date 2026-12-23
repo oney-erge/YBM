@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  # Every pull request, whatever it is based on: with a filter on main, a series of pull requests that build on each other ran no check at all.
   pull_request:
-    branches: [main]
   # Release calls this workflow at the tag commit and cannot publish unless
   # every job below succeeds.
   workflow_call:
@@ -150,7 +150,10 @@ jobs:
           cache-suffix: backend-quality
       - run: uv sync --frozen --extra test --extra dev
       - run: uv run --frozen ruff check .
-      - run: uv run --frozen --with pip-audit pip-audit
+      # An advisory without a fixed release is passed over here only when the code it is about is never run, and the reason is written down. The nightly audit
+      # (security-audit.yml) does not pass over it, so its issue stays open until a fixed release is out and the line is removed.
+      #   GHSA-rr9w-vmjp-9cg9 (pillow 13.0.0 and earlier): a crash in ImageMath. Nothing here uses ImageMath, and ruff refuses an import of it (backend/pyproject.toml).
+      - run: uv run --frozen --with pip-audit pip-audit --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - run: uv run --frozen python ../scripts/check_markdown_links.py
       - run: uv run --frozen python ../scripts/check_no_em_dash.py
 
