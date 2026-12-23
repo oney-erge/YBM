@@ -169,19 +169,15 @@ def test_the_assistants_own_offer_is_not_the_user_naming_a_coding_agent() -> Non
     assert RequestFacts.from_task(TaskRecord(objective=odd, metadata={"original_message_text": request})).providers == ()
 
 
-def test_a_request_about_a_relative_time_gets_todays_date_and_no_other_does() -> None:
-    """Live 11/15: "which files were modified in the last week?" was answered "What is today's date?" because the Operator was never told."""
-    from datetime import datetime, timezone
+def test_every_request_is_told_the_date_and_the_line_stays_the_same_while_the_task_runs() -> None:
+    """Live 11/15: "which files were modified in the last week?" was answered "What is today's date?". Live 12/23: "by January 13" in the notes became 2026."""
+    from datetime import datetime, timedelta, timezone
 
-    from agent_control.orchestration.request_facts import ALL_FACT_QUESTIONS, CHECKS_KEY, FACT_CONFIRM_AT, FACT_CONFIRM_AT_BY_NAME, today_note
+    from agent_control.orchestration.request_facts import today_note
+    from agent_control.testing.scripted_llm import fixture_key
 
-    assert "depends_on_today" in ALL_FACT_QUESTIONS
-    assert FACT_CONFIRM_AT_BY_NAME["depends_on_today"] < FACT_CONFIRM_AT  # a line of date is cheap: read at a lower mark than the facts that change what runs
-    now = datetime(2026, 11, 15, 15, 56, tzinfo=timezone.utc)
-    note = today_note({"depends_on_today": True}, now)
-    assert "Today is Sunday, November 15, 2026" in note and "15:56" in note and "do not ask the person for the date" in note
-    # every other request: no change to its prompt at all
-    assert today_note({"depends_on_today": False}, now) == ""
-    assert today_note({"counts_things": True}, now) == ""
-    assert today_note(None, now) == "" and today_note("yes", now) == ""
-    assert CHECKS_KEY == "fact_checks"
+    began = datetime(2026, 11, 15, 15, 56, tzinfo=timezone.utc)
+    note = today_note(began, began)
+    assert "Today is Sunday, November 15, 2026" in note and "15:56" in note and "do not ask the person for the date" in note and "which year" in note
+    assert today_note(began, began + timedelta(minutes=40)) == note != today_note(began, began + timedelta(days=1))
+    assert fixture_key("decide", "s", f"a{note}\nb") == fixture_key("decide", "s", "a\nb")  # a recorded prompt is the same prompt tomorrow

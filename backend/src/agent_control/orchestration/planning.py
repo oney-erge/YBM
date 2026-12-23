@@ -17,7 +17,7 @@ from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_STRATEGY,
 )
 from agent_control.orchestration.request_facts import (
-    ADDED_FACT_QUESTIONS, ASKED_KEY, CHECKS_KEY, FACTS_IN_THE_PROMPT, RequestFacts, own_and_objective, own_words, today_note,
+    ADDED_FACT_QUESTIONS, ASKED_KEY, CHECKS_KEY, RequestFacts, own_and_objective, own_words, today_note,
 )
 from agent_control.orchestration.tool_scope import scope_catalog_text, scope_for_task
 from agent_control.plans.stage import answer_for as plan_answer
@@ -208,13 +208,8 @@ class PlanningStage:
             **task.metadata, CHECKS_KEY: {**(task.metadata.get(CHECKS_KEY) or {}), **answers}, ASKED_KEY: [*(task.metadata.get(ASKED_KEY) or ()), *names],
         })
 
-    async def _with_facts_for_the_prompt(self, task: TaskRecord) -> TaskRecord:
-        """Before the first model call: only the facts its prompt says something about. The others are asked beside that call (`_beside`)."""
-        names = tuple(name for name in self._facts_to_ask(task) if name in FACTS_IN_THE_PROMPT)
-        return self._keep_facts(task, names, await self._ask_facts(task, names))
-
     async def _beside(self, task: TaskRecord, deciding: Awaitable[T]) -> tuple[T, tuple[str, ...], dict[str, bool] | None]:
-        """Ask the rest of the facts while the model decides, and wait for both.
+        """Ask the facts about the request while the model decides, and wait for both.
 
         Every rule that reads them runs on the decision, so they are needed after the call and not before it. The decision model runs on the
         processor and the Operator's on the graphics card, so together they take as long as the longer one. The answers come back to the caller,
@@ -265,7 +260,7 @@ class PlanningStage:
             (context.PROJECT, self._project_planner_context(metadata)),
             (context.ABILITIES, str(metadata.get("ability_notes") or "")),
             (context.GOAL, str(metadata.get("goal_notes") or "")),
-            (context.TODAY, today_note(metadata.get(CHECKS_KEY))),
+            (context.TODAY, today_note(task.created_at)),
             (context.LAST_EXCHANGE, context.last_exchange(self.repositories.episodes, task.conversation_id, str(metadata.get("original_message_text") or ""))),
             (context.PROJECT_INDEX, projects_memory.index_text(self.repositories)),
         ])

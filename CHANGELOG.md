@@ -38,6 +38,7 @@ are in [docs/DESIGN.md](docs/DESIGN.md) and in its pull request. The long entrie
 
 ### Fixed
 
+- The assistant always knows today's date. Before, it was told only when the request itself spoke of a time, so "by January 13" in your notes could become last January.
 - A damaged or password-protected PDF is said to be unreadable. Before, its raw bytes came back as the text of the document.
 - A program or a page that failed is said to have failed. Before, YBM could write a file of its own in its place (a workbook with example rows, a page with the request on it, a script with facts about monkeys) and report success.
 - A purchase could be approved from a card that showed only the model's own words. The card now says what the click lands on (S1).
