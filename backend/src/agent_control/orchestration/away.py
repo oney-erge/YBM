@@ -3,7 +3,8 @@
 It changes no setting. While it is on for a chat:
 - a task from that chat does not stop to ask a question (worker.py). It approves nothing more because of that;
 - the access groups chosen in `channels.telegram.away_groups` are used without an approval, critical calls included (executor.py);
-- the computer and its screen are kept awake, so that it does not lock itself (`AwayKeeper`).
+- the computer and its screen are kept awake, so that it does not lock itself (`AwayKeeper`);
+- an approval that is asked for stays open until the time given, not the usual few minutes; a purchase does not (`open_until_back`).
 Policy still decides what is allowed at all, money still waits, and an operation that always asks still asks. The state is one small file, written by the
 chat process and read by the worker.
 """
@@ -22,7 +23,7 @@ from pathlib import Path
 
 from agent_control.jobs.awake import KeepAwake
 from agent_control.policy.access_modes import ACCESS_GROUPS
-from agent_control.schemas import Capability, TaskRecord, ToolCallRequest, utc_now
+from agent_control.schemas import ApprovalRequest, Capability, TaskRecord, ToolCallRequest, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,16 @@ def allows(task: TaskRecord | None, request: ToolCallRequest, groups: list[str],
         return False
     chat = str(task.metadata.get("source_chat_id") or "")
     return bool(chat) and current(chat, path=path) is not None
+
+
+def open_until_back(approval: ApprovalRequest, task: TaskRecord | None, *, path: Path = AWAY_FILE) -> ApprovalRequest:
+    """A question asked while the person is away stays open until the time they gave, so that the task is not lost after the usual
+    few minutes. Callers keep that short time for a purchase: prices and stock change."""
+    chat = str(task.metadata.get("source_chat_id") or "") if task is not None else ""
+    entry = current(chat, path=path) if chat else None
+    if entry is None or entry.until <= approval.expires_at:
+        return approval
+    return approval.model_copy(update={"expires_at": entry.until})
 
 
 def idle_seconds() -> float | None:
