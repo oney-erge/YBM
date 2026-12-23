@@ -24,6 +24,7 @@ that stops new work from landing outside a home.
 | **Turning the model's call into a real call** | `tools/call_schema.py` with the tool's own contract in `tools/contracts.py`, checked per operation | `orchestration/call_rewrites.py` keeps only rules that carry policy; alias tables that only fix the shape of a call are deleted |
 | **Long work** | `jobs/` (one runner, one `Unit`, kinds: research, investigate, watch, survey, monitors) | Nothing: new long work is a new kind of job, not a new loop |
 | **What it can do** | `abilities/` (one index) and `skills/` (procedures) | Nothing: a new capability is a record in the index |
+| **Seeing and using the screen** | `tools/screen.py`: the picture, the numbered elements, the one conversion from the model's 0 to 1000 scale to pixels, what changed between two pictures, and the actions | The desktop goal loop stays in `tools/computer_use.py` until the engine of [PLAN.md](PLAN.md) takes it |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
 
 **Planned, not built:** [PLAN.md](PLAN.md#4-the-design-one-engine) puts the rows "After a failure", "Done, and true" and "Long work", and the loop inside `computer.use`, into one
@@ -175,3 +176,19 @@ change no longer fits (WAL journaling broke the cross-process tests; a cap on ch
 needs its own typing pass). Four findings stay open and are listed under Known limits in `ROADMAP.md`. **Measured.** The full suite: 3,529 passed and
 5 skipped (3,522 and 2 before), with the audit's own tests for each kept fix. No prompt, tool schema or recorded fixture changes, so there is no live
 before-and-after.
+
+### E1. Aim and sight (2026-12-22)
+
+**What failed.** The desktop loop missed what it clicked and did not know what it had done. (1) The list of Windows elements was always empty: the code called a method
+pywinauto does not have, and the error was caught. (2) The 9B gives positions on a 0 to 1000 scale of the picture and the code read them as pixels: of 18 buttons on drawn
+screens, 0 were hit as read and 18 on the scale. (3) Each step was asked without the steps before it, so it repeated one or said it was done: 0 of 15 drawn goals on the 9B
+and 1 on the 27B. (4) A scroll of three notches moved 3/120 of one, letters outside ASCII were dropped, the offset of a second monitor was ignored, and there was no right
+click. (5) On a card under 24 GB, Ollama gives 4,096 tokens of context unless it is asked for more, and its OpenAI-shaped address cannot ask; it also runs a thinking model
+with thinking on. **Home.** A new one for the screen, `tools/screen.py`; the loop stays in `tools/computer_use.py`; talking to a local Ollama is `llm/providers.py`.
+**What it adds.** (1) One unit: a model sees and answers positions on 0 to 1000, and can click a listed element by its number. (2) A record of the goal's own steps: each
+action, what the screen then did (computed by code from the two pictures), what the model saw and what it chose to remember; an action that changes nothing three times ends
+the goal, and so does a mouse the person has moved. (3) Right click, drag, wheel notches, any character, every monitor, and the element list read in one cached call. (4)
+`OllamaProvider`: Ollama's own API, a 16K context unless the profile says otherwise, thinking off, the schema as `format`. The model offered first is `qwen3.5:9b`, which
+reads and sees in 6.6 GB. (5) One desktop goal may take 30 steps instead of 8. (6) The money check reads every control of the window, looks again just before it presses, and counts Enter as a press; it reads names, so a button with no name or drawn as a picture is not recognised. **What it replaces and deletes.** `WindowsComputerBackend`, the click by name in pixels
+(`_named_click`), the step prompt without a record, and Ollama through `/v1`. **Measured.** Unit tests (`test_screen.py`, `test_llm_provider.py`); no recorded scenario
+fixture holds the desktop prompts. Live comparison: not run yet.

@@ -498,7 +498,7 @@ adapters:
     screenshot_format: "png"
   computer_use:
     enabled: false
-    max_steps: 8   # steps of one run_goal
+    max_steps: 30   # steps of one run_goal; it stops sooner when an action keeps changing nothing
     step_delay_seconds: 0.4
     screenshot_dir: ".agent_control/computer_use/screenshots"
     allowed_apps: []

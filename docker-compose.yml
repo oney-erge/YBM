@@ -11,7 +11,7 @@
 #
 # Bring a local model along too:
 #   docker compose --profile ollama up -d
-#   docker compose exec ollama ollama pull qwen3:8b
+#   docker compose exec ollama ollama pull qwen3.5:9b
 #
 # Desktop control, screenshots, and the VS Code bridge do not work in here -
 # there is no session to attach to. `ybm doctor` reports them as unavailable

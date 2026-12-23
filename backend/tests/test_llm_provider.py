@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from agent_control.config import LLMProfileConfig
-from agent_control.llm.providers import OpenAICompatibleProvider
+from agent_control.llm.providers import OllamaProvider, OpenAICompatibleProvider, build_provider_for_profile
 
 
 @pytest.mark.asyncio
@@ -407,3 +407,42 @@ async def test_a_structured_answer_that_stops_at_the_cap_is_named_in_the_log(mon
         await provider.generate_structured("system", "user", TinyStructuredOutput)
 
     assert any("structured_call_ran_long" in record.getMessage() and "TinyStructuredOutput" in record.getMessage() for record in caplog.records)
+
+
+class _Answer(BaseModel):
+    city: str
+
+
+@pytest.mark.asyncio
+async def test_a_local_ollama_is_asked_in_its_own_api_with_a_context_that_fits(monkeypatch, tmp_path) -> None:
+    """Its OpenAI-shaped endpoint keeps 4,096 tokens on a small GPU and thinks first; the native one can be told both."""
+    image = tmp_path / "screen.png"
+    image.write_bytes(b"fake-image")
+    profile = LLMProfileConfig(model="qwen3.5:9b", base_url="http://127.0.0.1:11434/v1", api_key_env=None, max_tokens=128)
+    provider = build_provider_for_profile(profile)
+    assert isinstance(provider, OllamaProvider)
+    sent: list[tuple[str, dict]] = []
+
+    async def post(url: str, payload: dict, headers: dict) -> dict:
+        sent.append((url, payload))
+        return {"message": {"content": '{"city": "Oslo"}'}, "done_reason": "stop", "prompt_eval_count": 900, "eval_count": 7}
+
+    monkeypatch.setattr(provider, "_post", post)
+
+    assert await provider.generate_multimodal_text("system", "describe", [str(image)]) == '{"city": "Oslo"}'
+    assert (await provider.generate_structured("system", "where", _Answer)).city == "Oslo"
+
+    url, seen = sent[0]
+    assert url == "http://127.0.0.1:11434/api/chat"
+    assert seen["think"] is False
+    assert seen["options"] == {"num_ctx": 16384, "num_predict": 128, "temperature": profile.temperature}
+    assert seen["messages"][1] == {"role": "user", "content": "describe", "images": [base64.b64encode(b"fake-image").decode("ascii")]}
+    assert sent[1][1]["format"] == _Answer.model_json_schema()
+    assert provider.last_usage["prompt_tokens"] == 900
+
+
+def test_only_an_ollama_server_is_spoken_to_that_way() -> None:
+    named = LLMProfileConfig(model="m", base_url="http://gpu-box:8080/v1", provider="ollama")
+    localdeploy = LLMProfileConfig(model="m", base_url="http://127.0.0.1:8000/v1")
+    assert type(build_provider_for_profile(named)) is OllamaProvider
+    assert type(build_provider_for_profile(localdeploy)) is OpenAICompatibleProvider

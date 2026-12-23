@@ -1,31 +1,28 @@
-Objective:
+Goal:
 ${objective}
 
-Step number: ${step_number}
+What you did so far, oldest first:
+${history}
 
-Observation JSON:
+Notes you kept:
+${notes}
+
+Screen information:
 ${observation}
 
-Return JSON with this shape:
+Reply with one JSON object only:
+{"seen": "what the screen shows now that matters, and whether the last action worked", "left": "which parts of the goal are still not done", "note": "a value on this screen you will need later, or empty", "action": {...}}
 
-{
-  "completed": false,
-  "summary": "brief reason",
-  "action": {
-    "type": "wait"
-  }
-}
+Actions:
+- {"type": "click", "element": 3} or {"type": "click", "x": 500, "y": 500}; also double_click and right_click
+- {"type": "type", "text": "..."} types into the field that has the focus, so click the field first
+- {"type": "hotkey", "keys": ["ctrl", "a"]}, also for one key: ["enter"], ["tab"], ["esc"]
+- {"type": "scroll", "clicks": -3} scrolls down (a positive number scrolls up); x and y are optional
+- {"type": "drag", "x": 100, "y": 100, "to_x": 400, "to_y": 100}
+- {"type": "wait", "seconds": 2}
+- {"type": "focus_window", "title_contains": "..."}
+- {"type": "launch_app", "app": "notepad"}
+- {"type": "open_path", "path": "..."}
+- {"type": "done"}
 
-Allowed action types:
-- click: requires x, y
-- double_click: requires x, y
-- type: requires text
-- hotkey: requires keys list
-- scroll: requires clicks, optional x, y
-- drag: requires x, y, to_x, to_y, optional duration_seconds
-- wait: optional seconds
-- focus_window: requires title_contains
-- open_path: requires path
-- launch_app: requires app
-
-If the objective is done, return completed=true and omit action or set action to {"type":"wait"}.
+One action per reply. Choose done only when the screen or your record shows that every part of the goal is done.

@@ -4,6 +4,7 @@ import json
 import logging
 import base64
 import mimetypes
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -190,24 +191,29 @@ class OpenAICompatibleProvider:
 
         started_at = datetime.now(timezone.utc)
         start = time.monotonic()
+        data = await self._post(f"{self.profile.base_url.rstrip('/')}/chat/completions", payload, headers)
+        self._remember(payload["messages"], data, started_at, start)
+        return data
+
+    async def _post(self, url: str, payload: dict, headers: dict) -> dict:
         async with httpx.AsyncClient(timeout=self.profile.timeout_seconds) as client:
-            url = f"{self.profile.base_url.rstrip('/')}/chat/completions"
             response = await client.post(url, headers=headers, json=payload)
             try:
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 raise ValueError(_http_error_detail(exc.response)) from exc
-            data = dict(response.json())
-            self.last_usage = _normalize_usage(data.get("usage"), model=self.profile.model)
-            self.last_request = payload["messages"]
-            try:
-                self.last_response_text = str(data["choices"][0]["message"]["content"])
-            except (KeyError, IndexError, TypeError):
-                self.last_response_text = None
-            self.last_model = self.profile.model
-            self.last_started_at = started_at
-            self.last_latency_ms = (time.monotonic() - start) * 1000
-            return data
+            return dict(response.json())
+
+    def _remember(self, messages: list[dict], data: dict, started_at: datetime, start: float) -> None:
+        self.last_usage = _normalize_usage(data.get("usage"), model=self.profile.model)
+        self.last_request = messages
+        try:
+            self.last_response_text = str(data["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, TypeError):
+            self.last_response_text = None
+        self.last_model = self.profile.model
+        self.last_started_at = started_at
+        self.last_latency_ms = (time.monotonic() - start) * 1000
 
     def _api_key(self) -> str | None:
         if self.profile.api_key:
@@ -215,6 +221,70 @@ class OpenAICompatibleProvider:
         if self.profile.api_key_env:
             return read_env_value(self.profile.api_key_env)
         return None
+
+
+#: Context asked of Ollama when the profile names none. Ollama gives a GPU under 24 GB only 4,096 tokens by default, and cuts what does not fit without saying so.
+OLLAMA_CONTEXT_TOKENS = 16_384
+
+
+class OllamaProvider(OpenAICompatibleProvider):
+    """A local Ollama server, spoken to in its own API.
+
+    Its OpenAI-shaped endpoint has no way to say how long the context must be, and runs a thinking model with thinking on, which made the 9B several times slower.
+    """
+
+    async def _chat(
+        self,
+        system_prompt: str,
+        user_prompt: str | list[dict],
+        response_format: dict | None,
+        *,
+        temperature: float | None = None,
+    ) -> dict:
+        messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
+        payload: dict = {
+            "model": self.profile.model,
+            "messages": [messages[0], _ollama_message(user_prompt)],
+            "stream": False,
+            "think": False,
+            "options": {
+                "num_ctx": self.profile.context_limit or OLLAMA_CONTEXT_TOKENS,
+                "num_predict": self.profile.max_tokens,
+                "temperature": temperature if temperature is not None else self.profile.temperature,
+            },
+        }
+        if response_format:
+            payload["format"] = response_format["json_schema"]["schema"]
+        root = re.sub(r"/v1$", "", self.profile.base_url.rstrip("/"))
+        api_key = self._api_key()
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        started_at = datetime.now(timezone.utc)
+        start = time.monotonic()
+        answer = await self._post(f"{root}/api/chat", payload, headers)
+        data = {
+            "choices": [{"message": {"content": (answer.get("message") or {}).get("content", "")}, "finish_reason": answer.get("done_reason")}],
+            "usage": {"prompt_tokens": answer.get("prompt_eval_count"), "completion_tokens": answer.get("eval_count")},
+        }
+        self._remember(messages, data, started_at, start)
+        return data
+
+
+def _ollama_message(user_prompt: str | list[dict]) -> dict:
+    """The user's turn as Ollama takes it: the text, with any pictures beside it as bare base64."""
+    if isinstance(user_prompt, str):
+        return {"role": "user", "content": user_prompt}
+    text = "\n".join(part["text"] for part in user_prompt if part.get("type") == "text")
+    images = [part["image_url"]["url"].split(",", 1)[-1] for part in user_prompt if part.get("type") == "image_url"]
+    return {"role": "user", "content": text, **({"images": images} if images else {})}
+
+
+def _is_ollama(profile: LLMProfileConfig) -> bool:
+    if profile.provider == "ollama":
+        return True
+    try:
+        return profile.provider == "openai_compatible" and urlparse(profile.base_url or "").port == 11434
+    except ValueError:
+        return False
 
 
 class FailoverLLMProvider:
@@ -340,6 +410,8 @@ def build_provider_for_profile(profile: LLMProfileConfig, *, role: str = "llm") 
         from agent_control.llm.anthropic_provider import AnthropicProvider
 
         return AnthropicProvider(profile)
+    if _is_ollama(profile):
+        return OllamaProvider(profile)
     if profile.provider == "openai_compatible":
         return OpenAICompatibleProvider(profile)
     raise ValueError(f"unsupported {role} LLM provider: {profile.provider}")
