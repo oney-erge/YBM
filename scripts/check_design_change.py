@@ -56,8 +56,11 @@ MINIMAL_LINES = 150
 
 _BOX = re.compile(r"^\s*[-*]\s*\[(?P<mark>[ xX])\]\s*(?P<name>minimal|design)\b", re.IGNORECASE | re.MULTILINE)
 _NEW_TABLE = re.compile(r"\bCREATE\s+TABLE\b|\bADD\s+COLUMN\b", re.IGNORECASE)
-_NEW_FIELD = re.compile(r"^\s{4,8}[a-z_][a-z0-9_]*\s*:\s*[A-Za-z_][\w\[\], |.\"']*=")
-_NEW_TOOL = re.compile(r"\bToolDefinition\(|\boperations\s*=\s*\(")
+_NEW_FIELD = re.compile(r"^\s{4,8}([a-z_][a-z0-9_]*)\s*:\s*[A-Za-z_][\w\[\], |.\"']*=")
+_TOOL = re.compile(r"\bToolDefinition\(")
+_OPERATIONS = re.compile(r"\boperations\s*=\s*\(")
+_LITERAL = re.compile(r"\bLiteral\[")
+_QUOTED = re.compile(r"""["']([^"']+)["']""")
 _NEW_PATTERN = re.compile(r"\bre\.compile\(")
 _PROMISE = re.compile(r"\*\*Still to delete by (?P<day>\d{4}-\d{2}-\d{2})\.\*\* (?P<what>[^.]+)")
 
@@ -67,6 +70,7 @@ class Change:
     path: str
     status: str = "M"  # A added, M modified, D deleted, R renamed
     added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
 
 
 def labels_in(body: str) -> list[str]:
@@ -83,6 +87,14 @@ def _code_lines(lines: list[str]) -> int:
     return sum(1 for line in lines if line.strip() and not line.strip().startswith("#"))
 
 
+def _new_names(change: Change, line_with: re.Pattern[str], name: re.Pattern[str]) -> set[str]:
+    """What the lines a change adds name and the lines it takes away did not: a list with one operation fewer, or another default for a key, brings nothing new."""
+    def named(lines: list[str]) -> set[str]:
+        return {found for line in lines if line_with.search(line) for found in name.findall(line)}
+
+    return named(change.added) - named(change.removed)
+
+
 def minimal_violations(changes: list[Change]) -> list[str]:
     """What a change may not do and still call itself Minimal."""
     found: list[str] = []
@@ -93,11 +105,12 @@ def minimal_violations(changes: list[Change]) -> list[str]:
             found.append(f"a new module: {change.path}")
         if name == "storage/migrations.py" and any(_NEW_TABLE.search(line) for line in change.added):
             found.append("a new table or column (storage/migrations.py)")
-        if name == "config.py" and any(_NEW_FIELD.match(line) for line in change.added):
+        if name == "config.py" and _new_names(change, _NEW_FIELD, _NEW_FIELD):
             found.append("a new config key (config.py)")
-        if name.startswith("tools/") and any(_NEW_TOOL.search(line) for line in change.added):
+        tools = sum(bool(_TOOL.search(line)) for line in change.added) - sum(bool(_TOOL.search(line)) for line in change.removed)
+        if name.startswith("tools/") and (tools > 0 or _new_names(change, _OPERATIONS, _QUOTED)):
             found.append(f"a new tool or tool operation ({change.path})")
-        if name == "tools/contracts.py" and any("Literal[" in line for line in change.added):
+        if name == "tools/contracts.py" and _new_names(change, _LITERAL, _QUOTED):
             found.append("a new tool operation (tools/contracts.py)")
         if any(change.path.startswith(home) or change.path == home for home in PATTERN_HOMES) and any(_NEW_PATTERN.search(line) for line in change.added):
             found.append(f"a new pattern that matches wording ({change.path})")
@@ -222,6 +235,8 @@ def changes_since(base: str) -> list[Change]:
             current = found.get(line[6:]) if line.startswith("+++ b/") else None
         elif current is not None and line.startswith("+") and not line.startswith("+++"):
             current.added.append(line[1:])
+        elif current is not None and line.startswith("-") and not line.startswith("--- "):
+            current.removed.append(line[1:])
     return list(found.values())
 
 
