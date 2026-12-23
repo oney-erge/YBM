@@ -449,6 +449,8 @@ def _pending_actions(task: TaskRecord) -> list[str]:
     for call in calls or []:
         if isinstance(call, dict) and call.get("tool_name"):
             tool_input = call.get("tool_input") if isinstance(call.get("tool_input"), dict) else {}
+            if call.get("lands_on"):
+                tool_input = {**tool_input, "lands_on": call["lands_on"]}
             actions.append(describe_action(str(call["tool_name"]), tool_input))
     return actions[:12]
 

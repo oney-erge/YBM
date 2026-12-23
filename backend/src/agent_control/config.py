@@ -568,7 +568,7 @@ class DesktopAdapterConfig(StrictBaseModel):
 
 class ComputerUseAdapterConfig(StrictBaseModel):
     enabled: bool = False
-    max_steps: int = Field(default=8, ge=1, le=50)
+    max_steps: int = Field(default=30, ge=1, le=50)
     step_delay_seconds: float = Field(default=0.4, ge=0.0, le=10.0)
     screenshot_dir: str = ".agent_control/computer_use/screenshots"
     allowed_apps: list[str] = Field(default_factory=list)
