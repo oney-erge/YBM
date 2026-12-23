@@ -10,7 +10,7 @@ Only for a change that touches `backend/src/agent_control/`. Tick exactly one; t
 ## Verification
 
 - [ ] `uv sync --frozen --extra test --extra dev` then `uv run --frozen pytest -n auto --dist loadfile` (from `backend/`)
-- [ ] `uv run --frozen ruff check .` (from `backend/`)
+- [ ] `uv run --frozen ruff check . ../scripts` (from `backend/`)
 - [ ] `npm run compile` (from `vscode-extension/`, if touched)
 - [ ] Scenario fixtures re-recorded if this touches prompts, tool schemas, or workspace layout (see `docs/archive/HISTORY.md`)
 

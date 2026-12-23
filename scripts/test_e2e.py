@@ -46,7 +46,7 @@ async def main(message: str, max_wait_s: int = 360) -> None:
     known_ids = {t["id"] for t in before.get("tasks", [])}
 
     client = TelegramClient(SESSION, API_ID, API_HASH)
-    print(f"Connecting Telegram client...")
+    print("Connecting Telegram client...")
     print(f"Message: {message}")
     print()
     async with client:
@@ -98,7 +98,7 @@ async def main(message: str, max_wait_s: int = 360) -> None:
         print()
         print("=" * 70)
         print(f"FINAL status: {task.get('status')}")
-        print(f"synthesized_answer:")
+        print("synthesized_answer:")
         print((meta.get("synthesized_answer") or "(none)")[:1200])
         print()
         print(f"replan_count: {meta.get('replan_count', 0)}")

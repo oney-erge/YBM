@@ -167,7 +167,7 @@ Choose checks in proportion to the change:
   that sync, a bare `uv run --frozen pytest` can silently resolve to a
   system-installed `pytest` outside the project's `.venv` and fail with
   `ModuleNotFoundError` instead of running the suite.
-- Python quality: from `backend`, run `uv run --frozen ruff check .` (same
+- Python quality: from `backend`, run `uv run --frozen ruff check . ../scripts` (same
   sync prerequisite as above).
 - Admin console: from `frontend`, run `npx tsc -b --noEmit` and `npm run build`.
 - VS Code extension: from `vscode-extension`, run `npm run compile`.

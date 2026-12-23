@@ -136,22 +136,6 @@ def admin_get(path: str, timeout: int = 10) -> Any:
         return json.loads(r.read())
 
 
-def admin_post(path: str, payload: dict[str, Any], timeout: int = 10) -> Any:
-    url = f"{ADMIN_BASE}{path}"
-    headers = {"Content-Type": "application/json"}
-    admin_token = os.getenv("AGENT_ADMIN_TOKEN")
-    if admin_token:
-        headers["X-Agent-Control-Admin-Token"] = admin_token
-    request = urlrequest.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    with urlrequest.urlopen(request, timeout=timeout) as r:
-        return json.loads(r.read())
-
-
 def admin_summary() -> dict:
     return admin_get("/admin/api/summary?task_limit=30")
 
