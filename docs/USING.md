@@ -160,6 +160,14 @@ After YBM moves or renames files, you can put them back. In the console, press *
 
 It never overwrites. A file that is no longer where YBM left it is skipped, and a name that is taken is saved as a copy. Folders that the move created are removed only if they are empty. A task keeps at most 300 moves. Undo covers moves and renames only: it does not restore a deleted or edited file.
 
+## Use it from another agent
+
+Claude Code, Codex and other programs that speak MCP can give YBM work. In a copy of this repository Claude Code finds it by itself (`.mcp.json`). With the
+[Python package](INSTALL.md#python-package) installed, register the command `ybm-mcp`, for example `claude mcp add ybm -- ybm-mcp`. YBM has to be running for the work to be done.
+
+The other agent can create a task, read its result and its receipt, see what waits for you, and ask for a move to be undone. It cannot approve anything. What needs your yes is asked in
+your last Telegram chat, with who asked and for what, or in the console when you do not use Telegram.
+
 ## Check that the whole chain works
 
 This proves intake, classification, persistence, the worker, tool execution, the audit trail, and result

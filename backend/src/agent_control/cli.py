@@ -53,7 +53,6 @@ from agent_control.orchestration.worker import TaskNotificationSink
 from agent_control.policy import PolicyEngine
 from agent_control.recovery import RetryPolicy
 from agent_control.heartbeat import run_heartbeat_forever
-from agent_control.plans.runner import routing_of
 from agent_control.scheduler import run_scheduler_forever
 from agent_control.schemas import AuditEventType, ChannelType, TaskRecord, TaskStatus
 from agent_control.jobs.io import build_io as build_job_io
@@ -477,7 +476,7 @@ def _worker_kwargs(settings: AppSettings, repositories: Repositories, audit: Aud
         audit_logger=audit,
         telegram_client=_telegram_client(settings, audit),
     )
-    notification_sink = RoutingNotificationSink(settings, audit, approvals=repositories.approvals, plans=repositories.plans)
+    notification_sink = RoutingNotificationSink(settings, audit, approvals=repositories.approvals, plans=repositories.plans, owners_chat=repositories.tasks.owners_chat)
     major_provider = build_major_llm_provider(settings)
     operator_provider = build_role_llm_provider(settings, "operator") or provider
     auditor_provider = build_role_llm_provider(settings, "auditor") or provider
@@ -810,10 +809,8 @@ async def run_calibrate() -> int:
 
 async def _morning_say(settings, repositories, audit, text: str) -> None:
     """The morning line goes to the chat the owner last used."""
-    notifier = _telegram_notifier(settings, audit)
-    recent = repositories.tasks.list_recent(1)
-    routing = routing_of(recent[0]) if recent else {}
-    if notifier is not None and routing.get("source_chat_id"):
+    notifier, routing = _telegram_notifier(settings, audit), repositories.tasks.owners_chat()
+    if notifier is not None and routing:
         await notifier.say(routing, text)
 
 
@@ -962,10 +959,11 @@ class RoutingNotificationSink:
 
     def __init__(
         self, settings: AppSettings, audit: AuditLogger, approvals: ApprovalRepository | None = None,
-        plans: PlanRepository | None = None,
+        plans: PlanRepository | None = None, owners_chat: Callable[[], dict[str, str]] = dict,
     ) -> None:
         self.settings = settings
         self.audit = audit
+        self.owners_chat = owners_chat
         self.approvals = approvals
         self.plans = plans
         # What is on the phone already, kept here because a notifier is made anew for every message.
@@ -1002,6 +1000,10 @@ class RoutingNotificationSink:
 
     async def notify(self, task: TaskRecord) -> None:
         source_channel = task.metadata.get("source_channel") or ChannelType.TELEGRAM.value
+        if source_channel == ChannelType.MCP.value and task.status == TaskStatus.AWAITING_APPROVAL and (chat := self.owners_chat()):
+            # Another agent reads its own answers. What only the owner may decide goes to the owner's phone.
+            task = task.model_copy(update={"metadata": {**task.metadata, **chat, "asked_by": source_channel}})
+            source_channel = chat["source_channel"]
         sink: TaskNotificationSink | None = None
         if source_channel == ChannelType.TELEGRAM.value:
             sink = _telegram_notifier(self.settings, self.audit, approvals=self.approvals, plans=self.plans, cards=self.cards, shown=self.shown)

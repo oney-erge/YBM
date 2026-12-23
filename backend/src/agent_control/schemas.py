@@ -32,6 +32,7 @@ class ChannelType(StrEnum):
     DISCORD = "discord"
     WEB = "web"
     CLI = "cli"
+    MCP = "mcp"  # another agent on this computer (mcp_server.py)
 
 
 class MessageKind(StrEnum):
