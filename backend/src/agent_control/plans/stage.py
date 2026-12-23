@@ -17,6 +17,7 @@ from typing import Any
 import structlog
 
 from agent_control.plans.model import MAX_STEPS, Plan, PlanStep, in_date_order
+from agent_control.orchestration.autonomy import autonomy_of
 from agent_control.orchestration.initiative import initiative_guidance
 from agent_control.plans.planner import draft_plan
 from agent_control.plans.runner import audit_plan, render_plan, routing_of
@@ -43,7 +44,7 @@ async def run_plan_stage(
     # as the goal that every future step will receive.
     original = str(task.metadata.get("original_message_text") or "").strip()
     goal = task.objective.split("\n[Question to the user:", 1)[0].strip() or original
-    context = initiative_guidance(task.metadata.get("initiative_level")) + str(task.metadata.get("goal_notes") or "")
+    context = initiative_guidance(autonomy_of(task.metadata)) + str(task.metadata.get("goal_notes") or "")
     if original and original != goal:
         context += f"\nThe user's message: {original}"
     context += "\n" + task.objective

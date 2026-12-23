@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from pathlib import Path
@@ -18,6 +19,9 @@ from agent_control.channels.base import (
     route_clarifying_reply,
     status_summary,
 )
+from agent_control.channels.live_card import run_keyboard
+from agent_control.orchestration import away
+from agent_control.policy.access_modes import ACCESS_GROUPS
 from agent_control.config import AppSettings, TelegramConfig
 from agent_control.config_sync import read_env_value
 from agent_control.channels.responder import ChatResponder
@@ -172,22 +176,50 @@ class TelegramBotApi:
         """Show "typing…" in the chat: the quiet way to say "I am on it" without sending a message."""
         return await self._post("sendChatAction", {"chat_id": chat_id, "action": action})
 
-    async def send_photo_file(self, chat_id: str | int, path: str, caption: str | None = None) -> dict[str, Any]:
+    async def send_photo_file(
+        self, chat_id: str | int, path: str, caption: str | None = None, *, reply_markup: dict[str, Any] | None = None, quiet: bool = False
+    ) -> dict[str, Any]:
+        """``quiet``: the phone does not buzz for it."""
         payload = {"chat_id": str(chat_id)}
         if caption:
             payload["caption"] = caption
-        url = f"{self.base_url}/bot{self.token}/sendPhoto"
+        if reply_markup is not None:
+            payload["reply_markup"] = json.dumps(reply_markup)
+        if quiet:
+            payload["disable_notification"] = "true"
+        data = await self._upload("sendPhoto", payload, "photo", path)
+        self._log_sent(chat_id, kind="photo", caption=caption, path=path, response=data)
+        return data
+
+    async def edit_message_picture(
+        self, chat_id: str | int, message_id: int | str, path: str, caption: str, *, reply_markup: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Put another picture into a message that has one (editMessageMedia). The keyboard must be given again or Telegram drops it."""
+        payload = {"chat_id": str(chat_id), "message_id": str(message_id), "media": json.dumps({"type": "photo", "media": "attach://picture", "caption": caption})}
+        if reply_markup is not None:
+            payload["reply_markup"] = json.dumps(reply_markup)
+        return await self._upload("editMessageMedia", payload, "picture", path)
+
+    async def edit_message_caption(
+        self, chat_id: str | int, message_id: int | str, caption: str, *, reply_markup: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "caption": caption}
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        return await self._post("editMessageCaption", payload)
+
+    async def _upload(self, method: str, payload: dict[str, str], field_name: str, path: str) -> dict[str, Any]:
+        url = f"{self.base_url}/bot{self.token}/{method}"
         try:
-            with open(path, "rb") as photo:
+            with open(path, "rb") as handle:
                 async with httpx.AsyncClient(timeout=60) as client:
-                    response = await client.post(url, data=payload, files={"photo": photo})
+                    response = await client.post(url, data=payload, files={field_name: handle})
                     response.raise_for_status()
                     data = response.json()
         except httpx.HTTPError as exc:
-            raise _safe_telegram_http_error("sendPhoto", exc) from None
+            raise _safe_telegram_http_error(method, exc) from None
         if not data.get("ok"):
-            raise RuntimeError("Telegram Bot API call failed: sendPhoto")
-        self._log_sent(chat_id, kind="photo", caption=caption, path=path, response=data)
+            raise RuntimeError(f"Telegram Bot API call failed: {method}")
         return data
 
     async def send_document_file(self, chat_id: str | int, path: str, caption: str | None = None) -> dict[str, Any]:
@@ -293,6 +325,8 @@ BOT_COMMANDS: list[tuple[str, str]] = [
     ("status", "What I am working on"),
     ("tasks", "Recent tasks"),
     ("stop", "Stop what I am doing now"),
+    ("away", "Work without asking while I am away"),
+    ("back", "Ask me again as usual"),
     ("undo", "Put the last moved files back"),
     ("passwords", "Logins I made for you"),
     ("screenshot", "Show your screen"),
@@ -741,7 +775,9 @@ class TelegramIntakeService:
                 if self._callback_edit is not None:
                     chat_id, message_id, text, keyboard = self._callback_edit
                     try:
-                        await self.bot_api.edit_message_text(chat_id, message_id, text, reply_markup=keyboard)
+                        tapped = (result.command.payload.get("raw") or {}).get("callback_query", {}).get("message") or {}
+                        edit = self.bot_api.edit_message_caption if tapped.get("photo") else self.bot_api.edit_message_text
+                        await edit(chat_id, message_id, text, reply_markup=keyboard)
                     except Exception:  # noqa: BLE001 - the tap was handled; a card that is not redrawn is not worth an error
                         logger.debug("failed to redraw the plan card", exc_info=True)
             return ChannelUpdateResult(
@@ -935,6 +971,10 @@ class TelegramIntakeService:
 
         if name == "status":
             return self._out(chat_id, status_summary(self.repositories))
+        if name == "away":
+            return self._out(chat_id, self._go_away(chat_id, args))
+        if name == "back":
+            return self._out(chat_id, "Away mode is off. I ask again as before." if away.stop(chat_id) else "Away mode was not on.")
         if name == "agents":
             return self._out(chat_id, self._agents_summary())
         if name == "tasks":
@@ -1073,6 +1113,25 @@ class TelegramIntakeService:
             return format_session_status(session, log_tail=log_tail)[:3900]
         return None
 
+    def _go_away(self, chat_id: str, args: list[str]) -> str:
+        """/away [hours]: say until when, what will still be asked, and whether pictures are on."""
+        config = self.settings.channels.telegram if self.settings is not None else TelegramConfig()
+        try:
+            hours = min(max(float(str(args[0]).rstrip("h")), 0.25), 72.0) if args else config.away_hours
+        except ValueError:
+            return "Say how many hours, for example /away 6."
+        until = away.start(chat_id, hours).until.astimezone()
+        groups = [ACCESS_GROUPS[name].label for name in config.away_groups if name in ACCESS_GROUPS]
+        used = (
+            f"Used without asking: {', '.join(groups)}." if groups
+            else "Actions that need an approval still ask: choose the groups once in channels.telegram.away_groups."
+        )
+        pictures = "Live pictures are on." if config.live_card else "Live pictures are off (channels.telegram.live_card)."
+        return (
+            f"Away mode until {until:%H:%M on %A}. I will not stop to ask, and I never spend money without your yes. {used} "
+            f"The computer and its screen stay awake. {pictures} /back ends it, and so does using the mouse or keyboard."
+        )
+
     def _agents_summary(self) -> str:
         if self.settings is None:
             return "Coding agent sessions are not configured."
@@ -1142,7 +1201,9 @@ class TelegramIntakeService:
 
         if payload.get("kind") == "task" and payload.get("action") in {"pause", "resume", "cancel"}:
             self._callback_ack = {"cancel": "Stopping.", "pause": "Paused.", "resume": "Carrying on."}[str(payload["action"])]
-            return self._create_task_signal(payload["task_id"], payload["action"], actor, payload)
+            signal = self._create_task_signal(payload["task_id"], payload["action"], actor, payload)
+            self._redraw_card(payload, str(payload["action"]))
+            return signal
         if payload.get("kind") == "undo":
             self._start_undo_from_button(payload, actor)
             return None
@@ -1156,6 +1217,14 @@ class TelegramIntakeService:
         if payload.get("kind") == "learn":
             self._learning_button(payload, actor)
         return None
+
+    def _redraw_card(self, payload: dict[str, Any], action: str) -> None:
+        """The live card says at once what the tap did: a paused task sends no further update of its own."""
+        tapped = (payload.get("raw") or {}).get("callback_query", {}).get("message") or {}
+        if not tapped.get("photo") or (tapped.get("chat") or {}).get("id") is None:
+            return
+        keyboard = None if action == "cancel" else run_keyboard(str(payload["task_id"]), paused=action == "pause")
+        self._callback_edit = (str(tapped["chat"]["id"]), tapped["message_id"], self._callback_ack or "", keyboard)
 
     def _learning_button(self, payload: dict[str, Any], actor: str) -> None:
         """Keep or Drop under a skill or a preference the assistant proposed: the person's answer is the review (learning_cards.py)."""

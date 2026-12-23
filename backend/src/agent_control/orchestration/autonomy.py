@@ -30,7 +30,12 @@ def level_from_legacy(value: int) -> int:
 
 
 def autonomy_of(metadata: Mapping[str, Any] | None) -> int:
-    """The task's autonomy level (1-3); a task made before the levels were three keeps what it meant."""
+    """How much the task asks questions (1-3). While the person is away it does not stop to ask (orchestration/away.py)."""
+    return AUTONOMOUS if (metadata or {}).get("away") else _chosen_level(metadata)
+
+
+def _chosen_level(metadata: Mapping[str, Any] | None) -> int:
+    """The level the owner set for the task; a task made before the levels were three keeps what it meant."""
     value = (metadata or {}).get("initiative_level")
     if isinstance(value, bool) or not isinstance(value, int):
         return BALANCED
@@ -122,9 +127,11 @@ def is_code_work(metadata: Mapping[str, Any] | None) -> bool:
 def grants_itself(metadata: Mapping[str, Any] | None, request: ToolCallRequest) -> bool:
     """Whether the assistant approves this call itself: only at the autonomous level, never for money, never for a critical call.
 
+    Only the level the owner set counts here. Away mode approves nothing but the access groups chosen for it (executor.py).
+
     Policy has already decided that the capability is enabled and the call is inside its scope; this only skips the wait for a person.
     """
-    if autonomy_of(metadata) < AUTONOMOUS:
+    if _chosen_level(metadata) < AUTONOMOUS:
         return False
     if payment_reason(request) is not None:
         return False
