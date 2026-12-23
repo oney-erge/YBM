@@ -91,6 +91,16 @@ class WindowsScreen:
             observation["elements_problem"] = problem
         return observation
 
+    def point(self, across: float, down: float) -> tuple[int, int]:
+        """The screen pixel at a place on a picture of the whole desktop, given as parts of its width and height. A pointer
+        left in a corner of the main screen stops all input (pyautogui's fail-safe), so a place in a corner lands just inside it."""
+        left, top, width, height = _desktop_box()
+        x, y = left + min(int(across * width), width - 1), top + min(int(down * height), height - 1)
+        for corner_x, corner_y in _pyautogui().FAILSAFE_POINTS:
+            if abs(x - corner_x) < 5 and abs(y - corner_y) < 5:
+                return corner_x + (5 if corner_x <= 0 else -5), corner_y + (5 if corner_y <= 0 else -5)
+        return x, y
+
     def cursor(self) -> dict[str, int] | None:
         try:
             position = _pyautogui().position()
@@ -530,6 +540,13 @@ def _inside_roots(value: str, allowed_roots: list[str]) -> Path:
 def _check_app(app: str, allowed_apps: list[str]) -> None:
     if allowed_apps and Path(app).name.lower() not in {Path(item).name.lower() for item in allowed_apps}:
         raise ValueError(f"app is not allowed: {app}")
+
+
+def _desktop_box() -> tuple[int, int, int, int]:
+    """Left, top, width and height of the whole desktop, over every monitor, in screen pixels."""
+    _dpi_aware()
+    metric = ctypes.windll.user32.GetSystemMetrics
+    return metric(76), metric(77), metric(78), metric(79)
 
 
 def _pyautogui():
