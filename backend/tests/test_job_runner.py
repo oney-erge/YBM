@@ -6,6 +6,7 @@ import asyncio
 import multiprocessing
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -394,6 +395,18 @@ def test_report_commit_that_wins_first_rejects_a_stale_stop(tmp_path) -> None:
     assert (tmp_path / "report.md").read_text(encoding="utf-8") == "synthetic report"
 
 
+def _wait_until_ready(process, ready, limit: float = 120) -> None:
+    """Wait for a child process to say that it is ready, and fail at once when it has ended without saying so.
+
+    How long a new interpreter takes to import the package says how busy the computer is, not whether the code is right: a limit of 15 seconds failed on a
+    loaded machine. The limit here only ends a child that hangs.
+    """
+    deadline = time.monotonic() + limit
+    while not ready.wait(0.2):
+        assert process.is_alive(), f"the child process ended with exit code {process.exitcode} before it was ready"
+        assert time.monotonic() < deadline, "the child process did not reach the publication boundary"
+
+
 @pytest.mark.parametrize("finish_first", [False, True])
 def test_stop_and_report_publication_share_a_database_boundary_across_processes(tmp_path, finish_first) -> None:
     from agent_control.jobs.runner import cancel_job
@@ -420,7 +433,7 @@ def test_stop_and_report_publication_share_a_database_boundary_across_processes(
 
     process.start()
     try:
-        assert ready.wait(15), "child did not reach the publication boundary"
+        _wait_until_ready(process, ready)
         if finish_first:
             controller = threading.Thread(target=stop)
             controller.start()
