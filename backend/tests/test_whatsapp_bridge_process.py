@@ -255,9 +255,11 @@ def test_install_bridge_dependencies_says_what_to_install_when_npm_is_missing(tm
     monkeypatch.setattr(bridge_module.shutil, "which", lambda name: None)
 
     ok, detail = bridge_module.install_bridge_dependencies()
+    assert ok is False and "without the WhatsApp part" in detail  # the Python package: Node.js would not help
 
-    assert ok is False
-    assert "Node.js" in detail
+    (tmp_path / "whatsapp-bridge").mkdir()
+    ok, detail = bridge_module.install_bridge_dependencies()
+    assert ok is False and "Node.js" in detail
 
 
 @pytest.mark.asyncio

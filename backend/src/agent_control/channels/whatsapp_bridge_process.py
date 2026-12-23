@@ -34,7 +34,6 @@ from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
-from agent_control import places
 from agent_control.config import WhatsAppConfig
 
 
@@ -44,7 +43,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-BRIDGE_DIR = places.shipped("whatsapp-bridge")
+BRIDGE_DIR = Path("whatsapp-bridge")
 AUTH_DIR = Path(".agent_control/whatsapp_auth")
 # Where the running bridge's base_url/secret are shared with OTHER local
 # processes (notably run-worker, a separate process from poll-whatsapp,

@@ -39,5 +39,5 @@ def test_everything_the_program_asks_for_is_put_in_the_package() -> None:
     hook = (REPOSITORY / "backend" / "hatch_build.py").read_text(encoding="utf-8")
     shipped = set(re.findall(r'"([^"]+)"', re.search(r"SHIPPED = \((.*?)\)", hook, re.S).group(1)))
     asked = {name for path in SOURCE.rglob("*.py") for name in re.findall(r'places\.shipped\("([^"]+)"\)', path.read_text(encoding="utf-8"))}
-    assert asked - shipped == {"frontend", "whatsapp-bridge"}  # the console's source, and a program for Node.js: who needs one is told where to get it
+    assert asked - shipped == {"frontend"}  # the source of the console: only `ybm ui-build` and `ui-dev` use it, and they say what is missing
     assert all((REPOSITORY / name).exists() for name in shipped)
