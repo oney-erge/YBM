@@ -76,7 +76,7 @@ approval policy. Adding a source folder to a project never grants that access.
 | `workspace.manage` | `filesystem.write` | Per-task workspace under `.agent_control/workspaces/task_<id>`: prepare, write files, materialize a static app, serve it on localhost. |
 | `document.manage` | `filesystem.read` for reading, `filesystem.write` for creating | Inspect/extract documents and summarize PDFs (read), compare supplied documents into an evidence spreadsheet and report, or create Word and Excel files and create and update PowerPoint files (write). The comparison preserves matching passages; it does not manufacture a score or recommendation. |
 | `adapter.factory` | `filesystem.write` | Scaffolds a reviewable adapter proposal when a needed tool doesn't exist. Never auto-loaded. |
-| `code.interpreter` | `terminal.run` | Run or generate-and-run Python. Local subprocess by default; optional Docker sandbox for untrusted code with network off and memory/CPU/pid limits. |
+| `code.interpreter` | `terminal.run` | Run or generate-and-run Python. Local subprocess by default; optional Docker sandbox for untrusted code with network off and memory/CPU/pid limits. With `adapters.code_interpreter.allow_commands` (off by default): write and edit files in the run's folder, run shell commands and keep a program running (on the host, not in Docker). |
 | `coding.agent` | `terminal.run` | Session-backed Codex, Claude Code, and GitHub Copilot CLI runs with durable session files and restart-safe completion. |
 | `mcp.client` | `terminal.run` | Discover, health-check, and call configured external MCP servers. Can install a new stdio server config. |
 | `browser.open` | `browser.open` | Open URLs, search, summarize pages, inspect tabs, screenshot. |

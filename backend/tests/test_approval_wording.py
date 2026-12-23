@@ -113,3 +113,21 @@ def test_a_manifest_names_up_to_seven_folders():
     assert seven.endswith("k0, k1, k2, k3, k4, k5, k6") and "more" not in seven
     nine = describe_action("filesystem.manage", {"operation": "apply_manifest", "manifest": moves(9)})
     assert nine.endswith("k0, k1, k2, k3, k4, k5 and 3 more")
+
+
+def test_the_command_on_the_card_is_the_command_that_runs():
+    command = 'python -c "print(1)" C:\\Users\\someone\\Documents\\project\\tidy.py task_0123456789ab'
+    from agent_control.human_text import describe_action, humanize
+
+    said = humanize(describe_action("code.interpreter", {"operation": "run_command", "command": command}))
+    assert command in said and "\x02" not in said
+
+    long = humanize(describe_action("code.interpreter", {"operation": "run_command", "command": "echo " + "a" * 2000}))
+    assert "505 more characters are not shown" in long
+
+
+def test_a_list_of_steps_too_long_for_one_message_says_so():
+    from agent_control.human_text import clip_exact, exact, humanize
+
+    said = humanize(clip_exact("\n".join(f"- {exact('echo ' + 'b' * 900)}" for _ in range(6)), 3600))
+    assert "there is more than fits here" in said and "\x02" not in said and len(said) < 3900

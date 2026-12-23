@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
+from agent_control.approval_actions import approval_children
 from agent_control.egress import extract_egress_hosts, record_egress
 from agent_control.orchestration import away
 from agent_control.orchestration.autonomy import grants_itself, payment_reason
@@ -106,12 +107,15 @@ class ToolExecutor:
                     error_message="approval_not_found",
                 ),
             )
-        grant = (
-            self.repositories.approval_grants.find_matching(request.task_id, request.tool_name, request.capability)
-            if approval is None
-            else None
-        )
-        has_grant = grant is not None and self._grant_covers(grant, request)
+        # "Allow for this task" may have been given more than once, for different operations: any one that covers this call counts.
+        grant = next(
+            (
+                item for item in self.repositories.approval_grants.matching(request.task_id, request.tool_name, request.capability)
+                if self._grant_covers(item, request) and self._grant_is_for(item, request)
+            ),
+            None,
+        ) if approval is None else None
+        has_grant = grant is not None
         spends = payment_reason(request)
         if spends is not None:
             has_grant = False  # a grant ("Allow for this task") never covers money
@@ -254,6 +258,26 @@ class ToolExecutor:
         if self.away_groups is None or not request.task_id or (definition is not None and definition.requires_approval(request.input)):
             return False
         return away.allows(self.repositories.tasks.get(request.task_id), request, self.away_groups())
+
+    def _grant_is_for(self, grant: ApprovalGrant, request: ToolCallRequest) -> bool:
+        """An operation that asks in its own words (a command, sending mail, installing) is covered only by a yes to that same
+        operation: allowing file writes for a task must not also allow commands, which are the same tool and capability."""
+        definition = self.tool_definitions.get(request.tool_name)
+        if not request.requires_approval and (definition is None or definition.approval_reason(request.input) is None):
+            return True
+        source = self.repositories.approvals.get(grant.granted_from_approval_id)
+        if source is None:
+            return False
+        default = definition.default_operation if definition else None
+
+        def operation(tool_input: object) -> str:
+            return str((tool_input.get("operation") if isinstance(tool_input, dict) else None) or default or "")
+
+        return any(
+            approved.action_payload.get("tool_name") == request.tool_name
+            and operation(approved.action_payload.get("input")) == operation(request.input)
+            for approved in approval_children(self.repositories, source) or [source]  # a batch's own payload names no operation
+        )
 
     @staticmethod
     def _grant_covers(grant: ApprovalGrant, request: ToolCallRequest) -> bool:

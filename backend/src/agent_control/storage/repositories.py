@@ -1156,7 +1156,11 @@ class ApprovalGrantRepository:
         return grant
 
     def find_matching(self, task_id: str, tool_name: str, capability: Capability) -> ApprovalGrant | None:
-        """The most recent grant for this (task, tool, capability) that is
+        """The most recent of `matching`, or None."""
+        return next(iter(self.matching(task_id, tool_name, capability)), None)
+
+    def matching(self, task_id: str, tool_name: str, capability: Capability) -> list[ApprovalGrant]:
+        """Every grant for this (task, tool, capability), the most recent first, that is
         still usable by every criterion except scope (scope containment
         needs the calling request's own scope_target, which policy/engine.py
         checks - see ToolExecutor._grant_covers). Not-yet-at-cap and
@@ -1165,16 +1169,16 @@ class ApprovalGrantRepository:
         """
         now = _dt(utc_now())
         with self.database.connect() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 """
                 SELECT * FROM approval_grants
                 WHERE task_id = ? AND tool_name = ? AND capability = ? AND expires_at > ?
                     AND revoked = 0 AND (max_operations IS NULL OR operations_used < max_operations)
-                ORDER BY created_at DESC, rowid DESC LIMIT 1
+                ORDER BY created_at DESC, rowid DESC
                 """,
                 (task_id, tool_name, capability.value, now),
-            ).fetchone()
-        return self._row_to_grant(row) if row is not None else None
+            ).fetchall()
+        return [self._row_to_grant(row) for row in rows]
 
     def record_usage(self, grant_id: str) -> bool:
         """Atomically counts one call against a grant's max_operations,
