@@ -13,8 +13,7 @@ from agent_control.orchestration.call_rewrites import (
 )
 from agent_control.orchestration.task_record import (
     effective_operator_risk,
-    kept_output,
-    tool_output_text,
+    result_fields,
 )
 from agent_control.policy import RISK_ORDER
 from agent_control.schemas import (
@@ -370,13 +369,10 @@ class ApprovalStage:
         uncertain = self._review_uncertain_result(recorded, history, request, result, step_id=step_id)
         if uncertain is not None:
             return uncertain
-        output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
         history.append({
             "tool_name": tool_name,
             "input": tool_input,
-            "status": result.status.value,
-            "output_summary": kept_output(output_text),
-            "error": result.error_message,
+            **result_fields(result),
             "request_id": result.request_id,
             "step_id": step_id,
         })

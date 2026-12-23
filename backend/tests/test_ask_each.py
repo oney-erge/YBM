@@ -12,7 +12,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from agent_control.config import AppSettings, CapabilityPolicy
 from agent_control.orchestration import ladder
+from agent_control.orchestration.repeats import succeeded_side_effect
+from agent_control.orchestration.task_record import result_fields
 from agent_control.schemas import Capability, ToolCallRequest
 from agent_control.tools import ask_each
 from agent_control.tools.contracts import DocumentManageInput
@@ -117,11 +120,16 @@ async def test_a_call_that_was_stopped_goes_on_where_it_ended(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_out_of_time_says_how_to_go_on(tmp_path, monkeypatch) -> None:
-    clock = iter([0.0, 0.0, 1000.0, *[0.0] * 9])
-    monkeypatch.setattr(ask_each, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     reader = Reader()
-    result, _request, repos, task = await _run(tmp_path, reader)
-    assert result.status.value == "failed" and "1 of 4 read" in str(result.error_message) and "exactly the same call" in str(result.error_message)
+    monkeypatch.setattr(ask_each, "time", SimpleNamespace(monotonic=lambda: 1000.0 * len(reader.asked)))
+    result, request, repos, task = await _run(tmp_path, reader)
+    # Work that went on is not a failed step: two of those in a row are taken for a way that does not work.
+    assert result.status.value == "succeeded" and "1 of 4 are read" in result.output["summary"] and "exactly the same call" in result.output["summary"]
+    assert _verify_document_manage(request, result) is None and "path" not in result.output
+    entry = {"tool_name": "document.manage", "input": request.input, **result_fields(result)}
+    assert entry["goes_on"] is True and succeeded_side_effect([entry], "document.manage", request.input) is None  # so the same call is run and not answered from the record
+    assert succeeded_side_effect([{**entry, "goes_on": False}], "document.manage", request.input) is not None
+    monkeypatch.undo()
     result, *_ = await _run(tmp_path, reader, repos=repos, task=task)
     assert result.status.value == "succeeded" and len(reader.asked) == 4
 
@@ -277,16 +285,106 @@ async def test_a_page_is_read_only_where_the_web_tool_may_read_it(tmp_path) -> N
     assert none.status.value == "failed" and "'/people/'" in str(none.error_message)
 
 
-def test_the_web_tool_is_lent_only_when_a_page_may_be_read_without_an_approval() -> None:
-    from agent_control.config import AppSettings, CapabilityPolicy
-    from agent_control.tools.document_manage import _page_reader
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rule", "read", "why"), [
+    ({}, True, ""),
+    ({"deny_patterns": ["shops.test/lamp"]}, False, "pattern_denied"),
+    ({"scopes": ["http://other.test"]}, False, "scope_not_allowed"),
+    ({"scopes": ["http://shops.test"]}, True, ""),
+    ({"requires_approval": True}, False, "needs a yes first"),
+    ({"enabled": False}, False, "http.request is off"),
+])
+async def test_a_page_is_held_to_the_rules_of_the_web_tool_itself(tmp_path, rule, read, why) -> None:
+    from agent_control.tools import document_manage, http_request
+    from agent_control.tools.spec import RegistryDeps
 
-    def lent(**policy) -> bool:
-        settings = AppSettings(capabilities={"network.http": CapabilityPolicy(**policy)})
-        return _page_reader(settings, {"http.request": "the adapter"}) is not None
+    settings = AppSettings(
+        _env_file=None, capabilities={Capability.NETWORK_HTTP: CapabilityPolicy(**{"enabled": True, "requires_approval": False, **rule})},
+        adapters={"http_request": {"enabled": True, "allowed_hosts": ["shops.test"]}},
+    )
+    repos, _audit = make_repos(tmp_path)
+    calls: list[str] = []
+    definitions, adapters = [], {}
+    deps = RegistryDeps(settings=settings, artifact_repository=repos.artifacts, provider=Reader(), backend_base_url="http://127.0.0.1:1")
+    for tool in (http_request, document_manage):
+        tool.register(deps, definitions, adapters)
 
-    assert lent(enabled=True, requires_approval=False)
-    assert not lent(enabled=True, requires_approval=True) and not lent(enabled=False, requires_approval=False)
+    def page(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(200, text="<html><body>Green Grocer TOTAL 12.50</body></html>", headers={"content-type": "text/html"})
+
+    if "http.request" in adapters:
+        adapters["http.request"]._transport = httpx.MockTransport(page)
+    lent = adapters["document.manage"].page_reader
+    result, *_ = await _run(tmp_path, Reader(), page_reader=lent, source_paths=["http://shops.test/lamp"])
+    assert (result.status.value == "succeeded") is read and calls == (["http://shops.test/lamp"] if read else [])
+    assert why in str(result.error_message or "")
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_person_has_is_not_written_over_because_it_was_sent_before(tmp_path) -> None:
+    from agent_control.schemas import Artifact, ArtifactType
+
+    repos, _audit = make_repos(tmp_path)
+    task = repos.tasks.create("send me budget.csv, then make a table of the receipts")
+    mine = tmp_path / "budget.csv"
+    mine.write_text("a year of my own work\n", encoding="utf-8")
+    repos.artifacts.create(Artifact(task_id=task.id, type=ArtifactType.DOCUMENT, uri=str(mine), metadata={"source": "artifact.deliver"}))
+    first, *_ = await _run(tmp_path, Reader(), repos=repos, task=task, output_name=str(mine))
+    assert mine.read_text(encoding="utf-8") == "a year of my own work\n" and first.output["path"] == str(tmp_path / "budget_2.csv")
+    again, *_ = await _run(tmp_path, Reader(), repos=repos, task=task, output_name=str(tmp_path / "budget_2.csv"))
+    assert again.output["path"] == str(tmp_path / "budget_2.csv")  # its own first try is written again, not laid beside
+
+
+@pytest.mark.asyncio
+async def test_a_huge_file_costs_what_is_read_of_it_and_says_so(tmp_path) -> None:
+    line = "2026-12-22 INFO something happened here\n"
+    reader = Reader()
+    result, *_ = await _run(tmp_path, reader, files={"server.log": line * (20 * 1024 * 1024 // len(line))})
+    limit = ask_each.MAX_PARTS * ask_each.PART_CHARS
+    assert result.status.value == "succeeded" and sum(len(asked) for asked in reader.asked) < limit * 1.2
+    assert f"only its first {limit} characters were read" in result.output["summary"]
+
+
+def test_a_folder_with_too_many_files_is_not_listed_to_its_end(tmp_path, monkeypatch) -> None:
+    for name in (".hidden/secret.txt", *(f"f{n}.txt" for n in range(9))):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    assert [source.name for source in ask_each.files_of([tmp_path])] == [f"f{n}.txt" for n in range(9)]
+    monkeypatch.setattr(ask_each, "MAX_FILES", 3)
+    assert len(ask_each.files_of([tmp_path])) == 4  # enough to say that there are too many
+
+
+@pytest.mark.asyncio
+async def test_a_long_file_goes_on_at_the_part_where_it_was_stopped_and_the_person_sees_how_far_it_is(tmp_path) -> None:
+    text = {"long.txt": "".join(f"{shop}\n{'x' * 8970}\n" for shop in ("Green Grocer TOTAL 12.50", "City Books 7.25", "Nolan Hardware 240.00"))}
+    reader, told = Reader(), []
+    source = tmp_path / "long.txt"
+    source.write_text(text["long.txt"], encoding="utf-8")
+
+    async def read(place: str) -> str:
+        return Path(place).read_text(encoding="utf-8")
+
+    async def collect(go_on) -> ask_each.Collected:
+        return await ask_each.collect(
+            reader, ask_each.files_of([source]), "What was paid?", ["date", "shop", "total"], read=read, kept=tmp_path / "kept.json", told=told.append, go_on=go_on,
+        )
+
+    stopped = await collect(lambda: len(reader.asked) < 2)  # the person paused the task while the second part was read
+    assert stopped.left == 1 and stopped.rows == [] and len(reader.asked) == 2
+    done = await collect(lambda: True)
+    parts = len(ask_each._parts(text["long.txt"]))
+    assert parts == 3 and len(reader.asked) == parts and done.left == 0  # no part was asked about twice
+    assert {row[1] for _source, row in done.rows} == {"Green Grocer", "City Books", "Nolan Hardware"} and told[0] == "0 of 1 read"
+
+
+def test_what_a_long_step_has_got_to_is_in_the_line_the_person_sees() -> None:
+    from agent_control.channels.task_notify import progress_text
+    from agent_control.schemas import TaskRecord, TaskStatus
+
+    step = {"tool_name": "document.manage", "input": {"operation": "ask_each"}, "status": "succeeded"}
+    task = TaskRecord(objective="x", status=TaskStatus.RUNNING, metadata={"operator_history": [step], "progress_waiting_seconds": 90, "progress_under_way": "120 of 300 read, about 4 min left"})
+    assert progress_text(task).endswith("(120 of 300 read, about 4 min left)")
 
 
 def test_the_third_page_of_one_site_brings_it_too() -> None:

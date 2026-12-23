@@ -1,27 +1,43 @@
-"""Loaded by each Python program that the assistant runs (programs.program_env puts this folder on its PYTHONPATH): when the program ends in an error, the values it held
-at the line where it stopped are printed under the traceback.
+"""Loaded by each Python program that the assistant runs (programs.program_env puts this folder on its PYTHONPATH): when the program ends in an error, the shape of what
+it held at the line where it stopped is printed under the traceback: types, sizes, the keys of a record, and how a text is built ("9999-99-99" for a date).
 
 A small model gets a program wrong because it has not seen the data. "string indices must be integers" came eighteen times in one task, for a page that answered
-{"page": 1, "items": [...]} where a list was expected (delivery suite, 12/22). It runs in the program's own Python, so it uses the standard library only.
+{"page": 1, "items": [...]} where a list was expected (delivery suite, 12/22). The shape answers that. The values themselves stay out of it: a program reads bank rows,
+letters and passwords, and what it prints is kept in the task's record. It runs in the program's own Python, so it uses the standard library only.
 """
 
 import os
 import re
-import reprlib
 import sys
 import types
 
-HEADING = "The values where it stopped"
-_SECRET = r"token|secret|passw|pwd|api_?key|private_?key|credential|authorization|cookie"
+HEADING = "What it held where it stopped"
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NOT_DATA = (types.ModuleType, types.FunctionType, types.BuiltinFunctionType, types.MethodType, type)
 
-_short = reprlib.Repr()
-_short.maxlevel, _short.maxdict, _short.maxlist, _short.maxtuple, _short.maxstring, _short.maxother = 4, 8, 3, 3, 240, 160
+def _text(value):
+    built = re.sub(r"\d", "9", re.sub(r"[^\W\d_]+", "a", value[:80]))
+    return f"text of {len(value)}" + (f" like {built[:40]!r}{'...' if len(value) > 80 or len(built) > 40 else ''}" if value.strip() else "")
 
 
-def _written(value):
-    return re.sub(rf"(?i)([\w-]*(?:{_SECRET})[\w-]*['\"]?\s*[:=]\s*)(['\"]).*?\2", r"\1\2(hidden)\2", _short.repr(value))[:420]
+def shape(value, depth=0):
+    """What kind of thing it is, without what it says."""
+    if value is None or isinstance(value, bool):
+        return repr(value)
+    if isinstance(value, str):
+        return _text(value)
+    if isinstance(value, dict):
+        if depth > 2:
+            return f"dict of {len(value)}"
+        inside = [f"{key!r}: {shape(value[key], depth + 1)}" if isinstance(key, str) and len(key) <= 40 else f"{shape(key, 3)}: {shape(value[key], depth + 1)}" for key in list(value)[:8]]
+        return "{" + ", ".join(inside) + (f", ... {len(value) - 8} more" if len(value) > 8 else "") + "}"
+    if isinstance(value, (list, tuple, set, frozenset)):
+        kind = type(value).__name__
+        if not value or depth > 2:
+            return f"{kind} of {len(value)}"
+        kinds = list(dict.fromkeys(shape(item, depth + 1) for item in list(value)[:3]))
+        return f"{kind} of {len(value)}: [{', '.join(kinds)}{', ...' if len(value) > len(kinds) else ''}]"
+    return f"{type(value).__name__} of {len(value)}" if isinstance(value, (bytes, bytearray)) else type(value).__name__
 
 
 def values(trace):
@@ -40,11 +56,11 @@ def values(trace):
     line = linecache.getline(code.co_filename, number).strip()
     held = {
         name: value for name, value in own.tb_frame.f_locals.items()
-        if not name.startswith("_") and not isinstance(value, _NOT_DATA) and not re.search(_SECRET, name, re.IGNORECASE)
+        if not name.startswith("_") and not isinstance(value, _NOT_DATA)
     }
     named = [name for name in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", line)) if name in held]
     names = [*named, *[name for name in reversed(list(held)) if name not in named]][:6]
-    return [f"{HEADING} ({os.path.basename(code.co_filename)}, line {number}: {line[:120]}):", *[f"  {name} = {_written(held[name])}" for name in names]] if names else []
+    return [f"{HEADING} ({os.path.basename(code.co_filename)}, line {number}: {line[:120]}):", *[f"  {name} = {shape(held[name])[:300]}" for name in names]] if names else []
 
 
 def _say_the_values(kind, error, trace):

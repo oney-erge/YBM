@@ -26,8 +26,7 @@ from agent_control.orchestration.task_record import (
     effective_operator_risk,
     is_background_external_tool_result,
     normalization_history_fields,
-    kept_output,
-    tool_output_text,
+    result_fields,
 )
 from agent_control.schemas import (
     ApprovalStatus,
@@ -41,6 +40,7 @@ from agent_control.schemas import (
     new_id,
     utc_now,
 )
+from agent_control.tools.spec import UNTRUSTED_EXTERNAL
 
 
 class DelegationStage:
@@ -196,12 +196,9 @@ class DelegationStage:
                     **normalization,
                 }
             self._record_tool_result(task_id, tool_name, result)
-            output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
             entry = {
                 "tool_name": tool_name, "input": tool_input,
-                "status": result.status.value,
-                "output_summary": kept_output(output_text),
-                "error": result.error_message,
+                **result_fields(result),
                 "parallel": True, "origin": batch_origin,
                 "request_id": result.request_id,
                 "step_id": step_id,
@@ -358,6 +355,7 @@ class DelegationStage:
                     "tool_name": "delegate", "input": summary_input, "status": "succeeded",
                     "output_summary": (sub_decision.final_answer or "")[:2000], "error": None,
                     "origin": delegate_origin, "step_id": step_id,
+                    **({"content_trust": UNTRUSTED_EXTERNAL} if any(entry.get("content_trust") == UNTRUSTED_EXTERNAL for entry in sub_history) else {}),
                 }
             if sub_decision.action == OperatorAction.BLOCKED:
                 return task, {
@@ -472,12 +470,9 @@ class DelegationStage:
                     "request_id": result.request_id, "step_id": sub_step_id,
                 }]
                 return current, report
-            output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
             sub_history.append({
                 "tool_name": tool_name, "input": tool_input,
-                "status": result.status.value,
-                "output_summary": kept_output(output_text),
-                "error": result.error_message,
+                **result_fields(result),
                 "step_id": sub_step_id,
                 **normalization,
             })

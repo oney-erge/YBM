@@ -228,6 +228,18 @@ def kept_output(text: str | None) -> str | None:
     return f"{text[:KEPT_CHARS]}\n[cut here: {len(text) - KEPT_CHARS} more characters are not shown]"
 
 
+def result_fields(result: ToolCallResult) -> dict[str, Any]:
+    """What the history keeps of a tool's result, whichever way the call was made: alone, in a batch, by a sub-task or after a yes."""
+    text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
+    return {
+        "status": result.status.value, "output_summary": kept_output(text), "error": result.error_message,
+        # Whether the text is from outside this machine, as the tool's definition says (docs/THREAT_MODEL.md): the prompt marks it (tools/spec.py, fenced).
+        "content_trust": result.content_trust,
+        # The call did a part and the same call goes on with the rest: making it again is not doing it twice (repeats.py).
+        **({"goes_on": True} if result.output.get("goes_on") else {}),
+    }
+
+
 def tool_output_text(result: ToolCallResult) -> str:
     output = result.output
     if not isinstance(output, dict):

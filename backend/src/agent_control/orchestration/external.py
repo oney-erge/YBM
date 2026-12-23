@@ -16,7 +16,7 @@ from agent_control.orchestration.recovery import (
     retry_error_text,
     uncertain_consequential_result,
 )
-from agent_control.orchestration.task_record import kept_output, tool_output_text
+from agent_control.orchestration.task_record import result_fields
 from agent_control.recovery.usage_limits import describe_wait, next_attempt_at
 from agent_control.schemas import (
     AuditEventType,
@@ -26,7 +26,6 @@ from agent_control.schemas import (
     TaskStatus,
     ToolCallRequest,
     ToolCallResult,
-    ToolResultStatus,
     utc_now,
 )
 
@@ -245,13 +244,10 @@ class ExternalStage:
                 task.id, {**metadata, "operator_history": history}, TaskStatus.RUNNING
             )
         recorded = self._record_tool_result(task.id, tool_name, result)
-        output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
         history.append({
             "tool_name": tool_name,
             "input": tool_input,
-            "status": result.status.value,
-            "output_summary": kept_output(output_text),
-            "error": result.error_message,
+            **result_fields(result),
             "step_id": step_id,
         })
         final_metadata = {**metadata, **recorded.metadata, "operator_history": history}

@@ -52,7 +52,7 @@ from agent_control.tools.contracts import (
     CodeInterpreterSolveOnceInput,
 )
 from agent_control.tools.path_utils import ELSEWHERE, workspace_dir_for_task
-from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result
+from agent_control.tools.spec import Adapters, Definitions, RegistryDeps, ToolDefinition, capability_enabled, failed_result, fenced
 
 
 logger = logging.getLogger(__name__)
@@ -407,7 +407,8 @@ class CodeInterpreterAdapter:
         generation_repaired = False
         regenerated_from_failure = False
 
-        started_from = self._failed_programs.pop(str(workspace), "")  # the last program of this task that failed, with what it said
+        # The last program of this task that failed, with what it said and what it was for: the next request may be for something else.
+        started_from = self._failed_programs.pop(str(workspace), "")
 
         async def _generate(previous_attempt: str) -> "GeneratedPythonScript":
             return await self.provider.generate_structured(
@@ -472,7 +473,7 @@ class CodeInterpreterAdapter:
             regenerated_from_failure = True
             previous_block = _previous_attempt_block(
                 generated.code,
-                f"{output.get('stderr','')}\nstdout: {output.get('stdout','')}",
+                f"stdout: {str(output.get('stdout') or '')[-300:]}\n{output.get('stderr') or ''}",
                 kind="runtime_error",
             )
             try:
@@ -492,7 +493,7 @@ class CodeInterpreterAdapter:
                     output = await self._run_python(updated, generated=True)
 
         if int(output.get("returncode") or 0) != 0:
-            self._failed_programs[str(workspace)] = _previous_attempt_block(generated.code, str(output.get("stderr") or ""), kind="runtime_error")
+            self._failed_programs[str(workspace)] = _previous_attempt_block(generated.code, str(output.get("stderr") or ""), kind="runtime_error", written_for=objective)
         output["generation_summary"] = generated.summary
         output["expected_files"] = generated.expected_files
         if generation_repaired:
@@ -512,6 +513,15 @@ class CodeInterpreterAdapter:
         except ValueError:
             return ""
         return "it runs a script that deletes files" if command_deletes_files(command, folder) and not command_deletes_files(command) else ""
+
+    def _refused(self, command: str, workspace: Path) -> str | None:
+        """Why a command is not run, whether it is given as one, stands in a program that is run, or in a script that the command runs."""
+        commands = [command]
+        for script in _named_scripts(command, workspace):
+            text = script.read_text(encoding="utf-8", errors="replace")[:200_000]
+            commands += text.splitlines() if script.suffix.lower() in _SHELL_SCRIPTS else _commands_in(text)
+        reasons = (programs.refusal(each, may_push=self.may_push, may_install=bool(self.installable)) for each in commands)
+        return next((reason for reason in reasons if reason), None)
 
     async def _build_step(self, request: ToolCallRequest, operation: str) -> dict[str, Any]:
         """One step of building something in the run's folder: a file written, edited or read, a command run, a program started or stopped."""
@@ -543,7 +553,7 @@ class CodeInterpreterAdapter:
             script_path = str(target)
         elif operation in {"run_command", "start_program"}:
             command = str(request.input["command"])
-            refused = programs.refusal(command, may_push=self.may_push, may_install=bool(self.installable))
+            refused = self._refused(command, workspace)
             if refused is None and not self.config.allow_file_deletion and command_deletes_files(command, workspace):
                 refused = "deleting files is switched off, so this command was not run; move them instead"
             # A script that deletes runs only after a person was asked about that: the executor puts `warning` on the call, and asks.
@@ -698,6 +708,9 @@ class CodeInterpreterAdapter:
             allow_deletion=self.config.allow_file_deletion and not generated,  # generated code is not what anybody was asked about
         )
         workspace = self._workspace(request)
+        for command in _commands_in(code):
+            if refused := self._refused(command, workspace):
+                raise ValueError(refused)
         workspace.mkdir(parents=True, exist_ok=True)
         execution_profile = _execution_profile(request, generated=generated)
         # Backend selection has no side effects (it doesn't touch the
@@ -1010,6 +1023,19 @@ def _named_scripts(command: str, folder: Path) -> list[Path]:
     return [path for path in dict.fromkeys(found) if path.is_file()]
 
 
+def _commands_in(code: str) -> list[str]:
+    """The commands a Python program gives to the shell, as far as they stand in it: a text, or a list of words."""
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError:
+        return []
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.args and _call_name(node.func) in _SHELL_CALLS:
+            found.append(" ".join(part.value for part in ast.walk(node.args[0]) if isinstance(part, ast.Constant) and isinstance(part.value, str)))
+    return [command for command in found if command]
+
+
 def _file_deletes(script: Path) -> bool:
     text = script.read_text(encoding="utf-8", errors="replace")[:200_000]
     suffix = script.suffix.lower()
@@ -1148,20 +1174,22 @@ def _normalize_generation_request(request: ToolCallRequest, operation: str) -> T
     return request.model_copy(update={"input": payload})
 
 
-def _previous_attempt_block(prev_code: str, error_text: str, *, kind: str) -> str:
+def _previous_attempt_block(prev_code: str, error_text: str, *, kind: str, written_for: str = "") -> str:
     """Format the failed prior attempt so the LLM can fix its own mistake.
 
     ``kind`` is ``"parse_error"`` or ``"runtime_error"``. Truncated aggressively
     to keep the regeneration prompt under control.
     """
-    error_snippet = (error_text or "").strip()[-1500:]
+    # Why it stopped comes first and is never what is cut: six long values pushed it out.
+    text, _, held = (error_text or "").strip().partition(f"\n{VALUES_HEADING}")
+    error_snippet = text.strip()[-900:] + (f"\n{VALUES_HEADING}{held.rstrip()[:1200]}" if held else "")
     code_snippet = (prev_code or "").strip()
     if len(code_snippet) > 1800:
         code_snippet = code_snippet[:1800] + "\n# ... (truncated)"
     label = "parse error" if kind == "parse_error" else "runtime error"
     way = (
-        "The values where it stopped are the real data. Read them, and change the program to fit them: which keys there are, what is a list and what is one item, "
-        "whether there are more pages.\n"
+        "What it held where it stopped shows how the real data is built. Change the program to fit it: which keys there are, what is a list and what is one item, "
+        "how a text is written, whether there are more pages.\n"
         if VALUES_HEADING in error_snippet else
         "DO NOT regenerate the same script. Take a different approach: use a different\n"
         "library, a different algorithm, or simpler defensive defaults. If the previous\n"
@@ -1176,7 +1204,8 @@ def _previous_attempt_block(prev_code: str, error_text: str, *, kind: str) -> st
         f"```python\n{code_snippet}\n```\n"
         f"\n"
         f"Error/stderr from the failed run:\n"
-        f"```\n{error_snippet}\n```"
+        f"{fenced(error_snippet)}"
+        + (f"\n\nThat program was written for: {written_for[:400]}\nWhen something else is asked now, leave it aside." if written_for else "")
     )
 
 
@@ -1539,12 +1568,12 @@ def _summary(returncode: int, stdout: str, stderr: str, created: list[str], inst
     # The last line of a traceback says why. It comes first here, because the start of an error is what every short form of it keeps.
     why = f": {text.splitlines()[-1].strip()[:200]}" if "Traceback" in text else "."
     if values:  # they say where it stopped and why better than the frames do
-        return f"Python failed with exit code {returncode}{why}\n{VALUES_HEADING}{values.rstrip()[:700]}\n[That is the real data: write the program for it.]"
+        return f"Python failed with exit code {returncode}{why}\n{VALUES_HEADING}{values.rstrip()[:700]}\n[That is how the real data is built: write the program for it.]"
     return f"Python failed with exit code {returncode}{why}" + (f" {_failure_text(text, installable)}" if text else "")
 
 
-#: What the start-up hook of a program prints above the values (program_start/sitecustomize.py).
-VALUES_HEADING = "The values where it stopped"
+#: What the start-up hook of a program prints above the shape of what it held (program_start/sitecustomize.py).
+VALUES_HEADING = "What it held where it stopped"
 _MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'|Missing optional dependency '([\w.-]+)'")
 _FAILURE_TEXT_CHARS = 500
 #: A module's import name where the package that provides it is named differently.

@@ -25,6 +25,7 @@ from agent_control.human_text import humanize
 from agent_control.orchestration import proof, retry
 from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE, since_last
 from agent_control.schemas import TaskRecord
+from agent_control.tools.spec import UNTRUSTED_EXTERNAL, fenced
 
 KEY = "work"
 PIECES_MAX = 8
@@ -162,6 +163,12 @@ def begun(pieces: list[Piece]) -> dict[str, Any]:
     return {"pieces": [piece.as_dict() for piece in pieces], "told": 0}
 
 
+def _read_from_outside(metadata: Mapping[str, Any], *, here: bool = False) -> bool:
+    """Whether the task, or `here` the current piece, has read something that neither the person nor YBM wrote: then what it made of it may be those words."""
+    history = metadata.get("operator_history") or []
+    return any(isinstance(entry, dict) and entry.get("content_trust") == UNTRUSTED_EXTERNAL for entry in (since_last(history, CHECK_ENTRY_PIECE) if here else history))
+
+
 def end_piece(metadata: Mapping[str, Any], state: str, result: str) -> dict[str, Any]:
     """The task's metadata with the current piece ended and the next one (or the answer) begun: its own steps, its own ways, its own counts."""
     pieces = [dict(piece) for piece in pieces_of(metadata)]
@@ -171,8 +178,8 @@ def end_piece(metadata: Mapping[str, Any], state: str, result: str) -> dict[str,
         "tool_name": CHECK_ENTRY_PIECE, "input": None, "status": state,
         "error": f"Piece {at + 1} of {len(pieces)} ({pieces[at]['title']}) is {'done' if state == DONE else 'not done'}.", "output_summary": pieces[at]["result"],
     }
-    if any(entry.get("content_trust") == "untrusted_external" for entry in since_last(metadata.get("operator_history") or [], CHECK_ENTRY_PIECE)):
-        boundary["content_trust"] = "untrusted_external"  # what the piece says it found may be the words of a page
+    if _read_from_outside(metadata, here=True):
+        boundary["content_trust"] = UNTRUSTED_EXTERNAL  # what the piece says it found may be the words of a page
     kept = {key: value for key, value in metadata.items() if key not in COUNTERS and key not in _OF_ONE_PIECE}
     return {**kept, "operator_history": [*(metadata.get("operator_history") or []), boundary], KEY: {**metadata[KEY], "pieces": pieces}}
 
@@ -216,7 +223,7 @@ def view(task: TaskRecord) -> str:
             f"{at}. {each['title']}: {'done' if each['state'] == DONE else 'NOT done'}" for at, each in enumerate(pieces[: number - 1], start=1)))
         if there := proof.made(task):
             lines += ["The files they made or moved, as they are now. Go on from these instead of making them again; when one of them is already what this piece asks for, "
-                      "say so and finish:", there]
+                      "say so and finish:", fenced(there) if _read_from_outside(task.metadata) else there]
     return "\n".join(lines)
 
 

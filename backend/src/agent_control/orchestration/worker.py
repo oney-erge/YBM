@@ -96,14 +96,14 @@ from agent_control.orchestration.task_record import (
     only_receipted_writes,
     operator_audit_evidence,
     steps_used,
-    kept_output,
-    tool_output_text,
+    result_fields,
 )
 from agent_control.plans.runner import PlanRunner
 from agent_control.plans.stage import StageOutcome
 from agent_control.policy.access_hints import blocked_access_hint
 from agent_control.recovery import RetryPolicy
 from agent_control.tools import programs
+from agent_control.tools.spec import UNDER_WAY
 from agent_control.schemas import (
     AuditEventType,
     Capability,
@@ -522,6 +522,10 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             if beat is not None:
                 beat.cancel()
 
+    def _runs_commands(self) -> bool:
+        code = self.executor.tool_definitions.get(ladder.CODE_TOOL) if self.executor is not None else None
+        return code is not None and code.enabled and "run_command" in code.operations
+
     async def _heartbeat(self, task_id: str) -> None:
         """While one tick runs long (a search of every drive, a script, a slow model call) say so now and then.
 
@@ -535,7 +539,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                 task = self.repositories.tasks.get(task_id)
                 if task is None or task.status not in {TaskStatus.RUNNING, TaskStatus.RETRYING} or self.notification_sink is None:
                     return
-                waited = {**task.metadata, "progress_waiting_seconds": int(time.monotonic() - started)}
+                waited = {**task.metadata, "progress_waiting_seconds": int(time.monotonic() - started), "progress_under_way": UNDER_WAY.get(task_id)}
                 await self.notification_sink.notify(task.model_copy(update={"metadata": waited}))
             except asyncio.CancelledError:
                 raise
@@ -916,7 +920,8 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # What a script can tell is wrong with the answer (answer_checks.py): the model is sent back with the reason, or the answer goes on.
             pushback = answer_checks.check_answer(answer_checks.Answer(
                 asked, history, final_answer, request_text, real_steps, step_id, tuple(unseen_addresses), tuple(unseen),
-                proof.misplaced(latest, asked.objective, readable) or proof.command_not_run(request_text, real_steps), users_own_words(latest),
+                proof.misplaced(latest, asked.objective, readable) or (proof.command_not_run(request_text, real_steps) if self._runs_commands() else ""),
+                users_own_words(latest),
             ))
             if pushback is not None:
                 history.append(pushback.entry)
@@ -1391,7 +1396,6 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             retry_outcome = self._operator_retry_or_ask(recorded, decision, result, history, step_id=step_id, request=request)
             if retry_outcome is not None:
                 return retry_outcome
-        output_text = tool_output_text(result) if result.status == ToolResultStatus.SUCCEEDED else None
         history.append({
             # tool_name/tool_input, not decision.tool_name/decision.tool_input:
             # by this point they may have passed through canonicalization or
@@ -1403,19 +1407,9 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             # every step - so progress messages could say what ran but never
             # why, and "see it happening" meant reading a trace afterwards.
             "reasoning": (decision.reasoning or "").strip()[:400] or None,
-            "status": result.status.value,
-            "output_summary": kept_output(output_text),
-            "error": result.error_message,
+            **result_fields(result),
             "request_id": result.request_id,
             "step_id": step_id,
-            # "untrusted_external" when this call's ToolDefinition marked the
-            # operation as returning content this machine does not control
-            # (docs/THREAT_MODEL.md), stamped by ToolExecutor onto `result`
-            # itself. operator.py's _format_history reads this straight off
-            # the stored entry to fence that content in the very next
-            # prompt - previously only reconstructed at trace-read time
-            # (admin.py's _enrich_operator_history), invisible to the model.
-            "content_trust": result.content_trust,
             # The folder a listing or search was taken from (an alias such as "desktop" is already resolved): its entries are
             # shown relative to it, and a later read of one of them needs it to find the file.
             "output_root": result.output.get("root") if tool_name == "filesystem.manage" else None,

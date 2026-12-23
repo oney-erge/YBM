@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 import hashlib
 import logging
@@ -12,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from agent_control.config import AppSettings
 from agent_control.llm.providers import LLMProvider
+from agent_control.policy import PolicyEngine
 from agent_control.schemas import (
     Artifact,
     ArtifactType,
@@ -28,6 +30,7 @@ from agent_control.tools.contracts import DocumentManageInput, DocumentManageOut
 from agent_control.tools.office_text import office_text
 from agent_control.tools.path_utils import names_in, workspace_dir_for_task
 from agent_control.tools.spec import (
+    UNDER_WAY,
     UNTRUSTED_EXTERNAL,
     Adapters,
     Definitions,
@@ -50,10 +53,12 @@ class DocumentManageAdapter:
         provider: LLMProvider | None = None,
         allowed_roots: list[str] | None = None,
         page_reader: Callable[[], Any] | None = None,
+        should_continue: Callable[[str], bool] | None = None,
     ) -> None:
         self.artifacts = artifacts
         self.provider = provider
         self.page_reader = page_reader
+        self.should_continue = should_continue or (lambda task_id: True)
         self.allowed_roots = [Path(root).expanduser().resolve() for root in (allowed_roots or [])]
 
     async def execute(self, request: ToolCallRequest) -> ToolCallResult:
@@ -342,11 +347,11 @@ class DocumentManageAdapter:
             gone = [str(place) for place in places if not place.exists()]
             if gone:
                 raise ValueError(f"not there: {', '.join(gone)}")
-            sources = ask_each.files_of(places)
+            sources = await asyncio.to_thread(ask_each.files_of, places)
             if not sources:
                 raise ValueError(f"there are no files in {', '.join(given)}")
             if len(sources) > ask_each.MAX_FILES:
-                raise ValueError(f"{len(sources)} files are more than one call reads ({ask_each.MAX_FILES}): do it one subfolder at a time")
+                raise ValueError(f"there are more than {ask_each.MAX_FILES} files, the most one call reads: do it one subfolder at a time")
         columns = list(dict.fromkeys(str(column).strip() for column in request.input["columns"] if str(column).strip()))
         question = str(request.input["question"]).strip()
         sort_by = str(request.input.get("sort_by") or "").strip()
@@ -357,11 +362,23 @@ class DocumentManageAdapter:
         mark = hashlib.sha256("\n".join([question, *columns]).encode("utf-8")).hexdigest()[:12]
 
         async def read(place: str) -> str:
-            return http_request.html_text(await self._page(request, place, visited)) if addresses else _extract_text(Path(place))
+            return http_request.html_text(await self._page(request, place, visited)) if addresses else await asyncio.to_thread(_extract_text, Path(place))
 
-        result = await ask_each.collect(self.provider, sources, question, columns, read=read, kept=own / f"ask_each_{mark}.json")
+        def told(text: str) -> None:
+            UNDER_WAY[request.task_id] = text
+
+        try:
+            result = await ask_each.collect(
+                self.provider, sources, question, columns, read=read, kept=own / f"ask_each_{mark}.json", told=told, go_on=lambda: self.should_continue(request.task_id),
+            )
+        finally:
+            UNDER_WAY.pop(request.task_id, None)
         if result.left:
-            raise ValueError(f"the time for one step is over with {len(sources) - result.left} of {len(sources)} read. They are kept: make exactly the same call again and it goes on with the rest")
+            return {
+                "goes_on": True, "source_count": len(sources), "visited_urls": list(dict.fromkeys(visited)),
+                "summary": f"NOT FINISHED, and nothing is wrong: {len(sources) - result.left} of {len(sources)} are read and kept. "
+                           "Make exactly the same call again now: it goes on with the rest and then gives the whole table.",
+            }
         if len(result.unread) == len(sources):
             raise ValueError(f"nothing could be read: {'; '.join(f'{source.name} ({why})' for source, why in result.unread[:3])}")
         if sort_by:
@@ -416,7 +433,7 @@ class DocumentManageAdapter:
         """The markup of one page, read with the web tool's own adapter, so with its host checks, its redirect checks and its size limit."""
         reader = self.page_reader() if self.page_reader is not None else None
         if reader is None:
-            raise ValueError("web pages cannot be read here: http.request is off or needs an approval for each read")
+            raise ValueError("web pages cannot be read here: http.request is off")
         result = await reader.execute(
             ToolCallRequest(task_id=request.task_id, tool_name="http.request", capability=Capability.NETWORK_HTTP, input={"method": "GET", "url": address, "parse_json": False})
         )
@@ -454,7 +471,7 @@ class DocumentManageAdapter:
             if path.suffix.lower() != suffix:
                 path = path.with_suffix(suffix)
             path.parent.mkdir(parents=True, exist_ok=True)
-            if any(item.uri == str(path) for item in self.artifacts.list_for_task(request.task_id)):
+            if any(item.uri == str(path) and item.metadata.get("source") in _WRITERS for item in self.artifacts.list_for_task(request.task_id)):
                 return path  # this task made it: made again, it replaces the first try instead of lying beside it as "_2"
             return _dedupe(path)
         return _dedupe(self._task_folder(request) / f"{default_stem}{suffix}")
@@ -471,6 +488,8 @@ class DocumentManageAdapter:
         return path
 
 
+#: Tools whose files are the task's own to write again. A file that was only sent (artifact.deliver) or received is the person's.
+_WRITERS = frozenset({"document.manage", "code.interpreter"})
 _TABLE = "Write a table with create_spreadsheet (rows, the first with the names of the columns), or let ask_each read the files and write it."
 _TEXT = "Write a text file with filesystem.manage write_text_file."
 _OTHER_KINDS = {**dict.fromkeys((".csv", ".xlsx", ".tsv"), _TABLE), **dict.fromkeys((".txt", ".md", ".json", ".html", ".py"), _TEXT)}
@@ -846,6 +865,8 @@ def _verify_document_manage(request: ToolCallRequest, result: ToolCallResult) ->
             except Exception:
                 missing.append(f"could not verify comparison output: {path}")
         return ToolVerification(checked=2, verified=2 - len(missing), missing=missing)
+    if operation == "ask_each" and result.output.get("goes_on"):
+        return None  # no table yet: the same call again makes it
     if operation == "ask_each":
         path = str(result.output.get("path") or "")
         if not Path(path).is_file():
@@ -973,14 +994,33 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
             deps.artifact_repository,  # type: ignore[arg-type]
             provider=deps.provider,
             allowed_roots=_document_roots(settings),
-            page_reader=lambda: _page_reader(settings, adapters),
+            page_reader=lambda: _page_reader(settings, definitions, adapters),
+            should_continue=deps.should_continue,
         )
 
 
-def _page_reader(settings: AppSettings, adapters: Adapters) -> Any:
-    """The web tool's adapter, for a page ask_each is pointed at. Only where a page may be read without asking first: this call is not that question."""
-    policy = settings.capability_policy(Capability.NETWORK_HTTP)
-    return adapters.get("http.request") if policy and policy.enabled and not policy.requires_approval else None
+class _PageReader:
+    """The web tool's adapter behind the web tool's rules: ask_each reads a page exactly where http.request could read it without asking. This call is not that question."""
+
+    def __init__(self, settings: AppSettings, definition: ToolDefinition, adapter: Any) -> None:
+        self.policy, self.definition, self.adapter = PolicyEngine(settings), definition, adapter
+
+    async def execute(self, request: ToolCallRequest) -> ToolCallResult:
+        given = self.definition.validate_input(request.input)
+        decision = self.policy.evaluate(request.model_copy(update={
+            "input": given, "scope_target": given.get("scope_target") or given["url"], "capability": self.definition.capability_for(given),
+            "risk_level": self.definition.required_risk(given), "requires_approval": self.definition.requires_approval(given),
+        }))
+        if decision.needs_approval:
+            return failed_result(request, f"reading {given['url']} needs a yes first: read it with http.request, which asks for it")
+        if not decision.allowed:
+            return failed_result(request, f"your settings do not allow reading {given['url']} ({decision.reason})")
+        return await self.adapter.execute(request)
+
+
+def _page_reader(settings: AppSettings, definitions: Definitions, adapters: Adapters) -> _PageReader | None:
+    adapter, definition = adapters.get("http.request"), next((item for item in definitions if item.name == "http.request" and item.enabled), None)
+    return _PageReader(settings, definition, adapter) if adapter is not None and definition is not None else None
 
 
 def _document_roots(settings: AppSettings) -> list[str]:

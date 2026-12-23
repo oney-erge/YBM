@@ -18,11 +18,13 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import islice
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -93,18 +95,24 @@ def answer_schema(columns: list[str]) -> dict[str, Any]:
     }
 
 
+def _inside(folder: Path) -> Iterator[Path]:
+    for at, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        yield from (Path(at, name) for name in names if not name.startswith("."))
+
+
 def files_of(places: list[Path]) -> list[Source]:
-    """Every file named, and every file under every folder named, once each and in the order of their names."""
+    """Every file named, and every file under every folder named, once each and in the order of their names. One more than may be read is enough to say no:
+    the whole of a drive is not listed for it."""
     found: dict[Path, None] = {}
     for place in places:
-        inside = sorted((item for item in place.rglob("*") if item.is_file()), key=lambda item: str(item).casefold()) if place.is_dir() else [place]
-        for item in inside:
-            if not any(part.startswith(".") for part in item.relative_to(place).parts):
-                found[item] = None
+        found.update(dict.fromkeys(sorted(islice(_inside(place), MAX_FILES + 1), key=lambda item: str(item).casefold()) if place.is_dir() else [place]))
     return [Source(item.name, str(item), date.fromtimestamp(item.stat().st_mtime)) for item in found]
 
 
 def _parts(text: str) -> list[str]:
+    """The text in pieces the model can take, and no more of them than are read."""
+    text = text[: MAX_PARTS * PART_CHARS]
     parts: list[str] = []
     while text.strip():
         cut = len(text) if len(text) <= PART_CHARS else max(text.rfind("\n", PART_CHARS // 2, PART_CHARS), PART_CHARS // 2)
@@ -180,16 +188,22 @@ async def _ask(provider: LLMProvider, name: str, part: str, question: str, colum
 
 async def collect(
     provider: LLMProvider, sources: list[Source], question: str, columns: list[str], *, read: Callable[[str], Awaitable[str]], kept: Path, seconds: float = SECONDS,
-    today: date | None = None,
+    today: date | None = None, told: Callable[[str], None] = lambda text: None, go_on: Callable[[], bool] = lambda: True,
 ) -> Collected:
-    """Put the question to every file or page. An answer is kept in `kept` as it comes, by the content it was read from, so nothing is asked twice."""
+    """Put the question to every file or page. The answer about each part of one is kept in `kept` as it comes, by the content it was read from, so nothing is
+    asked twice. `told` hears how far it is; `go_on` says whether the person still wants it."""
     known: dict[str, dict[str, Any]] = json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
     result = Collected()
-    ends = time.monotonic() + seconds
+    begun = time.monotonic()
+    ends = begun + seconds
+    asked = 0  # files this call put to the model: what the ones that are left will take is told from them
     today = today or date.today()
     for index, source in enumerate(sources):
+        left = f", about {max(1, round((time.monotonic() - begun) / asked * (len(sources) - index) / 60))} min left" if asked >= 3 else ""
+        told(f"{index} of {len(sources)} read{left}")
         try:
-            parts = _parts(await read(source.place))
+            text = await read(source.place)
+            parts = _parts(text)
         except Exception as exc:  # noqa: BLE001 - one file that cannot be opened must not cost the others
             result.unread.append((source, str(exc)[:120]))
             continue
@@ -197,27 +211,27 @@ async def collect(
             result.unread.append((source, "no text can be read out of it"))
             continue
         key = hashlib.sha256((source.name + "\n" + "".join(parts)).encode("utf-8", "replace")).hexdigest()
-        if key not in known:
-            if time.monotonic() > ends:
-                result.left = len(sources) - index
-                break
-            rows: list[list[str]] = []
-            doubt = "" if len(parts) <= MAX_PARTS else f"only its first {MAX_PARTS * PART_CHARS} characters were read"
-            try:
-                for part in parts[:MAX_PARTS]:
-                    more, doubtful = await _ask(provider, source.name, part, question, columns, today)
-                    more = [[_with_year(cell, "".join(parts), min(source.day or today, today)) for cell in row] for row in more]
-                    rows += [row for row in more if row not in rows] if len(parts) > 1 else more
-                    doubt = doubt or doubtful
-            except ValueError as exc:
-                if isinstance(exc.__cause__, httpx.HTTPError):
-                    raise  # the model server is away: the step fails and is tried again, with what is kept
-                result.unread.append((source, "the model gave no usable answer about it"))
-                continue
-            known[key] = {"rows": rows, "doubt": doubt}
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            kept.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
-        answered = known[key]
+        answered = known.setdefault(key, {
+            "rows": [], "parts": 0, "doubt": f"only its first {MAX_PARTS * PART_CHARS} characters were read" if len(text) > MAX_PARTS * PART_CHARS else "",
+        })
+        asked += answered["parts"] < len(parts)
+        try:
+            for part in parts[answered["parts"]:]:
+                if time.monotonic() > ends or not go_on():
+                    result.left = len(sources) - index
+                    return result
+                more, doubtful = await _ask(provider, source.name, part, question, columns, today)
+                more = [[_with_year(cell, "".join(parts), min(source.day or today, today)) for cell in row] for row in more]
+                answered["rows"] += [row for row in more if row not in answered["rows"]] if len(parts) > 1 else more
+                answered["doubt"] = answered["doubt"] or doubtful
+                answered["parts"] += 1
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                kept.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+        except ValueError as exc:
+            if isinstance(exc.__cause__, httpx.HTTPError):
+                raise  # the model server is away: the step fails and is tried again, with what is kept
+            result.unread.append((source, "the model gave no usable answer about it"))
+            continue
         result.rows += [(source, row) for row in answered["rows"]]
         if not answered["rows"]:
             result.nothing.append(source)

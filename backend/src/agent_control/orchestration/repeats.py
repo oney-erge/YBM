@@ -6,7 +6,7 @@ from typing import Any
 
 from agent_control.human_text import progress_phrase
 from agent_control.orchestration.call_rewrites import ALREADY_DONE_STATUS
-from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
+from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES, DID_NOT_WORK
 from agent_control.orchestration.fulfillment import (
     fulfillment_guidance,
     validate_fulfillment,
@@ -37,7 +37,7 @@ def succeeded_side_effect(
         if (
             isinstance(entry, dict)
             and entry.get("tool_name") == tool_name
-            and entry.get("status") == ToolResultStatus.SUCCEEDED.value
+            and entry.get("status") == ToolResultStatus.SUCCEEDED.value and not entry.get("goes_on")
             and json.dumps(entry.get("input"), sort_keys=True, default=str) == wanted
         ):
             return index, entry
@@ -166,7 +166,7 @@ def said_no(history: list[dict[str, Any]]) -> bool:
         return True
     since = next((index for index in range(len(real), 0, -1) if real[index - 1].get("status") == ToolResultStatus.SUCCEEDED.value), 0)
     return any(
-        entry.get("status") == ToolResultStatus.DENIED.value and any(code in str(entry.get("error") or "") for code in _POLICY_REFUSALS) for entry in real[since:]
+        entry.get("status") in DID_NOT_WORK and any(code in str(entry.get("error") or "") for code in _POLICY_REFUSALS) for entry in real[since:]
     )
 
 

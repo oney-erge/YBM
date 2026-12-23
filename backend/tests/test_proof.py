@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import socket
 
 import pytest
@@ -214,5 +215,19 @@ async def test_the_model_is_sent_back_to_run_the_command_it_was_given(tmp_path):
     task = repos.tasks.create(SHOP, metadata={
         "operator_loop": True, "operator_history": [_code("write_file", path="connector.py", content="x")], "work": {"pieces": [], "told": 0},
     })
+    code = worker.executor.tool_definitions["code.interpreter"]
+    worker.executor.tool_definitions["code.interpreter"] = replace(code, operations=("run_python", "run_command"))
     task = await worker.process_task(repos.tasks.update_metadata(task.id, task.metadata, TaskStatus.RUNNING).id)
     assert task.status == TaskStatus.RUNNING and "Run exactly that command" in task.metadata["operator_history"][-1]["error"]
+
+
+def test_a_command_is_asked_for_only_where_commands_can_be_run(tmp_path):
+    from helpers import make_repos
+    from test_work_order import _Provider, _Seen, _worker
+
+    repos, audit = make_repos(tmp_path)
+    worker = _worker(repos, audit, _Seen([], _Provider()))
+    code = worker.executor.tool_definitions["code.interpreter"]
+    for operations, enabled, runs in ((("run_python",), True, False), (("run_python", "run_command"), True, True), (("run_command",), False, False)):
+        worker.executor.tool_definitions["code.interpreter"] = replace(code, operations=operations, enabled=enabled)
+        assert worker._runs_commands() is runs

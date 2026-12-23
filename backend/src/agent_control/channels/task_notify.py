@@ -506,6 +506,8 @@ def _time_so_far(task: TaskRecord) -> str:
         except TypeError:
             minutes = 0
     waiting = int(task.metadata.get("progress_waiting_seconds") or 0) if isinstance(task.metadata, dict) else 0
+    if under_way := task.metadata.get("progress_under_way") if isinstance(task.metadata, dict) else None:
+        return f" ({under_way})"  # "120 of 300 read, about 4 min left" says more than how long it has been
     if minutes >= 2:
         return f" ({minutes} min so far)"
     if waiting >= 20:
