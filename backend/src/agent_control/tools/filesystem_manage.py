@@ -1156,7 +1156,9 @@ def register(deps: RegistryDeps, definitions: Definitions, adapters: Adapters) -
                 "inspect, search, plan organization, and apply move/copy manifests inside configured "
                 f"roots: {', '.join(settings.adapters.computer_use.allowed_roots) or '<none>'}. "
                 "To organize or sort a folder: organize_plan (strategy by_type or by_extension) plans "
-                "the moves, then apply_manifest with the same root and no manifest makes them"
+                "the moves, then apply_manifest with the same root and no manifest makes them. To make a folder, or to put "
+                "chosen files in one: apply_manifest with one entry per file, destination <folder>/<file name>; the folder is "
+                "made as the files arrive"
             ),
             operations=(
                 "inspect_folder",

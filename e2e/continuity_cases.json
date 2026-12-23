@@ -346,10 +346,7 @@
     ],
     "assertions": {
       "final_status_in": [
-        "completed",
-        "clarifying",
-        "blocked",
-        "chat"
+        "completed"
       ],
       "bot_reply_excludes_all": [
         "task_",
@@ -375,10 +372,7 @@
         "timeout_seconds": 600,
         "assertions": {
           "final_status_in": [
-            "completed",
-            "clarifying",
-            "blocked",
-            "chat"
+            "completed"
           ],
           "bot_reply_excludes_all": [
             "task_",
