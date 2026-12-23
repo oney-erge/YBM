@@ -570,7 +570,8 @@ the normal tool execution reads them. No filesystem event daemon or new executio
 | LLM call log | `llm/call_log.py` | Records the Concierge's call against the task it led to, so receipts include it |
 | LLM provider catalog | `llm/catalog.py` | The 12 named providers plus a custom OpenAI-compatible endpoint, as data - adding one is a row, not a code path |
 | Anthropic provider | `llm/anthropic_provider.py` | Native, since Anthropic's API is not OpenAI-compatible; omits `temperature` on models that reject it |
-| Hardware probe | `llm/hardware.py` | Asks LocalDeploy for free VRAM first, falls back to nvidia-smi; drives each local preset's fit verdict |
+| Hardware probe | `llm/hardware.py` | Asks LocalDeploy for free VRAM first, falls back to nvidia-smi, then to the shared memory of an Apple silicon Mac |
+| Local model server | `llm/ollama.py` | Where Ollama answers and what it has, the models offered to someone who has none and whether they fit, and the download that the wizard and Settings show |
 | Channel catalog | `channels/catalog.py` | Every way to reach YBM with an honest, per-request-resolved connection status |
 | User-facing errors | `error_text.py` | `describe_exception()` for logs, `explain_for_user()` for a person - never the same string |
 | Logging | `logging_setup.py` | structlog to JSON, `task_id` bound as a contextvar |

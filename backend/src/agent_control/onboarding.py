@@ -15,9 +15,9 @@ all, so the wizard asks exactly those two and defaults everything else:
 
 from __future__ import annotations
 
-from agent_control.bootstrap import OLLAMA_TAGS_URL, _http_json, admin_console_url, run_doctor, run_setup
+from agent_control.bootstrap import admin_console_url, run_doctor, run_setup
 from agent_control.config_sync import ConfigManager, read_env_value
-from agent_control.llm.autodetect import recommended_ollama_model
+from agent_control.llm import ollama
 
 
 def _prompt(question: str, default: str | None = None) -> str:
@@ -35,16 +35,13 @@ def _prompt_llm_choice() -> dict | None:
     that already has a real .env) should never be asked to re-paste a key
     that's already sitting right there."""
     print("\n-- LLM --")
-    ollama = _http_json(OLLAMA_TAGS_URL)
-    if ollama and ollama.get("models"):
-        names = [m["name"] for m in ollama["models"]]
+    found = ollama.look()
+    if found.address and found.models:
+        names = list(found.models)
         print(f"Found a local Ollama server with {len(names)} model(s): {', '.join(names[:6])}"
               + (", ..." if len(names) > 6 else ""))
-        model = _prompt("Which model should YBM use", default=recommended_ollama_model(names) or names[0])
-        return {
-            "provider": "openai_compatible", "model": model,
-            "base_url": "http://127.0.0.1:11434/v1", "api_key_env": None,
-        }
+        model = _prompt("Which model should YBM use", default=ollama.recommended(names) or names[0])
+        return ollama.profile(model, found.address)
 
     localdeploy_root = read_env_value("YBM_LOCALDEPLOY_ROOT")
     if localdeploy_root:

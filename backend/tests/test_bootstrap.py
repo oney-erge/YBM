@@ -9,7 +9,7 @@ import pytest
 from agent_control import bootstrap
 from agent_control.config import AppSettings
 from agent_control.config_sync import read_env_value
-from agent_control.llm import autodetect, catalog
+from agent_control.llm import catalog, ollama
 
 
 REPO_EXAMPLE_CONFIG = Path(__file__).resolve().parents[2] / "config" / "config.example.yaml"
@@ -27,7 +27,7 @@ def _isolate(monkeypatch, tmp_path) -> None:
     for spec in catalog.PROVIDERS:
         if spec.api_key_env:
             monkeypatch.delenv(spec.api_key_env, raising=False)
-    monkeypatch.setattr(autodetect, "_installed_ollama_models", lambda timeout=2.0: [])
+    monkeypatch.setattr(ollama, "look", lambda timeout=2.0: ollama.Found())
 
 
 def test_setup_creates_config_from_example(monkeypatch, tmp_path) -> None:

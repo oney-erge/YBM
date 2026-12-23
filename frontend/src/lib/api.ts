@@ -309,6 +309,18 @@ export const SetupDetectResponseSchema = z.object({
     models: z.array(z.string()),
     recommended: z.string().nullable().optional(),
   }),
+  // The models YBM can get by itself (llm/ollama.py), each with whether it
+  // fits this computer.
+  local_models: z.array(z.object({
+    tag: z.string(),
+    label: z.string(),
+    download_gb: z.number(),
+    about: z.string(),
+    installed: z.boolean(),
+    recommended: z.boolean(),
+    fit: z.object({ status: z.enum(["fits", "slow", "unknown"]), reason: z.string().nullable() }),
+  })),
+  in_container: z.boolean(),
   localdeploy_root_present: z.boolean(),
   openai_key_present: z.boolean(),
   telegram_token_present: z.boolean(),
@@ -320,6 +332,37 @@ export type SetupDetect = z.infer<typeof SetupDetectResponseSchema>
 
 export function getSetupDetect() {
   return apiFetch("/api/setup/detect", SetupDetectResponseSchema)
+}
+
+const ModelDownloadSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  state: z.enum(["running", "stopping", "stopped", "failed", "done"]),
+  completed: z.number(),
+  total: z.number(),
+  step: z.string(),
+  error: z.string().nullable(),
+  note: z.string().nullable(),
+})
+export type ModelDownload = z.infer<typeof ModelDownloadSchema>
+const ModelDownloadResponseSchema = z.object({ download: ModelDownloadSchema.nullable() })
+
+export function getModelDownload() {
+  return apiFetch("/api/setup/local-model", ModelDownloadResponseSchema)
+}
+
+/** Use a model of the Ollama on this computer, downloading it first when it is
+ * not there: `using` is set when it is in use now, `download` when it is on
+ * its way. */
+export function selectLocalModel(model: string) {
+  return apiFetch("/api/setup/local-model", ModelDownloadResponseSchema.extend({ using: z.string().nullable() }), {
+    method: "POST",
+    body: JSON.stringify({ model }),
+  })
+}
+
+export function stopModelDownload() {
+  return apiFetch("/api/setup/local-model", ModelDownloadResponseSchema, { method: "DELETE" })
 }
 
 // ---- VS Code bridge status -------------------------------------------
@@ -1351,21 +1394,6 @@ const DatabaseSummarySchema = z.object({
   last_audit_at: z.string().nullable(),
 })
 
-const LLMPresetSchema = z.object({
-  key: z.string(),
-  label: z.string().optional(),
-  active: z.boolean(),
-  // An earned verdict from real hardware detection, or "unknown" when the
-  // machine could not be inspected. Optional so an older backend still parses.
-  fit: z
-    .object({
-      status: z.enum(["fits", "too_big", "unknown"]),
-      needed_gb: z.number().nullable(),
-      reason: z.string().nullable(),
-    })
-    .optional(),
-}).passthrough()
-
 /** Messages the bot refused. Always recorded with the sender's id and an
  * exact reason; surfacing it is what turns "the bot ignores me" into a
  * fixable statement. */
@@ -1447,7 +1475,6 @@ const SettingsSummarySchema = z.object({
       default_profile: z.string(),
       profile_count: z.number().int(),
       default_profile_configured: z.boolean(),
-      presets: z.array(LLMPresetSchema),
     }),
   }),
 }).passthrough()
@@ -1690,13 +1717,6 @@ export function updateLLMConfig(input: LLMConfigInput) {
   return apiFetch("/api/config/llm", ConfigUpdateResponseSchema, {
     method: "POST",
     body: JSON.stringify(input),
-  })
-}
-
-export function selectLLMPreset(preset: string) {
-  return apiFetch("/api/config/llm/preset", ConfigUpdateResponseSchema, {
-    method: "POST",
-    body: JSON.stringify({ preset }),
   })
 }
 

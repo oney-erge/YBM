@@ -1,7 +1,25 @@
+import { cpSync } from "node:fs"
 import path from "node:path"
-import { defineConfig } from "vite"
+import { defineConfig, type Plugin } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
+
+const outDir = path.resolve(__dirname, "../backend/src/agent_control/static/admin")
+
+/** The replays of real runs, beside the console: something to watch while a
+ * model downloads. docs/demo/stage stays the only copy in the repository. */
+function replays(): Plugin {
+  return {
+    name: "ybm-replays",
+    apply: "build",
+    closeBundle() {
+      cpSync(path.resolve(__dirname, "../docs/demo/stage"), path.join(outDir, "replay"), {
+        recursive: true,
+        filter: (file) => !file.endsWith("record.html"),
+      })
+    },
+  }
+}
 
 // base: "/admin/" so built asset paths match where FastAPI mounts the SPA in
 // production (docs/archive/UI_REWRITE_PLAN.md §4), and so the dev server mirrors that
@@ -9,7 +27,7 @@ import tailwindcss from "@tailwindcss/vite"
 // in both dev (proxied below) and prod (same-origin, no proxy involved).
 export default defineConfig({
   base: "/admin/",
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), replays()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -42,7 +60,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(__dirname, "../backend/src/agent_control/static/admin"),
+    outDir,
     emptyOutDir: true,
     rollupOptions: {
       output: {

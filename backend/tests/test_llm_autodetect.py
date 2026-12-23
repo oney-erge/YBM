@@ -9,21 +9,25 @@ from __future__ import annotations
 import yaml
 
 from agent_control.config_sync import ConfigManager
-from agent_control.llm import autodetect, catalog
+from agent_control.llm import autodetect, catalog, ollama
 
 
 def _env(**values: str):
     return lambda key: values.get(key)
 
 
-def _no_ollama() -> list[str]:
-    return []
+def _no_ollama() -> ollama.Found:
+    return ollama.Found()
+
+
+def _ollama(*models: str):
+    return lambda: ollama.Found(ollama.HERE, models)
 
 
 def test_a_configured_localdeploy_wins_over_everything() -> None:
     found = autodetect.detect_model(
         read_env=_env(YBM_LOCALDEPLOY_ROOT="C:/LocalDeploy", OPENAI_API_KEY="sk-test-value"),
-        ollama_models=lambda: ["qwen3:8b"],
+        look=_ollama("qwen3:8b"),
     )
 
     assert found is not None
@@ -36,7 +40,7 @@ def test_a_configured_localdeploy_wins_over_everything() -> None:
 def test_a_running_ollama_beats_a_cloud_key_so_nothing_is_spent_by_default() -> None:
     found = autodetect.detect_model(
         read_env=_env(OPENAI_API_KEY="sk-test-value"),
-        ollama_models=lambda: ["obscure:latest", "qwen3-vl:8b-instruct"],
+        look=_ollama("obscure:latest", "qwen3-vl:8b-instruct"),
     )
 
     assert found is not None
@@ -48,7 +52,7 @@ def test_a_running_ollama_beats_a_cloud_key_so_nothing_is_spent_by_default() -> 
 
 
 def test_ollama_with_no_recognised_model_still_uses_the_first_installed_one() -> None:
-    found = autodetect.detect_model(read_env=_env(), ollama_models=lambda: ["obscure-a:1", "obscure-b:1"])
+    found = autodetect.detect_model(read_env=_env(), look=_ollama("obscure-a:1", "obscure-b:1"))
 
     assert found is not None
     assert found.profile is not None
@@ -57,7 +61,7 @@ def test_ollama_with_no_recognised_model_still_uses_the_first_installed_one() ->
 
 def test_a_cloud_key_in_the_environment_is_adopted_without_being_shown() -> None:
     secret = "sk-this-must-never-be-printed-123456"
-    found = autodetect.detect_model(read_env=_env(OPENAI_API_KEY=secret), ollama_models=_no_ollama)
+    found = autodetect.detect_model(read_env=_env(OPENAI_API_KEY=secret), look=_no_ollama)
 
     assert found is not None
     assert found.source == "api_key"
@@ -72,7 +76,7 @@ def test_a_cloud_key_in_the_environment_is_adopted_without_being_shown() -> None
 
 
 def test_anthropic_uses_the_native_provider_with_no_base_url() -> None:
-    found = autodetect.detect_model(read_env=_env(ANTHROPIC_API_KEY="k"), ollama_models=_no_ollama)
+    found = autodetect.detect_model(read_env=_env(ANTHROPIC_API_KEY="k"), look=_no_ollama)
 
     assert found is not None
     assert found.profile is not None
@@ -83,7 +87,7 @@ def test_anthropic_uses_the_native_provider_with_no_base_url() -> None:
 def test_provider_order_is_deterministic_when_several_keys_exist() -> None:
     found = autodetect.detect_model(
         read_env=_env(OPENAI_API_KEY="a", ANTHROPIC_API_KEY="b", GROQ_API_KEY="c"),
-        ollama_models=_no_ollama,
+        look=_no_ollama,
     )
 
     assert found is not None
@@ -98,18 +102,7 @@ def test_every_cloud_provider_in_the_order_list_is_in_the_catalog_with_a_key_var
 
 
 def test_nothing_found_returns_none_rather_than_guessing() -> None:
-    assert autodetect.detect_model(read_env=_env(), ollama_models=_no_ollama) is None
-
-
-def test_the_ollama_probe_returns_nothing_instead_of_raising_when_it_is_unreachable(monkeypatch) -> None:
-    from urllib.error import URLError
-
-    def refuse(*args, **kwargs):
-        raise URLError("connection refused")
-
-    monkeypatch.setattr(autodetect, "urlopen", refuse)
-
-    assert autodetect._installed_ollama_models() == []
+    assert autodetect.detect_model(read_env=_env(), look=_no_ollama) is None
 
 
 # ---- writing the result into config.yaml ---------------------------------
@@ -124,7 +117,7 @@ def _manager(tmp_path, config: dict) -> ConfigManager:
 def test_auto_configure_fills_in_an_empty_default_profile(tmp_path) -> None:
     manager = _manager(tmp_path, {"llm": {"default_profile": "", "profiles": {}}, "server": {"port": 8765}})
 
-    detected = autodetect.auto_configure_llm(manager, read_env=_env(OPENAI_API_KEY="k"), ollama_models=_no_ollama)
+    detected = autodetect.auto_configure_llm(manager, read_env=_env(OPENAI_API_KEY="k"), look=_no_ollama)
 
     written = manager.read_config()
     assert detected is not None
@@ -137,7 +130,7 @@ def test_auto_configure_fills_in_an_empty_default_profile(tmp_path) -> None:
 def test_auto_configure_replaces_a_default_that_points_at_a_missing_profile(tmp_path) -> None:
     manager = _manager(tmp_path, {"llm": {"default_profile": "gone", "profiles": {"other": {"model": "m"}}}})
 
-    autodetect.auto_configure_llm(manager, read_env=_env(GROQ_API_KEY="k"), ollama_models=_no_ollama)
+    autodetect.auto_configure_llm(manager, read_env=_env(GROQ_API_KEY="k"), look=_no_ollama)
 
     written = manager.read_config()
     assert written["llm"]["default_profile"] == "onboard"
@@ -151,7 +144,7 @@ def test_auto_configure_never_overwrites_a_model_the_person_already_chose(tmp_pa
     )
     before = manager.read_config()
 
-    detected = autodetect.auto_configure_llm(manager, read_env=_env(OPENAI_API_KEY="k"), ollama_models=lambda: ["x"])
+    detected = autodetect.auto_configure_llm(manager, read_env=_env(OPENAI_API_KEY="k"), look=_ollama("x"))
 
     assert detected is None
     assert manager.read_config() == before
@@ -164,7 +157,7 @@ def test_auto_configure_points_at_the_shipped_localdeploy_profile_without_rewrit
         {"llm": {"default_profile": "", "profiles": {autodetect.LOCALDEPLOY_PROFILE_NAME: shipped}}},
     )
 
-    detected = autodetect.auto_configure_llm(manager, read_env=_env(YBM_LOCALDEPLOY_ROOT="C:/LD"), ollama_models=_no_ollama)
+    detected = autodetect.auto_configure_llm(manager, read_env=_env(YBM_LOCALDEPLOY_ROOT="C:/LD"), look=_no_ollama)
 
     written = manager.read_config()
     assert detected is not None and detected.source == "localdeploy"
@@ -176,7 +169,7 @@ def test_auto_configure_leaves_a_hand_edited_config_alone_when_the_localdeploy_p
     manager = _manager(tmp_path, {"llm": {"default_profile": "", "profiles": {}}})
     before = manager.read_config()
 
-    detected = autodetect.auto_configure_llm(manager, read_env=_env(YBM_LOCALDEPLOY_ROOT="C:/LD"), ollama_models=_no_ollama)
+    detected = autodetect.auto_configure_llm(manager, read_env=_env(YBM_LOCALDEPLOY_ROOT="C:/LD"), look=_no_ollama)
 
     assert detected is None
     assert manager.read_config() == before
@@ -186,6 +179,6 @@ def test_auto_configure_with_nothing_available_writes_nothing(tmp_path) -> None:
     manager = _manager(tmp_path, {"llm": {"default_profile": "", "profiles": {}}})
     before = (tmp_path / "config.yaml").read_text(encoding="utf-8")
 
-    assert autodetect.auto_configure_llm(manager, read_env=_env(), ollama_models=_no_ollama) is None
+    assert autodetect.auto_configure_llm(manager, read_env=_env(), look=_no_ollama) is None
 
     assert (tmp_path / "config.yaml").read_text(encoding="utf-8") == before

@@ -1,8 +1,9 @@
 """Best-effort local hardware detection, so model recommendations are earned.
 
-The preset labels used to say "runs on this machine" without anyone having
-looked at the machine. On a 4 GB GPU that is false and the user finds out by
-watching it fail.
+The first-run wizard used to say a model "runs on this machine" without anyone
+having looked at the machine. On a 4 GB GPU that is false and the user finds out
+by watching it fail. What a model needs is said where the models are listed
+(llm/ollama.py); this module only looks at the computer.
 
 This is deliberately conservative. Every field is optional and "we could not
 tell" is a first-class answer - a wrong recommendation is worse than none,
@@ -58,7 +59,8 @@ class Hardware:
         }
 
 
-def _in_container() -> bool:
+def in_container() -> bool:
+    """Whether this process runs in the shipped container image (which sets YBM_HEADLESS=1) or another container."""
     if os.environ.get("YBM_HEADLESS"):
         return True
     try:
@@ -97,6 +99,29 @@ def _nvidia_gpu() -> tuple[str, float] | None:
         return None
 
 
+def _apple_gpu(ram_gb: float | None) -> tuple[str, float] | None:
+    """An Apple silicon Mac's graphics share the computer's memory, and macOS lets a model use about two thirds of it."""
+    if platform.system() != "Darwin" or platform.machine() != "arm64" or not ram_gb:
+        return None
+    return (_run(["sysctl", "-n", "machdep.cpu.brand_string"]) or "Apple silicon").strip(), round(ram_gb * 2 / 3, 1)
+
+
+def _windows_ram_gb() -> float | None:
+    """Asked of Windows itself: `wmic`, which this used to run, is no longer part of Windows 11."""
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (name, ctypes.c_ulonglong)
+            for name in ("total", "available", "total_page", "available_page", "total_virtual", "available_virtual", "available_extended")
+        ]
+
+    status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+        return None
+    return round(status.total / (1024**3), 1)
+
+
 def _system_ram_gb() -> float | None:
     try:
         if platform.system() == "Linux":
@@ -105,11 +130,7 @@ def _system_ram_gb() -> float | None:
             if match:
                 return round(int(match.group(1)) / (1024 * 1024), 1)
         elif platform.system() == "Windows":
-            out = _run(["wmic", "computersystem", "get", "TotalPhysicalMemory"])
-            if out:
-                digits = re.findall(r"\d{6,}", out)
-                if digits:
-                    return round(int(digits[0]) / (1024**3), 1)
+            return _windows_ram_gb()
         elif platform.system() == "Darwin":
             out = _run(["sysctl", "-n", "hw.memsize"])
             if out and out.strip().isdigit():
@@ -208,7 +229,7 @@ def probe() -> Hardware:
     if from_localdeploy is not None:
         return from_localdeploy
 
-    if _in_container():
+    if in_container():
         # The container's view is not the host's. Reporting it would be the
         # same class of mistake as the label this module exists to fix.
         return Hardware(
@@ -217,8 +238,8 @@ def probe() -> Hardware:
             notes=["Use an API key, or point YBM at a model server running on the host."],
         )
 
-    gpu = _nvidia_gpu()
     ram = _system_ram_gb()
+    gpu = _nvidia_gpu() or _apple_gpu(ram)
 
     if gpu is None:
         if ram is None:
@@ -228,37 +249,3 @@ def probe() -> Hardware:
 
     name, vram = gpu
     return Hardware(detected=True, gpu_name=name, vram_gb=vram, vram_total_gb=vram, ram_gb=ram, notes=notes)
-
-
-#: Rough VRAM needed per preset, in GB. Weights plus KV cache plus overhead at
-#: the context sizes these presets ship with. Deliberately generous: telling
-#: someone a model fits when it does not is the failure being prevented.
-PRESET_VRAM_GB: dict[str, float] = {
-    "localdeploy_qwen3vl_8b": 7.0,
-    "localdeploy_qwen3vl_8b_container": 7.0,
-    "localdeploy_gemma3_12b": 10.0,
-    "localdeploy_gemma3_4b": 4.0,
-    "localdeploy_gemma3_4b_container": 4.0,
-}
-
-
-def fit(preset_key: str, hardware: Hardware) -> dict:
-    """Whether a preset can run here, and the reason either way.
-
-    Three outcomes, and "unknown" is a real one - it renders as a plain choice
-    with no claim attached, rather than a recommendation we did not earn.
-    """
-    needed = PRESET_VRAM_GB.get(preset_key)
-    if needed is None or not hardware.detected or hardware.vram_gb is None:
-        return {"status": "unknown", "needed_gb": needed, "reason": None}
-    if hardware.vram_gb + 0.001 >= needed:
-        return {
-            "status": "fits",
-            "needed_gb": needed,
-            "reason": f"Needs about {needed:g} GB; you have {hardware.vram_gb:g} GB.",
-        }
-    return {
-        "status": "too_big",
-        "needed_gb": needed,
-        "reason": f"Needs about {needed:g} GB of graphics memory; this machine has {hardware.vram_gb:g} GB.",
-    }

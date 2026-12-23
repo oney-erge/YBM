@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.error import URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 from agent_control import places
@@ -340,9 +340,6 @@ def check_decision_model(settings: AppSettings) -> Check:
     return Check("Decision model", "ok", f"mode {decision.mode}, profile {decision.profile or names[0]}")
 
 
-OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
-
-
 def check_llm_configured(settings: AppSettings) -> bool:
     """Best-effort "is the current default LLM profile actually usable"
     check - used to decide whether the first-run wizard still has something
@@ -359,8 +356,8 @@ def check_llm_configured(settings: AppSettings) -> bool:
     if profile is None:
         return False
     base_url = (profile.base_url or "").rstrip("/")
-    if base_url.startswith("http://127.0.0.1:11434") or base_url.startswith("http://localhost:11434"):
-        return bool(_http_json(OLLAMA_TAGS_URL, timeout=2.0))
+    if urlparse(base_url).port == 11434:
+        return bool(_http_json(f"{base_url.removesuffix('/v1')}/api/tags", timeout=2.0))
     # host.docker.internal is a local runtime seen from inside a container.
     # Leaving it out meant a working containerised LocalDeploy fell through to
     # the API-key branch below, returned False, and the console declared "no

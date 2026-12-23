@@ -24,6 +24,8 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+# The replays the console shows while a model downloads (vite.config.ts).
+COPY docs/demo/stage/ /build/docs/demo/stage/
 # vite.config.ts writes to ../backend/src/agent_control/static/admin, so give
 # it that path to write into.
 RUN mkdir -p /build/backend/src/agent_control/static \
