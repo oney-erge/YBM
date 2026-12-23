@@ -24,6 +24,7 @@ from agent_control.orchestration import away
 from agent_control.policy.access_modes import ACCESS_GROUPS
 from agent_control.config import AppSettings, TelegramConfig
 from agent_control.config_sync import read_env_value
+from agent_control.egress import tls
 from agent_control.channels.responder import ChatResponder
 from agent_control.channels.memory import ConversationMemoryService, detect_remember_request
 from agent_control.llm.warmup import warm_up
@@ -212,7 +213,7 @@ class TelegramBotApi:
         url = f"{self.base_url}/bot{self.token}/{method}"
         try:
             with open(path, "rb") as handle:
-                async with httpx.AsyncClient(timeout=60) as client:
+                async with httpx.AsyncClient(timeout=60, verify=tls()) as client:
                     response = await client.post(url, data=payload, files={field_name: handle})
                     response.raise_for_status()
                     data = response.json()
@@ -229,7 +230,7 @@ class TelegramBotApi:
         url = f"{self.base_url}/bot{self.token}/sendDocument"
         try:
             with open(path, "rb") as document:
-                async with httpx.AsyncClient(timeout=60) as client:
+                async with httpx.AsyncClient(timeout=60, verify=tls()) as client:
                     response = await client.post(url, data=payload, files={"document": document})
                     response.raise_for_status()
                     data = response.json()
@@ -282,7 +283,7 @@ class TelegramBotApi:
     async def download_file(self, file_path: str) -> bytes:
         url = f"{self.base_url}/file/bot{self.token}/{file_path}"
         try:
-            async with httpx.AsyncClient(timeout=60) as client:
+            async with httpx.AsyncClient(timeout=60, verify=tls()) as client:
                 response = await client.get(url)
                 response.raise_for_status()
                 return response.content
@@ -298,7 +299,7 @@ class TelegramBotApi:
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}/bot{self.token}/{method}"
         try:
-            async with httpx.AsyncClient(timeout=60) as client:
+            async with httpx.AsyncClient(timeout=60, verify=tls()) as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 data = response.json()

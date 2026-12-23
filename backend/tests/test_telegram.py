@@ -1193,7 +1193,7 @@ class _FakeTelegramHttpResponse:
 
 
 class _FakeTelegramHttpClient:
-    def __init__(self, timeout: int) -> None:
+    def __init__(self, timeout: float, **_options) -> None:
         self.timeout = timeout
 
     async def __aenter__(self):

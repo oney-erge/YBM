@@ -174,7 +174,7 @@ def _provider(monkeypatch, replies: list[_Reply], base_url: str = "http://127.0.
     sent: list[dict] = []
 
     class Client:
-        def __init__(self, timeout) -> None: ...
+        def __init__(self, timeout: float, **_options) -> None: ...
         async def __aenter__(self): return self
         async def __aexit__(self, *exc) -> None: return None
 

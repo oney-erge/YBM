@@ -31,7 +31,7 @@ async def test_openai_compatible_provider_sends_multimodal_image_payload(monkeyp
             return {"choices": [{"message": {"content": "observed"}}]}
 
     class FakeAsyncClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: float, **_options) -> None:
             self.timeout = timeout
 
         async def __aenter__(self):
@@ -78,7 +78,7 @@ async def test_openai_compatible_provider_allows_localdeploy_clamping(monkeypatc
             return {"choices": [{"message": {"content": "ok"}}]}
 
     class FakeAsyncClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: float, **_options) -> None:
             self.timeout = timeout
 
         async def __aenter__(self):
@@ -134,7 +134,7 @@ async def test_openai_compatible_provider_retries_structured_without_response_fo
             return {"choices": [{"message": {"content": self.content}}]}
 
     class FakeAsyncClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: float, **_options) -> None:
             self.timeout = timeout
 
         async def __aenter__(self):
@@ -167,7 +167,7 @@ def _fake_client_returning(payload: dict):
             return payload
 
     class FakeAsyncClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: float, **_options) -> None:
             self.timeout = timeout
 
         async def __aenter__(self):
@@ -366,7 +366,7 @@ def _capturing_client(payloads: list[dict], reply: dict):
             return reply
 
     class FakeAsyncClient:
-        def __init__(self, timeout: int) -> None:
+        def __init__(self, timeout: float, **_options) -> None:
             self.timeout = timeout
 
         async def __aenter__(self):

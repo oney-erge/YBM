@@ -59,7 +59,7 @@ ROOT_OF_TREE_FILES = (
 # Per-machine state that must never be baked into a package handed to someone
 # else. config.yaml and .env are the important ones: they can hold live tokens.
 EXCLUDE_DIRS = {".venv", "node_modules", "__pycache__", ".agent_control", ".pytest_cache", ".ruff_cache"}
-EXCLUDE_FILES = {"config.yaml", ".env", "agent_control.db"}
+EXCLUDE_FILES = {"config.yaml", ".env", "agent_control.db", "agent_control.db-wal", "agent_control.db-shm"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo"}
 
 # Needs the executable bit in the tarball, and in the zip for anyone who
