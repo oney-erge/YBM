@@ -11,7 +11,8 @@ from PIL import Image, ImageDraw
 
 from agent_control.config import ComputerUseAdapterConfig
 from agent_control.schemas import Capability, RiskLevel, ToolCallRequest
-from agent_control.tools import screen
+from agent_control.orchestration.autonomy import payment_in
+from agent_control.tools import computer_use, screen
 from agent_control.channels.live_card import newest_picture
 from agent_control.tools.computer_use import ComputerUseAdapter
 
@@ -314,3 +315,45 @@ def test_the_card_for_a_click_says_what_it_presses_and_that_it_spends_money() ->
     click = {"operation": "act", "action": {"type": "click", "x": 1, "y": 1}}
     assert describe_action("computer.use", {**click, "lands_on": "Place your order"}) == "THIS SPENDS MONEY. Click on your computer, on 'Place your order'"
     assert describe_action("computer.use", {**click, "lands_on": "Next"}) == "Click on your computer, on 'Next'"
+
+
+def _text(name: str, left: int, top: int, right: int, bottom: int) -> dict[str, Any]:
+    return {**_element(name, left, top, right, bottom), "control_type": "Text"}
+
+
+def _on_a_page(action: dict[str, Any], *controls: dict[str, Any], focused: str = "Email", under=None) -> str | None:
+    return computer_use._spends(action, {"controls": list(controls), "focused": focused}, under)[1]
+
+
+@pytest.mark.parametrize("action", [
+    {"type": "type", "text": " "}, {"type": "type", "text": "\t "}, {"type": "type", "text": "hello world"},
+    {"type": "hotkey", "keys": [" "]}, {"type": "hotkey", "keys": ["\n"]}, {"type": "hotkey", "keys": ["\r"]},
+])
+def test_space_and_enter_under_any_name_are_judged(action) -> None:
+    assert _on_a_page(action, _element("Place your order", 100, 100, 200, 140), focused="Place your order")
+
+
+@pytest.mark.parametrize("label", ["Order now", "Purchase", "Start free trial", "Add card", "Subscribe and pay now", "Pay $45.00", "Buy with 1-Click"])
+def test_enter_in_a_field_is_held_when_the_window_has_a_button_that_pays(label) -> None:
+    assert _on_a_page({"type": "type", "text": "me@example.com\t\n"}, _element(label, 100, 100, 200, 140))
+
+
+def test_what_a_page_only_says_does_not_hold_enter() -> None:
+    calm = [
+        _text("Enter the security code we texted", 0, 0, 90, 20), _text("Password expiration: 90 days", 0, 30, 90, 50),
+        {**_element("Purchase history", 0, 60, 90, 80), "control_type": "Hyperlink"}, _element("Subscribe", 0, 90, 90, 110), _element("Checkout", 0, 120, 90, 140),
+    ]
+    assert _on_a_page({"type": "hotkey", "keys": ["enter"]}, *calm) is None
+    labelled = [_element("", 100, 100, 200, 140), _text("Place your order", 110, 110, 190, 130)]  # a button labelled by the text inside it
+    assert _on_a_page({"type": "hotkey", "keys": ["enter"]}, *labelled)
+
+
+@pytest.mark.parametrize("label", ["Pay $45.00", "Pay", "Buy", "Confirm and pay", "Buy with 1-Click"])
+def test_a_click_on_a_button_that_only_says_pay_or_buy_is_held(label) -> None:
+    assert _on_a_page({"type": "click", "x": 150, "y": 120}, _element(label, 100, 100, 200, 140))
+    assert payment_in("browser.control", {"operation": "click", "text": label})
+
+
+def test_a_button_in_a_window_behind_is_seen_by_what_is_under_the_click() -> None:
+    assert _on_a_page({"type": "click", "x": 5, "y": 5}) is None
+    assert _on_a_page({"type": "click", "x": 5, "y": 5}, under=lambda x, y: ["Place your order"])

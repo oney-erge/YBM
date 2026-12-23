@@ -49,7 +49,8 @@ def _chosen_level(metadata: Mapping[str, Any] | None) -> int:
 _PAYMENT_WORDS = re.compile(
     r"\b(?:place\s+(?:your\s+|my\s+|the\s+)?order|pay\s+now|pay\s+with|buy\s+now|buy\s+it|complete\s+(?:the\s+|my\s+|your\s+)?(?:purchase|order|checkout|payment)"
     r"|confirm\s+(?:the\s+|my\s+|your\s+)?(?:purchase|order|payment)|submit\s+(?:the\s+|my\s+|your\s+)?(?:order|payment)|checkout|check\s+out"
-    r"|purchase|subscribe|start\s+(?:my\s+|your\s+|a\s+)?(?:free\s+)?trial|add\s+(?:a\s+)?payment|add\s+(?:a\s+)?card|order\s+(?:it|now|this|that|me)\b)",
+    r"|purchase|subscribe|start\s+(?:my\s+|your\s+|a\s+)?(?:free\s+)?trial|add\s+(?:a\s+)?payment|add\s+(?:a\s+)?card|order\s+(?:it|now|this|that|me)\b"
+    r"|pay\s+[$\u20ac\u00a3]?\s?\d|pay\s+[$\u20ac\u00a3])",
     re.IGNORECASE,
 )
 #: Field names that only a payment form has.
@@ -57,6 +58,14 @@ _CARD_FIELDS = re.compile(r"(?:card[\s_-]?number|cc[\s_-]?num|cvv|cvc|security[\
 #: Operations that only look (nothing is clicked, typed or submitted): never a payment.
 _LOOKING = frozenset({"open", "search", "research", "inspect_tabs", "screenshot", "summarize_page", "research_pages", "observe", "extract_page_state", "navigate", "read"})
 _ACTING_TOOLS = frozenset({"browser.control", "computer.use", "desktop.control"})
+
+
+def button_pays(name: str) -> str | None:
+    """A button or link named "Pay", "Buy ...", or "... and pay" takes money, whatever else it says."""
+    words = name.lower().replace("-", " ").split()
+    if words and (words[0] in ("pay", "buy") or words[-2:] == ["and", "pay"]):
+        return f"it would {' '.join(words[:4])}"
+    return None
 
 
 def payment_reason(request: ToolCallRequest) -> str | None:
@@ -81,19 +90,24 @@ def payment_in(tool_name: str, tool_input: Mapping[str, Any] | None) -> str | No
     found = _PAYMENT_WORDS.search(text)
     if found:
         return f"it would {found.group(0).strip().lower()}"
+    # The name of the one thing being pressed, where it is known: what a click lands on, or the words a browser click goes by.
+    for name in (tool_input.get("lands_on"), tool_input.get("target"), tool_input.get("text") if operation == "click" else None):
+        if isinstance(name, str) and (reason := button_pays(name)):
+            return reason
     return None
 
 
-def order_in(name: str) -> str | None:
+def order_in(name: str, *, button: bool = False) -> str | None:
     """Whether a control standing in a window means that Enter could send an order: a card field, or a button that pays. A mere
-    "Subscribe" or "Checkout" link elsewhere on a page does not."""
+    "Subscribe" or "Checkout" elsewhere on a page does not, and a link's "Purchase history" does not either."""
     found = _CARD_FIELDS.search(name)
     if found:
         return f"the window takes payment details ({found.group(0).strip()})"
-    found = _PAYMENT_WORDS.search(name)
-    if found and found.group(0).lower().startswith(("place", "pay", "buy", "complete", "confirm", "submit")):
-        return f"the window has a button to {found.group(0).strip().lower()}"
-    return None
+    starts = ("place", "pay", "buy", "complete", "confirm", "submit", *(("order", "purchase", "start", "add") if button else ()))
+    for found in _PAYMENT_WORDS.finditer(name):  # every match: "Subscribe and pay now" starts with a harmless one
+        if found.group(0).lower().startswith(starts):
+            return f"the window has a button to {found.group(0).strip().lower()}"
+    return button_pays(name) if button else None
 
 
 # --- the hand-over question -------------------------------------------------------------------------------------------------------------
@@ -133,6 +147,6 @@ def grants_itself(metadata: Mapping[str, Any] | None, request: ToolCallRequest) 
     """
     if _chosen_level(metadata) < AUTONOMOUS:
         return False
-    if payment_reason(request) is not None:
+    if payment_reason(request) is not None or request.input.get("warning"):
         return False
     return request.risk_level != RiskLevel.CRITICAL

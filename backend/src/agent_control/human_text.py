@@ -18,8 +18,11 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+from agent_control.storage.redaction import redact_text
 
 # A Windows path as it appears inside a sentence. Spaces are legal in a Windows path, so the
 # match is greedy up to the end of the line and then cut back to the longest prefix that
@@ -322,27 +325,32 @@ def describe_manifest(data: dict[str, Any]) -> str:
     return sentence[:1].upper() + sentence[1:]
 
 
+#: The desktop actions the card can spell out.
+_SPELLED = ("type", "hotkey", "press", "key", "click", "double_click", "right_click", "drag")
+
+
 def _describe_computer(data: dict[str, Any]) -> str:
     from agent_control.orchestration.autonomy import payment_in  # here: orchestration imports this module
 
     action = data.get("action") if isinstance(data.get("action"), dict) else {}
     kind = str(action.get("type") or action.get("action") or "")
-    goal = data.get("objective") or action.get("goal") or data.get("goal")
-    if data.get("operation") != "act" or not kind or goal:
-        return f"Control your computer: {' '.join(str(goal).split())[:300]}" if goal else "Control your computer (mouse and keyboard)"
-    on = " ".join(str(data.get("lands_on") or "").split())[:100]
-    if kind == "type":
-        what = f"Type {len(str(action.get('text') or ''))} characters on your computer"
-    elif kind in {"hotkey", "press", "key"}:
-        keys = action.get("keys") or action.get("key")
-        what = f"Press {'+'.join(map(str, keys)) if isinstance(keys, list) else keys} on your computer"
-    elif kind in {"click", "double_click", "right_click", "drag"}:
-        what = "Click on your computer"
+    goal = " ".join(str(data.get("objective") or action.get("goal") or data.get("goal") or "").split())[:300]
+    if data.get("operation") == "act" and kind in _SPELLED:
+        # One action is told by what it does. A goal the model wrote beside it ("close the banner") must not stand in for it.
+        if kind == "type":
+            said = f"Type {len(str(action.get('text') or ''))} characters on your computer"
+        elif kind in {"hotkey", "press", "key"}:
+            keys = action.get("keys") or action.get("key")
+            said = f"Press {'+'.join(map(str, keys)) if isinstance(keys, list) else keys} on your computer"
+        else:
+            said = "Click on your computer"
+        if on := " ".join(str(data.get("lands_on") or "").split())[:100]:
+            said += f", on '{on}'"
+    elif goal:
+        said = f"Control your computer: {goal}"
     else:
-        return f"Control your computer ({kind})"
-    if on:
-        what += f", on '{on}'"
-    return f"THIS SPENDS MONEY. {what}" if payment_in("computer.use", data) else what
+        said = f"Control your computer ({kind})" if kind else "Control your computer (mouse and keyboard)"
+    return f"THIS SPENDS MONEY. {said}" if payment_in("computer.use", data) else said
 
 
 #: Marks text that `humanize` must leave exactly as it is: a command somebody is asked to approve.
@@ -360,9 +368,53 @@ def clip_exact(text: str, limit: int) -> str:
     return f"{cut}{closing}\n[there is more than fits here: open the console and read all of it before you approve]"
 
 
+def outside_exact(text: str, change: Callable[[str], str]) -> str:
+    """Apply `change` to everything but what `exact` marked."""
+    parts = _EXACT_PARTS.split(text)  # outside, inside, outside, ...
+    return "".join(f"{_EXACT}{part}{_EXACT}" if index % 2 else change(part) for index, part in enumerate(parts))
+
+
+def _words(command: str) -> list[str]:
+    """The words of a command and what separates them, in order; a quoted stretch is one word."""
+    paired = command.count('"') % 2 == 0 and command.count("'") % 2 == 0
+    words: list[str] = []
+    word, quote = "", ""
+    for character in command:
+        if quote:
+            word += character
+            quote = "" if character == quote else quote
+        elif paired and character in "\"'":
+            quote, word = character, word + character
+        elif character.isspace() or character in "&|;":
+            words += [word, character] if word else [character]
+            word = ""
+        else:
+            word += character
+    return [*words, word] if word else words
+
+
+def _masked(command: str) -> str:
+    """Secrets masked a word at a time, so that masking never hides the rest of a command: `set TOKEN=a && curl ...` keeps its curl."""
+    words = _words(command)
+    shown, position = [], 0
+    while position < len(words):
+        word = words[position]
+        if len(word) > 1 and word[0] == word[-1] and word[0] in "\"'":
+            shown.append(word[0] + _masked(word[1:-1]) + word[0])
+        elif word.endswith((":", "=")) and position + 2 < len(words) and words[position + 1] == " ":
+            shown.append(redact_text(f"{word} {words[position + 2]}"))  # "password: hunter2"
+            position += 2
+        else:
+            shown.append(redact_text(word))
+        position += 1
+    return "".join(shown)
+
+
 def exact(command: str) -> str:
-    """A command as it will run. What does not fit is counted, never dropped silently."""
+    """A command as it will run, secrets aside. What does not fit is counted, never dropped silently."""
     command = command.replace(_EXACT, "")
+    shown = _masked(command)
+    command = shown if shown == command else f"{shown}\n[what looks like a secret is shown as ***]"
     more = len(command) - _EXACT_LIMIT
     if more > 0:
         command = f"{command[:_EXACT_LIMIT]}\n[{more} more characters are not shown: open the console to read them before you approve]"

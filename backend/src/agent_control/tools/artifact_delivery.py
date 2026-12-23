@@ -105,6 +105,8 @@ class ArtifactDeliveryAdapter:
             )
         if not path.exists() or not path.is_file():
             raise ValueError(f"deliverable file does not exist: {path}")
+        if is_unchecked(path):
+            raise ValueError("this picture was not checked for password boxes, so it is not sent; look at the screen again")
 
         if artifact is None:
             artifact = self.artifacts.create(

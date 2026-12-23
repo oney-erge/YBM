@@ -314,6 +314,8 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             owner = self.repositories.tasks.get(task_id)
             if owner is None or owner.status == TaskStatus.CANCELLED:
                 programs.stop_for(task_id)
+            elif owner.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.BLOCKED):
+                programs.release(task_id)
         if self.plan_runner is not None:
             try:
                 await self.plan_runner.tick()
