@@ -7,7 +7,7 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Every pull request runs the full CI, also one that builds on another pull request. The WhatsApp bridge takes the fixed `axios`, `protobufjs` and `semver`.
+- Every pull request runs the full CI, also one that builds on another pull request. The WhatsApp bridge takes the fixed `axios`, `protobufjs` and `semver`, and the backend the fixed `pypdf` (7.4.2).
 - Removed what nothing used (docs/PLAN.md, C1 to C3): ten settings that no code read, among them the whole `adapters.terminal` block (its blocked-command list promised a check that was never applied; the `terminal.run` capability and its approval are the control), the code interpreter's `jupyter` block, and four limits and timeouts; the module `plans/review.py`; and, from a database, the empty legacy tables `plans`, `subtasks` and `plan_steps`. A `config.yaml` that still sets a removed key loads, the key dropped with a warning. Schedules the person deleted are removed after 30 days by the daily upkeep (the live database held 59).
 
 ### Added
