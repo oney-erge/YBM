@@ -15,6 +15,19 @@ from pathlib import Path
 _QUIET = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
+def import_numpy() -> None:
+    """Load numpy without the buffer its maths library sets aside for every thread of the processor: 500 MB on 16 threads, and nothing here uses them
+    (the speech models have threads of their own). The setting is read once, while numpy loads, and taken back: a program started from here must not get it."""
+    name = "OPENBLAS_NUM_THREADS"
+    if "numpy" in sys.modules or name in os.environ:
+        return
+    os.environ[name] = "1"
+    try:
+        import numpy  # noqa: F401
+    finally:
+        del os.environ[name]
+
+
 def started(pid: int) -> str | None:
     """When the program with this number started, in the system's own words, or None when there is none."""
     if pid <= 0:

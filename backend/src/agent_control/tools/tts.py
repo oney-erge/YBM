@@ -6,6 +6,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 import wave
 
+from agent_control import processes
 from agent_control.config import TTSAdapterConfig
 from agent_control.schemas import Capability, ToolCallRequest, ToolCallResult, ToolResultStatus
 from agent_control.tools.contracts import TTSSynthesizeInput, TTSSynthesizeOutput
@@ -89,6 +90,7 @@ class KokoroOnnxTTSAdapter:
         if not self.config.model_path or not self.config.voices_path:
             raise RuntimeError("Kokoro ONNX TTS requires adapters.tts.model_path and adapters.tts.voices_path")
         try:
+            processes.import_numpy()
             from kokoro_onnx import Kokoro
         except ImportError as exc:
             raise RuntimeError(

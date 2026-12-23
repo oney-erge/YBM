@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_control import processes, supervisor
+from agent_control import cli, processes, supervisor
 from agent_control.supervisor import ServiceSpec
 
 LASTS = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"]
@@ -176,3 +177,41 @@ def _free_port() -> int:
     with socket.socket() as found:
         found.bind(("127.0.0.1", 0))
         return found.getsockname()[1]
+
+
+def test_the_schedules_and_the_watcher_run_in_the_worker(monkeypatch):
+    monkeypatch.setattr(supervisor, "_telegram_configured", lambda: False)
+    monkeypatch.setattr(supervisor, "_whatsapp_enabled", lambda: False)
+    assert [spec.name for spec in supervisor.build_service_specs(no_localdeploy=True)] == ["backend", "worker"]
+
+
+@pytest.mark.asyncio
+async def test_a_small_service_in_the_worker_that_falls_is_started_again_and_the_worker_goes_on():
+    starts = 0
+
+    async def falls_twice():
+        nonlocal starts
+        starts += 1
+        if starts < 3:
+            raise RuntimeError("the table is locked")
+        await asyncio.sleep(60)
+
+    service = asyncio.create_task(cli._kept_running("scheduler", falls_twice, wait_seconds=0))
+    for _ in range(200):
+        await asyncio.sleep(0)
+        if starts == 3:
+            break
+    assert starts == 3 and not service.done()
+    service.cancel()
+
+
+def test_numpy_loads_without_its_buffers_and_the_programs_started_later_do_not_get_the_setting(tmp_path, monkeypatch):
+    (tmp_path / "numpy.py").write_text("import os\nthreads = os.environ.get('OPENBLAS_NUM_THREADS')\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "numpy", raising=False)
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    try:
+        processes.import_numpy()
+        assert sys.modules["numpy"].threads == "1" and "OPENBLAS_NUM_THREADS" not in os.environ
+    finally:
+        sys.modules.pop("numpy", None)

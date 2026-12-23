@@ -52,7 +52,7 @@ YBM - local agentic control stack
   ybm setup                    create venv, install deps, bootstrap config/.env
   ybm doctor                   preflight: env, config, connectivity, ports
   ybm start [flags]            start the stack (runs doctor first)
-    -NoTelegram -NoWhatsApp -NoWorker -NoScheduler -NoLocalDeploy -SkipDoctor -Open
+    -NoTelegram -NoWhatsApp -NoWorker -NoLocalDeploy -SkipDoctor -Open
   ybm stop                     stop all YBM background processes
   ybm restart [flags]          stop then start
   ybm status                   show per-service status and health
@@ -394,7 +394,7 @@ function Invoke-YbmSupervisor {
   param([string]$Verb, [string[]]$Argv)
   $names = @{
     "-NoTelegram" = "--no-telegram"; "-NoWhatsApp" = "--no-whatsapp"; "-NoWorker" = "--no-worker"
-    "-NoScheduler" = "--no-scheduler"; "-NoLocalDeploy" = "--no-localdeploy"; "-Open" = "--open"
+    "-NoLocalDeploy" = "--no-localdeploy"; "-Open" = "--open"
     "-Follow" = "--follow"; "-Tail" = "--lines"
   }
   $passed = @($Argv | Where-Object { $_ -and $_ -ne "-SkipDoctor" } | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { $_ } })
@@ -435,7 +435,7 @@ function Invoke-YbmLogs {
   param([string]$Service, [string[]]$Argv)
   if (-not $Service) {
     Write-Host "usage: ybm logs <service> [-Follow] [-Tail N]"
-    Write-Host "services: backend, worker, coding_session_watcher, scheduler, telegram_polling, whatsapp, localdeploy, supervisor"
+    Write-Host "services: backend, worker, telegram_polling, whatsapp, localdeploy, supervisor"
     return
   }
   Invoke-YbmSupervisor -Verb "logs" -Argv (@($Service) + $Argv)

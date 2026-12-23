@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 import sqlite3
 import time
 import zipfile
@@ -163,3 +165,21 @@ def test_a_schedule_the_person_deleted_a_month_ago_is_removed_by_the_daily_upkee
     removed = repos.schedules.purge_deleted((datetime.now(timezone.utc) - timedelta(days=30)).isoformat())
     assert removed == 1
     assert repos.schedules.get(old.id) is None and repos.schedules.get(new.id) is not None and repos.schedules.get(keep.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_backup_that_takes_long_does_not_hold_up_the_tasks_in_the_same_process(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    repos, _audit = make_repos(tmp_path / "db")
+    going_on, said = threading.Event(), []
+
+    async def say(text: str) -> None:
+        said.append(text)
+
+    async def a_task() -> None:
+        going_on.set()
+
+    # The backup ends only once the task has run: on the event loop it would wait for ever, so it gives up after ten seconds and reports a failure.
+    chores = upkeep.run_daily(AppSettings(_env_file=None), repos, say, now=datetime(2026, 11, 20, 9, tzinfo=timezone.utc), state_path=tmp_path / "state.json", backup=lambda: 0 if going_on.wait(10) else 1, model_check=lambda url: True)
+    line, _ = await asyncio.gather(chores, a_task())
+    assert said == [line] and "could not be made" not in line
