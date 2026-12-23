@@ -30,6 +30,13 @@ def run_keyboard(task_id: str, *, paused: bool = False) -> dict[str, Any]:
     return {"inline_keyboard": [[first, {"text": "Stop", "callback_data": f"task:{task_id}:cancel"}]]}
 
 
+def with_watch(keyboard: dict[str, Any] | None, url: str, chat_id: str) -> dict[str, Any] | None:
+    """The same buttons and one that opens the live page. Telegram allows it only in a private chat, whose id is positive."""
+    if keyboard is None or not url or str(chat_id).startswith("-"):
+        return keyboard
+    return {"inline_keyboard": [*keyboard["inline_keyboard"], [{"text": "Watch", "web_app": {"url": url}}]]}
+
+
 def newest_picture(task_id: str, folders: list[Path]) -> Path | None:
     """The last picture this task saved, or None. The adapters name theirs after the task."""
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", task_id).strip("._")

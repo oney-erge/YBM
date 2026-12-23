@@ -218,6 +218,17 @@ Messages you send meanwhile get one reply saying it is waiting, and are listed w
 ever turns on because you said so. A task that is running is finished first. Needs a LocalDeploy whose `/models/free` also stops the
 llama.cpp server (LocalDeploy pull request 98); with an older one the assistant says the language model is still running.
 
+#### Watch a task from your phone
+
+The live page shows the tasks of your chat: what each is doing, the newest picture from its screen or browser step, and Pause, Resume and Stop. It is off until you give it an address, and it is not the admin console: it runs on its own port and serves nothing else.
+
+1. Install Tailscale on the computer and on the phone, sign both into your account, and enable HTTPS certificates for your tailnet.
+2. On the computer run `tailscale serve --bg 8770`. It prints an `https://...ts.net` address that only your own devices can open.
+3. Put that address in `channels.telegram.live_page_url`, keep your chat id in `allowed_chat_ids`, and restart.
+4. While a task runs, tap Watch under its progress message.
+
+Every request is checked against what Telegram signed for your bot, so the address alone shows nothing. Do not open it to the Internet (`tailscale funnel`): there is no reason to.
+
 ## If something stalls
 
 Commands here use the `ybm` CLI; [INSTALL.md](INSTALL.md#runtime-interfaces) gives the exact path or

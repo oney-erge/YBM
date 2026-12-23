@@ -210,6 +210,19 @@ After E3, a third count may only go down (`design_baseline.json`): the lines of 
 How each step is checked: unit tests on every change (under a minute); the live cases of its area before and after, on the same model; the full suites once at the end of the step, without
 anybody waiting for them. Pass marks from the earlier plan stay: everyday 32 of 32, hands at least 17 of 20 when it has 20 cases, memory at least 90 percent, zero false claims.
 
+### Where the steps stand (12/22)
+
+In pull requests, not merged. "Built" means written and unit tested; a step is done only when its row above is met, and none is yet.
+
+| Step | Built | Not done |
+|---|---|---|
+| E1 | One click unit, numbered elements, the second monitor, right click and any character, a record of each step, Ollama asked in its own API (#349, #350) | The cases with a real model, the hands suite, the real-window goals, the cua-driver trial |
+| E2 | The live card, `/away` and `/back`, password fields covered (#351) | A run against a real Telegram chat |
+| E3 | Check-ins at the step limit, a newer request taken first, jobs going on while an approval waits (#352) | The engine itself: nothing is deleted, the run is not on disk, an approval still blocks its task when it expires |
+| E4 | Write and edit files, run commands, a program that keeps running, a starter skill (#353) | The `builder` suite, a run with a real model |
+| E5, E6, E8 | Nothing | All of it |
+| E7 | The live page behind a Watch button (#354) | A real phone through a tunnel; approving from the page |
+
 ## 7. Decisions for the owner
 
 Nothing in E1 waits on these.

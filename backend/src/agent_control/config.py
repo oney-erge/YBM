@@ -65,6 +65,11 @@ class TelegramConfig(StrictBaseModel):
     max_file_mb: int = Field(default=20, ge=1, le=20)
     # One message with a picture of what a task is looking at, changed while it works, with Pause and Stop. Pictures pass through Telegram's servers.
     live_card: bool = False
+    # The live page: the https address that reaches it from your phone (for example the one `tailscale serve` gives). Empty: there is
+    # no page and nothing listens. With it, the worker serves the page on 127.0.0.1:live_page_port, and the progress message of a
+    # private chat gets a Watch button that opens it. Only chats in allowed_chat_ids are let in.
+    live_page_url: str = Field(default="", pattern=r"^(https://.+)?$")
+    live_page_port: int = Field(default=8770, ge=1024, le=65535)
     # Away mode (/away): the access groups (policy/access_modes.py, e.g. filesystem, browser, desktop_control) used without asking while it is on.
     away_groups: list[str] = Field(default_factory=list)
     away_hours: float = Field(default=8, ge=0.25, le=72)

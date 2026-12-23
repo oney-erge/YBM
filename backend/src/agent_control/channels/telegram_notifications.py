@@ -6,8 +6,8 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 from pathlib import Path
 
+from agent_control.channels.live_card import LiveCards, run_keyboard, with_watch
 from agent_control.tools.screen import is_unchecked
-from agent_control.channels.live_card import LiveCards, run_keyboard
 from agent_control.channels.quick_answers import clarification_token, clarifying_options
 from agent_control.channels.task_notify import format_task_message
 from agent_control.channels.undo_command import can_undo
@@ -82,7 +82,7 @@ class TelegramTaskNotifier:
         self, client: TelegramBotApi, approvals: ApprovalRepository | None = None,
         clock: Callable[[], float] = time.monotonic, plans: PlanRepository | None = None,
         logins: Callable[[str], list[dict[str, Any]]] | None = None,
-        cards: LiveCards | None = None, shown: dict[str, tuple[float, str]] | None = None,
+        cards: LiveCards | None = None, shown: dict[str, tuple[float, str]] | None = None, watch_url: str = "",
     ) -> None:
         self.client = client
         self.cards = cards
@@ -99,6 +99,7 @@ class TelegramTaskNotifier:
         # unchanged line is not sent again (Telegram rejects an edit that changes nothing). The worker makes a notifier for
         # every message, so it gives them one dictionary to share.
         self._progress_shown: dict[str, tuple[float, str]] = {} if shown is None else shown
+        self.watch_url = watch_url  # the live page (channels/live_page.py); "" when there is none
 
     async def notify(self, task: TaskRecord) -> None:
         chat_id = channel_chat_id(task, ChannelType.TELEGRAM)
@@ -108,7 +109,7 @@ class TelegramTaskNotifier:
         message_text = format_task_message(task)
         anchor = task.metadata.get("progress_message_id")
         if self.cards is not None:
-            if task.status in _PROGRESS_STATUSES and await self.cards.show(self.client, chat_id, task.id, message_text, run_keyboard(task.id), anchor):
+            if task.status in _PROGRESS_STATUSES and await self.cards.show(self.client, chat_id, task.id, message_text, with_watch(run_keyboard(task.id), self.watch_url, chat_id), anchor):
                 return
             if task.status in _FINISHED_STATUSES:
                 await self.cards.close(self.client, chat_id, task.id)
@@ -191,7 +192,7 @@ class TelegramTaskNotifier:
         if last is not None and (last[1] == text or now - last[0] < PROGRESS_EDIT_INTERVAL_SECONDS):
             return
         try:
-            await self.client.edit_message_text(chat_id, anchor, text, reply_markup=_stop_keyboard(task_id))
+            await self.client.edit_message_text(chat_id, anchor, text, reply_markup=with_watch(_stop_keyboard(task_id), self.watch_url, chat_id))
         except Exception:  # noqa: BLE001 - a missed progress line is not worth failing a task over
             return
         self._progress_shown[task_id] = (now, text)

@@ -19,7 +19,7 @@ from agent_control.channels.base import (
     route_clarifying_reply,
     status_summary,
 )
-from agent_control.channels.live_card import run_keyboard
+from agent_control.channels.live_card import run_keyboard, with_watch
 from agent_control.orchestration import away
 from agent_control.policy.access_modes import ACCESS_GROUPS
 from agent_control.config import AppSettings, TelegramConfig
@@ -1224,6 +1224,8 @@ class TelegramIntakeService:
         if not tapped.get("photo") or (tapped.get("chat") or {}).get("id") is None:
             return
         keyboard = None if action == "cancel" else run_keyboard(str(payload["task_id"]), paused=action == "pause")
+        page = self.settings.channels.telegram.live_page_url if self.settings is not None else ""
+        keyboard = with_watch(keyboard, page, str(tapped["chat"]["id"]))
         self._callback_edit = (str(tapped["chat"]["id"]), tapped["message_id"], self._callback_ack or "", keyboard)
 
     def _learning_button(self, payload: dict[str, Any], actor: str) -> None:

@@ -24,7 +24,7 @@ that stops new work from landing outside a home.
 | **Turning the model's call into a real call** | `tools/call_schema.py` with the tool's own contract in `tools/contracts.py`, checked per operation | `orchestration/call_rewrites.py` keeps only rules that carry policy; alias tables that only fix the shape of a call are deleted |
 | **Long work** | `jobs/` (one runner, one `Unit`, kinds: research, investigate, watch, survey, monitors) | Nothing: new long work is a new kind of job, not a new loop |
 | **What it can do** | `abilities/` (one index) and `skills/` (procedures) | Nothing: a new capability is a record in the index |
-| **The phone while it works** | `channels/live_card.py` (the picture card) and `channels/telegram_notifications.py` (the text line); `orchestration/away.py` (away mode) | Nothing |
+| **The phone while it works** | `channels/live_card.py` (the picture card), `channels/live_page.py` (the page behind Watch) and `channels/telegram_notifications.py` (the text line); `orchestration/away.py` (away mode) | Nothing |
 | **Seeing and using the screen** | `tools/screen.py`: the picture, the numbered elements, the one conversion from the model's 0 to 1000 scale to pixels, what changed between two pictures, and the actions | The desktop goal loop stays in `tools/computer_use.py` until the engine of [PLAN.md](PLAN.md) takes it |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
 
@@ -229,3 +229,12 @@ inherited all of them before. A push, an install and a delete are refused on the
 sandbox. A card shows the command itself; allowing file writes for a task does not allow commands. A command past its time or cancelled is stopped with everything it started. At most three programs run at once; each is seen only by the task that started it, and all are stopped when that task is cancelled or the worker stops. The steps are a starter skill (`skills/starter/build-a-program.md`).
 **What it replaces and deletes.** Nothing. **Measured.** Unit tests (`test_programs.py`). Not run with a model: whether a 9B builds a working app with these is not
 known, and the planned `builder` suite of 8 apps and 2 connectors is not written.
+
+### E7.1. The live page (2026-12-22)
+
+**What failed.** The phone shows one line or one picture, changed at most every few seconds; the steps of a long task and its controls cannot be seen in one place.
+**Home.** "The phone while it works", a new module `channels/live_page.py`. **What it adds.** With `channels.telegram.live_page_url`, the worker serves a small page on
+its own local port: the chat's tasks, their last steps (tool and outcome only), the newest picture, and Pause, Resume and Stop. The owner reaches it through their own
+private tunnel. Data is given only to a request that carries what Telegram signed for this bot, from a chat in `allowed_chat_ids`, at most a day old. It is a separate
+application because the admin console trusts the local machine and has no login, and a tunnel to the backend would open that too. **What it replaces and deletes.**
+Nothing. **Measured.** Unit tests (`test_live_page.py`) and a local start of the server. Not yet opened from a real Telegram client or through a tunnel.
