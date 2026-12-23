@@ -66,14 +66,12 @@ async def _decided(answer: str = "decision") -> str:
 
 
 async def _first_step(worker: TaskWorker, task):
-    """The two moments of a first step: before the model call, and beside it."""
-    task = await worker._with_facts_for_the_prompt(task)
     _, names, answers = await worker._beside(task, _decided())
     return worker._keep_facts(task, names, answers)
 
 
 @pytest.mark.asyncio
-async def test_only_the_fact_the_prompt_needs_is_waited_for_and_each_is_asked_once(tmp_path) -> None:
+async def test_the_facts_are_asked_in_one_call_and_each_once(tmp_path) -> None:
     repos, audit = make_repos(tmp_path)
     asked: list[tuple[str, tuple[str, ...]]] = []
 
@@ -84,13 +82,11 @@ async def test_only_the_fact_the_prompt_needs_is_waited_for_and_each_is_asked_on
     text = "Sort the files. Do not delete anything."
     worker = TaskWorker(repos, audit, fact_checks=checks)
     task = await _first_step(worker, repos.tasks.create(text, metadata={"original_message_text": text}))
-    assert asked == [(text, ("depends_on_today",)), (text, ("deletes", "moves", "counts_things", "installs_software"))]
-    assert task.metadata[CHECKS_KEY] == {
-        "depends_on_today": False, "deletes": False, "moves": True, "counts_things": False, "installs_software": False,
-    }
+    assert asked == [(text, ("deletes", "moves", "counts_things", "installs_software"))]
+    assert task.metadata[CHECKS_KEY] == {"deletes": False, "moves": True, "counts_things": False, "installs_software": False}
     assert not RequestFacts.from_task(task).deletes
     await _first_step(worker, task)
-    assert len(asked) == 2  # not again
+    assert len(asked) == 1  # not again
 
 
 @pytest.mark.asyncio
@@ -163,7 +159,7 @@ async def test_a_request_no_pattern_matched_is_asked_only_the_added_questions(tm
         return {}
 
     task = await _first_step(TaskWorker(repos, audit, fact_checks=checks), repos.tasks.create("Hello there.", metadata={"original_message_text": "Hello there."}))
-    assert sorted(asked) == ["counts_things", "depends_on_today", "installs_software"] and CHECKS_KEY in task.metadata
+    assert sorted(asked) == ["counts_things", "installs_software"] and CHECKS_KEY in task.metadata
 
 
 @pytest.mark.asyncio

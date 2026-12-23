@@ -103,7 +103,6 @@ FACT_QUESTIONS: dict[str, str] = {
 #: harmless: a number that a tool produced is never pushed back), and 13 of 178 messages in the e2e suites do, all of them counts or totals.
 ADDED_FACT_QUESTIONS: dict[str, str] = {
     "counts_things": "Does answering this request mean counting or adding up several things (words, lines, files, amounts, or how many times something appears)?",
-    "depends_on_today": "Does this request refer to a time relative to now, such as today, yesterday, tomorrow, last week, recently, the last few days, or in two weeks?",
     # Measured on the running decision model (11/18): 7 of 7 requests to install something clear 0.93, none of 14 ordinary requests clears 0.17; of 251 messages in the e2e
     # suites 9 clear 0.5, and the ones between 0.5 and 0.9 are asks to a coding agent to build something ("scaffold a minimal VS Code extension", "create a job that runs every
     # day"), which are not installs: the mark is 0.9. Asked about every request in the call that is already made, so a plan step "Install the required packages" and a request
@@ -120,28 +119,25 @@ ANSWER_FACT_QUESTIONS: dict[str, str] = {
 ALL_FACT_QUESTIONS: dict[str, str] = {**FACT_QUESTIONS, **ADDED_FACT_QUESTIONS, **ANSWER_FACT_QUESTIONS}
 #: The probability of "yes" at which a pattern-matched fact is confirmed (the corpus above was read at this).
 FACT_CONFIRM_AT = 0.5
-#: A fact whose "yes" costs almost nothing (a line of date in the prompt) is read at a lower mark, so that the requests it should reach are reached.
-#: depends_on_today, measured on the running decision model: 11 of 12 phrasings of a relative time clear 0.35 (the one that does not is "what day of the week
-#: is it?", 0.11), none of 12 ordinary requests does (the highest is 0.30), and 19 of 251 messages in the e2e suites clear 0.5, nearly all of them about a time.
-FACT_CONFIRM_AT_BY_NAME = {"depends_on_today": 0.35, "installs_software": 0.9, "answer_declines": 0.6}
+#: The marks measured for one fact by itself (beside its question above).
+FACT_CONFIRM_AT_BY_NAME = {"installs_software": 0.9, "answer_declines": 0.6}
 #: Where the answers are kept: a task's metadata, `{fact: bool}`, written during its first step (orchestration/planning.py), and which facts were asked.
 CHECKS_KEY = "fact_checks"
 ASKED_KEY = "fact_checks_asked"
-#: The facts that say something in the Operator's prompt, so they are asked before its first call. Every other fact is read by a rule about the
-#: call or the answer that comes back.
-FACTS_IN_THE_PROMPT = ("depends_on_today",)
 
 
-def today_note(checks: Any, now: datetime | None = None) -> str:
-    """"Today is ..." for a request that refers to a time relative to now, and nothing for any other: their prompts do not change.
+def today_note(began: datetime, now: datetime | None = None) -> str:
+    """Today's date, for every request.
 
-    The Operator's prompt never said what day it is. Asked "which files in this folder were modified in the last week?" the assistant answered
-    "What is today's date? I need it to determine which files were modified" (live 11/15, after the listing already showed each file's date).
+    It used to be said only when the request itself spoke of a time ("last week"). But what is read on the way needs it as well: notes that said "by January 13"
+    became 2026-01-13 on 12/23/2026, and the list was in the wrong order (live 12/23). The clock is the one of the task's start, so that this line stays the same
+    from step to step and the model server can reuse what it has already read.
     """
-    if not isinstance(checks, dict) or not checks.get("depends_on_today"):
-        return ""
-    moment = now or datetime.now().astimezone()
-    return f"\n\nToday is {moment.strftime('%A, %B')} {moment.day}, {moment.year}; it is {moment.strftime('%H:%M')} on this computer's clock. Work out what \"today\", \"yesterday\", \"last week\" and the like mean from it; do not ask the person for the date."
+    today = now or datetime.now().astimezone()
+    return (
+        f"\n\nToday is {today.strftime('%A, %B')} {today.day}, {today.year}; this request came at {began.astimezone(today.tzinfo).strftime('%H:%M')} on this computer's clock. "
+        "Work out from it what \"yesterday\", \"last week\" and the like mean, and which year a date without one belongs to; do not ask the person for the date."
+    )
 
 
 def own_words(task: Any) -> str:
