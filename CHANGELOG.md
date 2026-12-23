@@ -7,7 +7,7 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-One supervisor, in Python, starts, watches and ends the services on every system (docs/DESIGN.md, R1). On Windows four processes looked after each service, and ten PowerShells held 685 MB; now a service is one process. On Linux and macOS a service that fell stayed down; it is started again after five seconds, and one that keeps falling is given up and shown as failed. The PowerShell supervisor, seven service scripts and the command `ybm channel-enabled` are gone.
+- One supervisor, in Python, starts, watches and ends the services on every system (docs/DESIGN.md, R1). On Windows four processes looked after each service, and ten PowerShells held 685 MB; now a service is one process. On Linux and macOS a service that fell stayed down; it is started again after five seconds, and one that keeps falling is given up and shown as failed. The PowerShell supervisor, seven service scripts and the command `ybm channel-enabled` are gone.
 - The worker no longer reads every task ever made once a second: the tables that grow with use have indexes for each read by status and by task. On a copy of a database with 1,866 tasks, an idle worker went from 4.8 to 0.8 percent of a processor core.
 - Every pull request runs the full CI, also one that builds on another pull request. The WhatsApp bridge takes the fixed `axios`, `protobufjs` and `semver`, and the backend the fixed `pypdf` (7.4.2).
 - Removed what nothing used (docs/PLAN.md, C1 to C3): ten settings that no code read, among them the whole `adapters.terminal` block (its blocked-command list promised a check that was never applied; the `terminal.run` capability and its approval are the control), the code interpreter's `jupyter` block, and four limits and timeouts; the module `plans/review.py`; and, from a database, the empty legacy tables `plans`, `subtasks` and `plan_steps`. A `config.yaml` that still sets a removed key loads, the key dropped with a warning. Schedules the person deleted are removed after 30 days by the daily upkeep (the live database held 59).
@@ -27,7 +27,7 @@ One supervisor, in Python, starts, watches and ends the services on every system
 
 ### Fixed
 
-The console shows which services run on Linux and macOS, and finds the logs on Windows: it read files that only the other supervisor wrote.
+- The console shows which services run on Linux and macOS, and finds the logs on Windows: it read files that only the other supervisor wrote.
 - A backup is a snapshot that SQLite makes while the assistant goes on working, and it is opened and checked before it is kept. The file was copied as it lay on the disk, and one of seven real backups could not be opened. A failed check is made again the next day.
 
 ## [0.2.1] - 2026-11-19
