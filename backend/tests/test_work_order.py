@@ -8,13 +8,14 @@ import pytest
 
 from agent_control.channels.task_notify import progress_text
 from agent_control.config import AppSettings, CapabilityPolicy
-from agent_control.orchestration import StaticToolAdapter, TaskWorker, ToolExecutor, work_order
+from agent_control.clarification import resume_clarifying_task
+from agent_control.orchestration import StaticToolAdapter, TaskWorker, ToolExecutor, retry, work_order
 from agent_control.orchestration.auditor import AuditResult
 from agent_control.orchestration.operator import _format_history
 from agent_control.orchestration.check_entries import CHECK_ENTRY_APPROACH, CHECK_ENTRY_PIECE
 from agent_control.orchestration.work_order import Piece, draft, parse_pieces, worth_asking
 from agent_control.policy import PolicyEngine
-from agent_control.schemas import Capability, OperatorAction, OperatorDecision, RiskLevel, TaskRecord, TaskStatus
+from agent_control.schemas import ApprovalStatus, Capability, OperatorAction, OperatorDecision, ParallelToolCall, RiskLevel, TaskRecord, TaskStatus, utc_now
 from agent_control.task_inbox import attach_note, status_reply
 from agent_control.tools.filesystem_manage import FilesystemManageAdapter
 from agent_control.tools.spec import ToolDefinition
@@ -96,7 +97,7 @@ async def test_the_model_is_asked_only_for_a_request_worth_asking_about_and_a_fa
     provider = _Provider(_reply(("A", "do a thing here"), ("B", "do another thing")))
     assert await draft(provider, "Where is my resume?") == [] and provider.calls == []
     assert len(await draft(provider, FIVE_SITES)) == 2 and len(provider.calls) == 1
-    assert await draft(_Provider(error=RuntimeError("model down")), FIVE_SITES) == []
+    assert await draft(_Provider(error=RuntimeError("model down")), FIVE_SITES) is None  # not an answer: asked again at the next step
     assert await draft(None, FIVE_SITES) == []
 
 
@@ -509,3 +510,172 @@ def test_what_a_piece_gave_is_told_in_whole_sentences_and_with_places_a_person_k
     assert str(folder) not in said and "receipts" in said
     assert len(said) <= 300 and said.endswith("were read.")
     assert work_order._in_short("word " * 100).endswith("word...")
+
+
+# --- a no holds, for what it was said to, and for nothing else ------------------------------------------------------------------------------
+
+
+def _asking_worker(repos, audit, operator, phone=None):
+    """A worker whose tool "send" needs a yes; code can be written and run without one."""
+    settings = AppSettings(_env_file=None, capabilities={
+        Capability.LLM_GENERATE: CapabilityPolicy(enabled=True, requires_approval=False, max_risk_level=RiskLevel.HIGH),
+        Capability.TERMINAL_RUN: CapabilityPolicy(enabled=True, requires_approval=True, max_risk_level=RiskLevel.HIGH),
+    })
+    of = {"llm": Capability.LLM_GENERATE, "send": Capability.TERMINAL_RUN, "off": Capability.FILESYSTEM_WRITE, "filesystem.manage": Capability.LLM_GENERATE, "code.interpreter": Capability.LLM_GENERATE}
+    definitions = {name: ToolDefinition(name=name, capability=capability, enabled=True, description="t") for name, capability in of.items()}
+    executor = ToolExecutor(
+        PolicyEngine(settings, audit), repos, audit, adapters={name: StaticToolAdapter({"answer": f"{name} worked"}) for name in of}, tool_definitions=definitions,
+    )
+    return TaskWorker(repos, audit, executor=executor, operator=operator, plan_parts=True, notification_sink=phone)
+
+
+def _ways(task):
+    return [entry["hint_id"] for entry in task.metadata["operator_history"] if entry["tool_name"] == CHECK_ENTRY_APPROACH]
+
+
+THREE = _reply(("Write the report", "Write the report."), ("Mail the report", "Send the report to Ann."), ("Sort the photos", "Sort the photos by year."))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [ApprovalStatus.REJECTED, ApprovalStatus.EXPIRED])
+async def test_a_no_to_one_piece_ends_that_piece_only_and_the_others_are_still_done(tmp_path, answer):
+    repos, audit = make_repos(tmp_path)
+    phone = _Phone()
+    operator = _Seen([
+        _call("write"), _done("The report is written."), _call("mail", "send"),
+        _call("sort"), _done("The photos are sorted."), _done("The report is written and the photos are sorted. I did not mail the report."),
+    ], _Provider(THREE))
+    worker = _asking_worker(repos, audit, operator, phone)
+    task = await _until_it_ends(worker, _five_sites(repos))
+    assert task.status == TaskStatus.AWAITING_APPROVAL
+    repos.approvals.set_status(repos.approvals.list_pending()[0].id, answer)
+    done = await _until_it_ends(worker, task)
+
+    assert done.status == TaskStatus.COMPLETED and "photos are sorted" in done.metadata["synthesized_answer"]
+    assert [piece["state"] for piece in work_order.pieces_of(done.metadata)] == ["done", "stuck", "done"]
+    result = work_order.pieces_of(done.metadata)[1]["result"]
+    assert result.startswith("You said no to this step" if answer == ApprovalStatus.REJECTED else "There was no yes in time")
+    assert _ways(done) == [] and "operator_pending_call" not in done.metadata
+    assert result in phone.lines[-1]  # told when it happens, not at the end
+
+
+@pytest.mark.asyncio
+async def test_a_no_to_several_calls_at_once_is_not_done_by_a_program_instead(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    calls = [ParallelToolCall(tool_name="send", tool_input={"to": name}, risk_level=RiskLevel.LOW) for name in ("ann", "bob")]
+    operator = _Seen([OperatorDecision(action=OperatorAction.CALL_TOOLS_PARALLEL, parallel_calls=calls), _done("I did not send them.")], _Provider(declines=lambda reply: True))
+    worker = _asking_worker(repos, audit, operator)
+    task = await _until_it_ends(worker, repos.tasks.create("Mail Ann and Bob"))
+    batch = next(approval for approval in repos.approvals.list_pending() if approval.action_payload.get("batch"))
+    repos.approvals.decide_pending(batch.id, ApprovalStatus.REJECTED)
+    done = await _until_it_ends(worker, task)
+    assert done.status == TaskStatus.COMPLETED and done.metadata["synthesized_answer"] == "I did not send them." and _ways(done) == []
+    assert "the person said no" in operator.histories[1][-1]["error"]
+
+
+@pytest.mark.asyncio
+async def test_one_refusal_by_the_settings_is_a_no_until_something_else_works(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    operator = _Seen([_call("x", "off"), _done("Your settings do not allow writing there.")], _Provider(declines=lambda reply: True))
+    done = await _until_it_ends(_asking_worker(repos, audit, operator), repos.tasks.create("Write a.txt in C:/private"))
+    assert done.status == TaskStatus.COMPLETED and _ways(done) == []
+
+    # A wrong guess that was refused, then a step that worked: what fails after that is tried in another way.
+    operator = _Seen([_call("x", "off"), _call("the right place"), _blocked("I cannot read the picture"), _done("It says 7.")], _Provider())
+    done = await _until_it_ends(_asking_worker(repos, audit, operator), repos.tasks.create("What does the picture say?"))
+    assert done.status == TaskStatus.COMPLETED and _ways(done) == ["write_code"]
+
+
+@pytest.mark.asyncio
+async def test_deleting_is_not_done_by_a_program_after_it_was_refused(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    move = {"operation": "apply_manifest", "root": str(tmp_path), "manifest": [{"operation": "move", "source": "a.txt", "destination": "trash/a.txt"}]}
+    request = f"Delete the file a.txt in {tmp_path}"
+    operator = _Seen([
+        OperatorDecision(action=OperatorAction.CALL_TOOL, tool_name="filesystem.manage", tool_input=move, risk_level=RiskLevel.LOW),
+        _done("I cannot delete files. I can move them to a folder you name."),
+    ], _Provider(declines=lambda reply: True))
+    done = await _until_it_ends(_asking_worker(repos, audit, operator), repos.tasks.create(request, metadata={"original_message_text": request}))
+    assert done.status == TaskStatus.COMPLETED and done.metadata["synthesized_answer"].startswith("I cannot delete files") and _ways(done) == []
+
+
+@pytest.mark.asyncio
+async def test_a_no_said_before_the_person_answered_a_question_does_not_outlive_the_answer(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    refused = {"tool_name": "send", "input": {}, "status": "denied", "refused_by": "person", "error": "Not run"}
+    task = repos.tasks.create("Mail it", metadata={"operator_history": [refused], "clarification_answer": "yes, by the web page", "operator_history_offset_after_clarification": 1})
+    worker = _asking_worker(repos, audit, _Seen([], _Provider()))
+    assert worker._somebody_said_no(task, [refused]) is False and worker._somebody_said_no(task, [refused, refused]) is True
+
+
+# --- questions, limits and long requests ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_piece_has_its_own_two_questions(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    ask = lambda question: OperatorDecision(action=OperatorAction.ASK_USER, question=question)  # noqa: E731
+    operator = _Seen([
+        ask("Which report?"), _call("a"), _done("Written."), ask("Which Ann?"), _call("b"), _done("Mailed."), ask("Which photo folder?"), _call("c"), _done("Sorted."), _done("All three are done."),
+    ], _Provider(_reply(("Write the report", "Write the report."), ("Find Ann", "Find the desk of Ann."), ("Sort the photos", "Sort the photos by year."))))
+    worker = _worker(repos, audit, operator)
+    task = _five_sites(repos, autonomy_level=1)
+    asked = 0
+    for _ in range(12):
+        task = await _until_it_ends(worker, task)
+        if task.status != TaskStatus.CLARIFYING:
+            break
+        asked += 1
+        resume_clarifying_task(repos, audit, task, text="the first one", actor="u", message_id=str(asked), received_at=utc_now())
+        task = repos.tasks.get(task.id)
+    assert asked == 3 and task.status == TaskStatus.COMPLETED and task.metadata["synthesized_answer"] == "All three are done."
+
+
+@pytest.mark.asyncio
+async def test_a_third_question_about_one_thing_is_another_way_and_never_a_failed_task(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    operator = _Seen([OperatorDecision(action=OperatorAction.ASK_USER, question="And which color?"), _done("I took blue.")], _Provider())
+    task = repos.tasks.create("Paint it", metadata={"clarify_count": 2, "autonomy_level": 1})
+    done = await _until_it_ends(_worker(repos, audit, operator), task)
+    assert done.status == TaskStatus.COMPLETED and "And which color?" in operator.histories[1][-1]["error"]
+
+
+def test_what_the_person_answered_is_in_view_however_long_the_request_is():
+    objective = f"{'Do it with care. ' * 200}\n[Question to the user: Which folder?]\n[User clarification: ZEBRA-42]"
+    task = _standing(["waiting", "waiting"], clarification_answers=[{"question": "Which folder?", "answer": "ZEBRA-42"}]).model_copy(update={"objective": objective})
+    shown = work_order.view(task)
+    assert "Which folder?: ZEBRA-42" in shown and len(shown) < 2000
+
+
+def test_pieces_past_the_last_there_is_room_for_are_part_of_the_last_and_nothing_is_dropped():
+    pieces = parse_pieces(json.dumps({"pieces": [{"title": f"Job {n}", "objective": f"Do job number {n}.", "leaves": f"f{n}.txt"} for n in range(1, 12)]}))
+    assert len(pieces) == work_order.PIECES_MAX and pieces[-1].title == "Job 8 and more"
+    assert all(f"Do job number {n}." in pieces[-1].objective for n in range(8, 12))
+
+
+@pytest.mark.asyncio
+async def test_a_request_too_long_to_be_shown_whole_is_one_piece():
+    provider = _Provider(TWO)
+    assert await draft(provider, FIVE_SITES + " x" * work_order.REQUEST_CHARS) == [] and provider.calls == []
+    assert len(await draft(provider, FIVE_SITES + " y" * 3000 + " and the end")) == 2 and provider.calls[0][1].endswith("and the end")
+
+
+@pytest.mark.asyncio
+async def test_pieces_are_asked_for_again_when_the_model_was_away(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    provider = _Provider(TWO, error=RuntimeError("model down"))
+    worker = _worker(repos, audit, _Seen([_done("A: Alpha")], provider))
+    task = _five_sites(repos)
+    assert work_order.KEY not in (await worker._work_step(task, [])).metadata
+    provider.error = None
+    assert len(work_order.pieces_of((await worker._work_step(task, [])).metadata)) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_request_whose_pieces_all_fail_ends_after_a_bounded_number_of_ways(tmp_path):
+    repos, audit = make_repos(tmp_path)
+    eight = _reply(*[(f"Piece {n}", f"Do thing number {n} of the eight.") for n in range(8)])
+    operator = _Seen([_blocked(f"no way {n}") for n in range(60)], _Provider(eight))
+    ended = await _until_it_ends(_worker(repos, audit, operator), _five_sites(repos))
+    assert ended.status == TaskStatus.BLOCKED and len(_ways(ended)) == retry.MAX_CHANGES + 8
+    assert ended.metadata["last_worker_error"].count("Not done:") == 8

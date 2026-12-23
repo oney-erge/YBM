@@ -8,7 +8,7 @@ from typing import Any
 from agent_control.channels.task_notify import progress_text
 from agent_control.llm.cloud_gate import CloudFallbackNeeded
 from agent_control.orchestration import call_policy, context, ladder, retry, work_order
-from agent_control.orchestration.asking import users_own_words
+from agent_control.orchestration.asking import post_clarification_history_offset, users_own_words
 from agent_control.orchestration.autonomy import AUTONOMOUS, autonomy_of
 from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_APPROACH,
@@ -33,7 +33,7 @@ from agent_control.orchestration.number_check import (
     ungrounded_addresses,
     ungrounded_numbers,
 )
-from agent_control.orchestration.repeats import policy_refusal, repeated_no_progress_call
+from agent_control.orchestration.repeats import repeated_no_progress_call, said_no
 from agent_control.orchestration.request_facts import RequestFacts
 from agent_control.plans.model import PlanStatus
 from agent_control.schemas import (
@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
 
 #: How often a long task speaks up by itself. Between two times the line in the chat that is edited in place says where it is.
 TOLD_EVERY = timedelta(minutes=10)
-#: Endings that are somebody's no, or have no model to try anything with, or say that a message to a running job was not understood (guessing would act on it).
-_REFUSED = frozenset({"approval_not_granted", "hosted_model_declined", "operator_loop_not_configured", "job_stage_stopped"})
+#: Endings with no model to go on with, or that say that a message to a running job was not understood (guessing would act on it).
+_REALLY_THE_END = frozenset({"hosted_model_declined", "operator_loop_not_configured", "job_stage_stopped"})
 #: Tools that are the machinery of a task, not a different way of doing it: never offered as "another tool".
 _NOT_AN_APPROACH = frozenset({"delegate", "task.status", "ability.search", "ability.acquire", "skills.use", "persona.manage", "mcp.client", "artifact.deliver"})
 
@@ -110,10 +110,14 @@ class GuardStage:
             if carried_on is not None:
                 return carried_on
             if work_order.any_done(metadata):
-                # The answer could not be put into words, but the pieces are there: the record is the answer.
-                metadata = {key: value for key, value in metadata.items() if key != "last_worker_error"}
-                metadata["synthesized_answer"] = work_order.record_answer(metadata)
-                status, reason = TaskStatus.COMPLETED, f"answered_from_the_record: {reason}"[:200]
+                record = work_order.record_answer(metadata)
+                if work_order.current(metadata) is None:
+                    # The answer could not be put into words, but the pieces are there: the record is the answer.
+                    metadata = {key: value for key, value in metadata.items() if key != "last_worker_error"}
+                    metadata["synthesized_answer"] = record
+                    status, reason = TaskStatus.COMPLETED, f"answered_from_the_record: {reason}"[:200]
+                else:  # pieces are waiting and nothing can go on with them: what there is, and what there is not
+                    metadata = {**metadata, "last_worker_error": f"{metadata.get('last_worker_error') or operator_transition_error_message(reason, self.operator_max_steps)}\n{record}"}
         if status in {TaskStatus.FAILED, TaskStatus.BLOCKED}:
             metadata = {**metadata}
             metadata.setdefault("last_worker_error", operator_transition_error_message(reason, self.operator_max_steps))
@@ -142,17 +146,15 @@ class GuardStage:
         """The task was about to end without its result. Choose a kind of approach that was not tried and begin again with it; when none is left, a piece is
         written down as not done and the rest goes on. None when this really is the end.
 
-        Not for a refusal: what the person or the policy said no to is not tried by another road.
+        Not for a refusal: what the person or the policy said no to is not tried by another road. It ends that piece, and the pieces nobody said no to go on.
         """
-        if self.operator is None or reason in _REFUSED or metadata.get("replay_plan"):
+        if self.operator is None or reason in _REALLY_THE_END or metadata.get("replay_plan"):
             return None
         history = list(metadata.get("operator_history") or [])
         why = str(metadata.get("last_worker_error") or operator_transition_error_message(reason, self.operator_max_steps))
         # Access that is off is the person's to turn on. Off and nothing refused is only a guess at the cause: with code to run there still is a way.
         access, code = metadata.get("blocked_access"), (self.executor.tool_definitions if self.executor is not None else {}).get(ladder.CODE_TOOL)
-        refused = policy_refusal(history) is not None or (
-            isinstance(access, dict) and (access.get("evidence") == "denied" or code is None or not code.enabled)
-        )
+        refused = reason == "approval_not_granted" or self._somebody_said_no(task, history) or (isinstance(access, dict) and (code is None or not code.enabled))
         settled = bool(work_order.pieces_of(metadata)) and work_order.current(metadata) is None  # only the answer was left to write
         if not refused and not settled:
             changed = self._change_approach(task, metadata, history, retry.GAVE_UP, None, why=why)
@@ -162,13 +164,18 @@ class GuardStage:
             return None
         return self._end_piece(task, metadata, work_order.STUCK, why)
 
+    @staticmethod
+    def _somebody_said_no(task: TaskRecord, history: list[dict[str, Any]]) -> bool:
+        """In the current piece, since the person last answered a question: an answer may say yes to what was refused before it."""
+        return said_no(since_last(history[post_clarification_history_offset(task, history):], CHECK_ENTRY_PIECE))
+
     def _change_approach(
         self, task: TaskRecord, metadata: dict[str, Any], history: list[dict[str, Any]], cause: str, diagnosis: retry.Diagnosis | None,
         *, why: str = "", step_id: str | None = None,
     ) -> TaskRecord | None:
-        """Write the next kind of approach into the history as one note and go on from there with a new step budget. None when no kind is left."""
+        """Write the next kind of approach into the history as one note and go on from there with a new step budget. None when no kind is left, or somebody said no."""
         changes = list(metadata.get("retry_changes") or [])
-        if len(changes) >= retry.MAX_CHANGES:
+        if len(changes) >= retry.MAX_CHANGES or work_order.changes_used_up(metadata) or self._somebody_said_no(task, history):
             return None
         facts = self._retry_facts(task, history)
         kind = retry.choose(cause, [str(change.get("kind")) for change in changes], self._retry_available(facts, history))
@@ -186,7 +193,7 @@ class GuardStage:
         )
         kept = {key: value for key, value in metadata.items() if key not in work_order.COUNTERS}
         return self.repositories.tasks.update_metadata(task.id, {
-            **kept, "operator_history": history, "retry_handled_through": steps,
+            **work_order.changed_approach(kept), "operator_history": history, "retry_handled_through": steps,
             "retry_changes": [*changes, {"kind": kind, "cause": cause, "after_step": steps}],
         }, TaskStatus.RUNNING)
 
@@ -294,6 +301,7 @@ class GuardStage:
                 "like a deletion changes them without deleting them. Tell the user plainly that you cannot delete files, and "
                 "offer to move them into a folder they name instead (action done, or action ask_user for that folder)."
             ),
+            "refused_by": "rule",  # what was asked cannot be done here, not only this way of doing it (repeats.said_no)
             "step_id": step_id,
         })
         return self.repositories.tasks.update_metadata(task.id, {**task.metadata, "operator_history": history})
@@ -416,7 +424,7 @@ class GuardStage:
         steps = retry.work_steps(history)
         if (
             len(meta.get("retry_changes") or []) >= retry.MAX_CHANGES or len(steps) <= int(meta.get("retry_handled_through") or 0)
-            or retry.stuck(this_attempt(history)) is None or policy_refusal(history) is not None  # a no is not a way that did not work
+            or retry.stuck(this_attempt(history)) is None or work_order.changes_used_up(meta) or self._somebody_said_no(task, history)
         ):
             return None
         diagnosis = await self._diagnose(task, history)
@@ -521,15 +529,16 @@ class GuardStage:
     def _operator_ask_user(self, task: TaskRecord, question: str, options: list[str] | None = None) -> TaskRecord:
         """The question is used verbatim - the operator already composed a
         specific question because it decided it needs one, so there's nothing
-        to template from a failure reason. Two-question exhaustion limit,
-        same as everywhere else in this file that can pause a task on the
-        user (see clarify_count usage throughout).
+        to template from a failure reason. Two questions for a request, or for
+        each piece of one; a third is a way that did not lead there, and goes
+        the way every such ending goes.
         """
         latest = self.repositories.tasks.get(task.id) or task
         ask_count = int(latest.metadata.get("clarify_count", 0))
         if ask_count >= 2:
             return self._transition_operator(
-                latest, latest.metadata, TaskStatus.FAILED, "clarification_attempts_exhausted"
+                latest, {**latest.metadata, "last_worker_error": f"I asked two questions already and still had one: {question[:300]}"},
+                TaskStatus.BLOCKED, "clarification_attempts_exhausted",
             )
         metadata = {
             **latest.metadata,

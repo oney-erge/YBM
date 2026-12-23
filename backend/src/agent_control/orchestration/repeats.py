@@ -155,6 +155,21 @@ def redundant_read(
 _POLICY_REFUSALS = ("risk_exceeds_capability_policy", "capability_disabled", "scope_not_allowed", "pattern_denied")
 
 
+def said_no(history: list[dict[str, Any]]) -> bool:
+    """Whether somebody said no to what is being worked on now. A no is not a way that did not work: it is not tried by another road.
+
+    `history` is what belongs to it: the current piece, from the person's last answer on. The person's no and a rule about the request (`refused_by`) hold for all
+    of it. A setting that refused one call holds until something else worked: a small model also asks once for a folder nobody meant.
+    """
+    real = [entry for entry in history if isinstance(entry, dict) and entry.get("tool_name") not in CHECK_ENTRY_NAMES]
+    if any(entry.get("refused_by") for entry in real):
+        return True
+    since = next((index for index in range(len(real), 0, -1) if real[index - 1].get("status") == ToolResultStatus.SUCCEEDED.value), 0)
+    return any(
+        entry.get("status") == ToolResultStatus.DENIED.value and any(code in str(entry.get("error") or "") for code in _POLICY_REFUSALS) for entry in real[since:]
+    )
+
+
 def policy_refusal(history: list[dict[str, Any]]) -> tuple[str, str] | None:
     """The tool and operation when policy has refused the same tool twice in a row.
 

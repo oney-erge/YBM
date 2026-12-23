@@ -70,9 +70,11 @@ class PlanningStage:
         if not self.plan_parts:
             return task
         if work_order.KEY not in task.metadata:
-            pieces: list[work_order.Piece] = []
+            pieces: list[work_order.Piece] | None = []
             if not history and not task.metadata.get("clarify_count"):
                 pieces = await work_order.draft(getattr(self.operator, "provider", None), users_own_words(task))
+            if pieces is None:
+                return task  # the model did not answer: nothing is written down, and the step that waits for it asks again
             task = self.repositories.tasks.update_metadata(task.id, {**task.metadata, work_order.KEY: work_order.begun(pieces)})
             if pieces:
                 self.audit.append(

@@ -22,12 +22,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_control.human_text import humanize
-from agent_control.orchestration import proof
-from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE
+from agent_control.orchestration import proof, retry
+from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE, since_last
 from agent_control.schemas import TaskRecord
 
 KEY = "work"
 PIECES_MAX = 8
+#: A longer request is not split: pieces written from the start of it would drop the rest.
+REQUEST_CHARS = 8000
 #: A request shorter than this, naming fewer than two places and written on one line, is one piece: asking would add seconds for nothing.
 LONG_REQUEST_CHARS = 160
 RESULT_CHARS = 3000
@@ -40,6 +42,8 @@ COUNTERS = frozenset({
     "operator_audit_gap_count", "operator_fulfillment_gap_count", "operator_number_gap_count", "operator_optional_question_recovery_count",
     "check_in_step_limit", "last_worker_error", "fulfillment_gap", "blocked_access", "synthesized_answer",
 })
+#: What one piece has used up of its own: its ways and its questions. A new way of doing the same piece does not give them back.
+_OF_ONE_PIECE = frozenset({"retry_changes", "retry_handled_through", "clarify_count"})
 #: What the message as a whole was taken to ask for: true of the request, not of one piece.
 _WHOLE_REQUEST = frozenset({"orchestration_intent", "expected_postconditions"})
 
@@ -91,7 +95,7 @@ def parse_pieces(raw: str | None) -> list[Piece]:
     seen: set[str] = set()
     left: list[str] = []
     waiting = ""  # what only reads or works something out belongs to the piece that uses it: "read the letters" and "write the list" are one thing
-    for item in items[:PIECES_MAX]:
+    for item in items:
         if not isinstance(item, dict):
             return []
         title = " ".join(str(item.get("title") or "").split())[:80]
@@ -100,25 +104,26 @@ def parse_pieces(raw: str | None) -> list[Piece]:
             return []
         seen.add(objective.casefold())
         leaves = " ".join(str(item.get("leaves", title) or "").split()).casefold().replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-        if leaves and leaves not in left:
+        if leaves and leaves not in left and len(pieces) < PIECES_MAX:
             pieces.append(Piece(title=title, objective=f"{waiting}{objective}"))
             left.append(leaves)
             waiting = ""
         elif pieces:
-            pieces[-1] = Piece(title=pieces[-1].title, objective=f"{pieces[-1].objective} {objective}")
+            also = " and more" if leaves and leaves not in left and not pieces[-1].title.endswith(" and more") else ""  # past the last piece there is room for
+            pieces[-1] = Piece(title=f"{pieces[-1].title}{also}", objective=f"{pieces[-1].objective} {objective}")
         else:
             waiting += f"{objective} "
     return pieces if len(pieces) >= 2 else []
 
 
-async def draft(provider: Any, request: str) -> list[Piece]:
-    """Ask the model for the pieces. Any failure means none: the request is then one piece."""
-    if provider is None or not worth_asking(request):
+async def draft(provider: Any, request: str) -> list[Piece] | None:
+    """Ask the model for the pieces; none when the request is one piece or the reply is no clean list. None when the model did not answer: ask again at the next step."""
+    if provider is None or not worth_asking(request) or len(request) > REQUEST_CHARS:
         return []
     try:
-        raw = await provider.generate_text(DRAFT_SYSTEM_PROMPT, f"Request:\n{request.strip()[:3000]}")
+        raw = await provider.generate_text(DRAFT_SYSTEM_PROMPT, f"Request:\n{request.strip()}")
     except Exception:  # noqa: BLE001 - writing the pieces down is a help; it must never fail a task
-        return []
+        return None
     return parse_pieces(raw)
 
 
@@ -139,6 +144,20 @@ def any_done(metadata: Mapping[str, Any]) -> bool:
     return any(piece.get("state") == DONE for piece in pieces_of(metadata))
 
 
+def changes_used_up(metadata: Mapping[str, Any]) -> bool:
+    """Whether a request in pieces has changed its approach as often as it may: a few times, and once more for each piece. Without a limit over the whole
+    request, eight pieces that all fail for one reason were each tried in every way there is."""
+    pieces = pieces_of(metadata)
+    return bool(pieces) and int(metadata[KEY].get("changes") or 0) >= retry.MAX_CHANGES + len(pieces)
+
+
+def changed_approach(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """The task's metadata with one more change of approach counted for the whole request."""
+    if not pieces_of(metadata):
+        return dict(metadata)
+    return {**metadata, KEY: {**metadata[KEY], "changes": int(metadata[KEY].get("changes") or 0) + 1}}
+
+
 def begun(pieces: list[Piece]) -> dict[str, Any]:
     return {"pieces": [piece.as_dict() for piece in pieces], "told": 0}
 
@@ -152,7 +171,9 @@ def end_piece(metadata: Mapping[str, Any], state: str, result: str) -> dict[str,
         "tool_name": CHECK_ENTRY_PIECE, "input": None, "status": state,
         "error": f"Piece {at + 1} of {len(pieces)} ({pieces[at]['title']}) is {'done' if state == DONE else 'not done'}.", "output_summary": pieces[at]["result"],
     }
-    kept = {key: value for key, value in metadata.items() if key not in COUNTERS and key not in ("retry_changes", "retry_handled_through")}
+    if any(entry.get("content_trust") == "untrusted_external" for entry in since_last(metadata.get("operator_history") or [], CHECK_ENTRY_PIECE)):
+        boundary["content_trust"] = "untrusted_external"  # what the piece says it found may be the words of a page
+    kept = {key: value for key, value in metadata.items() if key not in COUNTERS and key not in _OF_ONE_PIECE}
     return {**kept, "operator_history": [*(metadata.get("operator_history") or []), boundary], KEY: {**metadata[KEY], "pieces": pieces}}
 
 
@@ -188,7 +209,7 @@ def view(task: TaskRecord) -> str:
         str(piece["objective"]), "",
         f"This is piece {number} of {len(pieces)} of the request below. Do only this piece, then finish (action done) and say what you did and what you found, "
         "with names and numbers exactly as the tools gave them.",
-        f"The whole request, for its details: {task.objective.strip()[:1200]}",
+        f"The whole request, for its details: {_request(task)}",
     ]
     if number > 1:
         lines.append("The pieces before this one (what each gave is with the steps below): " + "; ".join(
@@ -197,6 +218,15 @@ def view(task: TaskRecord) -> str:
             lines += ["The files they made or moved, as they are now. Go on from these instead of making them again; when one of them is already what this piece asks for, "
                       "say so and finish:", there]
     return "\n".join(lines)
+
+
+def _request(task: TaskRecord, room: int = 1200) -> str:
+    """The whole request, cut when it is long. What the person answered is folded in at its end (clarification.py) and is never what is cut."""
+    text = task.objective.strip()
+    if len(text) <= room:
+        return text
+    answers = [f"[{each.get('question')}: {each.get('answer')}]" for each in task.metadata.get("clarification_answers") or [] if isinstance(each, dict)]
+    return "\n".join([f"{text[:room]}...", *(["What the person answered when asked:", *answers] if answers else [])])
 
 
 def _in_short(text: str, room: int = 300) -> str:

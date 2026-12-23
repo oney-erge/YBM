@@ -5,6 +5,7 @@ import json
 from typing import Any
 from uuid import uuid4
 
+from agent_control.human_text import describe_action
 from agent_control.orchestration import away
 from agent_control.orchestration.autonomy import payment_reason
 from agent_control.orchestration.call_rewrites import (
@@ -29,6 +30,20 @@ from agent_control.schemas import (
     ToolResultStatus,
     utc_now,
 )
+
+
+def _not_approved(approval: ApprovalRequest, tool_name: str, tool_input: dict[str, Any] | None, step_id: Any) -> dict[str, Any]:
+    """The history entry of a step there was no yes for. `refused_by` keeps the task from doing the same by another road (repeats.said_no)."""
+    why = "the person said no to it" if approval.status == ApprovalStatus.REJECTED else "there was no yes to it in time"
+    return {
+        "tool_name": tool_name, "input": tool_input, "status": ToolResultStatus.DENIED.value, "refused_by": "person",
+        "error": f"Not run: {why}. Do not do the same in another way. Go on with what does not need it, or say what was not done.", "step_id": step_id,
+    }
+
+
+def _said_to_the_person(approval: ApprovalRequest, tool_name: str, tool_input: dict[str, Any]) -> str:
+    why = "You said no to this step, so I did not do it" if approval.status == ApprovalStatus.REJECTED else "There was no yes in time, so I did not do this step"
+    return f"{why}: {describe_action(tool_name, tool_input).rstrip('.')}."
 
 
 class ApprovalStage:
@@ -242,10 +257,7 @@ class ApprovalStage:
         if approval.status == ApprovalStatus.PENDING:
             return task
         if approval.status != ApprovalStatus.APPROVED or approval.expires_at <= utc_now():
-            history.append({
-                "tool_name": "call_tools_parallel", "input": None, "status": "failed",
-                "error": "the batch was not approved", "step_id": pending.get("step_id"),
-            })
+            history.append(_not_approved(approval, "call_tools_parallel", None, pending.get("step_id")))
             metadata = {
                 k: v for k, v in task.metadata.items()
                 if k not in {"operator_pending_batch", "pending_approval_preview"}
@@ -316,14 +328,15 @@ class ApprovalStage:
             return task
         if approval.expires_at <= utc_now() and approval.status == ApprovalStatus.APPROVED:
             self.repositories.approvals.set_status(approval.id, ApprovalStatus.EXPIRED)
-        if approval.status != ApprovalStatus.APPROVED or approval.expires_at <= utc_now():
-            return self._transition_operator(
-                task, {**task.metadata, "operator_history": history}, TaskStatus.BLOCKED,
-                "approval_not_granted",
-            )
         tool_name = str(pending_call["tool_name"])
         tool_input = pending_call.get("tool_input") or {}
         step_id = str(pending_call.get("step_id") or f"step_{uuid4().hex}")
+        if approval.status != ApprovalStatus.APPROVED or approval.expires_at <= utc_now():
+            history.append(_not_approved(approval, tool_name, tool_input, step_id))
+            metadata = {key: value for key, value in task.metadata.items() if key not in {"operator_pending_call", "pending_approval_preview"}}
+            return self._transition_operator(task, {
+                **metadata, "operator_history": history, "last_worker_error": _said_to_the_person(approval, tool_name, tool_input),
+            }, TaskStatus.BLOCKED, "approval_not_granted")
         if self.executor is None:
             raise RuntimeError("cannot resume an approved tool call without an executor")
         tool_def = self.executor.tool_definitions.get(tool_name)
