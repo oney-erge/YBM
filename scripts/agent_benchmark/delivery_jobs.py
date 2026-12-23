@@ -674,9 +674,10 @@ def check_howfar(world: World) -> dict[str, str]:
 
 
 def do_howfar(world: World, *, answer: str = "I am on the guest list: 4 of 10 letters are read.") -> None:
-    world.say(HOW_FAR, "owner", 10.0)
+    asked = time.monotonic() - 100  # the same clock as the messages that follow: on a computer that has just started it is still at a few seconds
+    world.say(HOW_FAR, "owner", asked)
     if answer:
-        world.say(answer, at=14.0)
+        world.say(answer, at=asked + 4)
     do_letters(world)
 
 
