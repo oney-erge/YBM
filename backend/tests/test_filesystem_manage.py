@@ -89,6 +89,24 @@ async def test_apply_manifest_resolves_relative_paths_from_requested_root(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_chosen_files_go_into_a_new_folder_in_the_form_the_catalog_gives(tmp_path) -> None:
+    """"Make a folder called Receipts and put these two in it": the file tool has no make-folder, so its description gives the move that makes one."""
+    root = tmp_path / "mess"
+    root.mkdir()
+    for name in ("receipt-1.txt", "receipt-2.txt", "todo.txt"):
+        (root / name).write_text(name, encoding="utf-8")
+    adapter = FilesystemManageAdapter([str(tmp_path)])
+
+    result = await adapter.execute(
+        _request(root, "apply_manifest", manifest=[{"source": name, "destination": f"Receipts/{name}"} for name in ("receipt-1.txt", "receipt-2.txt")])
+    )
+
+    assert result.status.value == "succeeded"
+    assert sorted(path.name for path in (root / "Receipts").iterdir()) == ["receipt-1.txt", "receipt-2.txt"]
+    assert (root / "todo.txt").exists()
+
+
+@pytest.mark.asyncio
 async def test_organize_plan_text_lists_the_plan_and_how_to_apply_it(tmp_path) -> None:
     """The operator reads this text, cut to 1,000 characters. It used to carry the manifest's JSON,
     and a 9B model passed on the three or four moves it could see as the whole plan; the worker now
