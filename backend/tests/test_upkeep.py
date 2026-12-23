@@ -76,6 +76,26 @@ def test_the_morning_line_is_one_sentence_when_all_is_good_and_names_each_thing_
 
 
 @pytest.mark.asyncio
+async def test_a_failed_check_is_made_again_the_next_day_and_a_failed_backup_is_said(tmp_path, monkeypatch) -> None:
+    """A backup from 11/19 failed its check, and the morning line repeated that for a month although six good backups had been made since."""
+    monkeypatch.chdir(tmp_path)
+    repos, _audit = make_repos(tmp_path / "db")
+    _backup(tmp_path / ".agent_control" / "backups")
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"restore_check": {"ok": False, "problem": "it is damaged"}, "restore_checked_on": "2026-11-19"}), encoding="utf-8")
+
+    async def say(_text: str) -> None:
+        return None
+
+    async def morning(day: int, backup) -> str:
+        return await upkeep.run_daily(AppSettings(_env_file=None), repos, say, now=datetime(2026, 11, day, 9, tzinfo=timezone.utc), state_path=state, backup=backup, model_check=lambda url: True)
+
+    assert "restore check failed" not in await morning(20, lambda: 0)
+    os.utime(next((tmp_path / ".agent_control" / "backups").glob("*.zip")), (0, 0))
+    assert "today's backup could not be made" in await morning(21, lambda: 1)
+
+
+@pytest.mark.asyncio
 async def test_the_daily_chores_run_once_a_day_after_the_hour_and_the_restore_check_once_a_month(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     repos, _audit = make_repos(tmp_path / "db")

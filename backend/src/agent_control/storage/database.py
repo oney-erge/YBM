@@ -68,6 +68,19 @@ class Database:
         finally:
             connection.close()
 
+    def snapshot(self, destination: Path) -> None:
+        """Write the database as it stands at one moment to ``destination``, while other processes go on using it.
+
+        Copying the file itself is not enough: a write that lands in the middle leaves a copy with pages from before and after it. SQLite's own backup
+        waits for a write in progress and holds off the next one until the copy is complete.
+        """
+        source, target = sqlite3.connect(self.path), sqlite3.connect(destination)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+            source.close()
+
     def initialize(self) -> None:
         with self.connect() as connection:
             for statement in SCHEMA_STATEMENTS:
