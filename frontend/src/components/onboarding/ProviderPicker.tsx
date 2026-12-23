@@ -9,6 +9,7 @@ import {
   fetchLLMProviders,
   testLLMModel,
   verifyLLMProvider,
+  type FoundKey,
   type LLMProviderSpec,
   type LLMTestResult,
   type LLMVerifyResult,
@@ -30,10 +31,10 @@ import { useUpdateLLMConfig } from "@/lib/queries"
  * - The model list is whatever the provider just reported, never a hardcoded
  *   one. Endpoints are stable; model names rot.
  */
-export function ProviderPicker({ onConfigured }: { onConfigured: () => void }) {
+export function ProviderPicker({ foundKeys = [], onConfigured }: { foundKeys?: FoundKey[]; onConfigured: () => void }) {
   const fieldId = useId()
   const [providers, setProviders] = useState<LLMProviderSpec[] | null>(null)
-  const [selectedKey, setSelectedKey] = useState<string>("anthropic")
+  const [selectedKey, setSelectedKey] = useState<string>(foundKeys[0]?.provider ?? "anthropic")
   const [apiKey, setApiKey] = useState("")
   const [baseUrl, setBaseUrl] = useState("")
   const [verifying, setVerifying] = useState(false)
@@ -51,6 +52,7 @@ export function ProviderPicker({ onConfigured }: { onConfigured: () => void }) {
   }, [])
 
   const spec = providers?.find((p) => p.key === selectedKey) ?? null
+  const foundKey = foundKeys.find((k) => k.provider === selectedKey)
 
   function selectProvider(key: string) {
     setSelectedKey(key)
@@ -179,13 +181,19 @@ export function ProviderPicker({ onConfigured }: { onConfigured: () => void }) {
           <Input
             id={`${fieldId}-api-key`}
             type="password"
-            placeholder="sk-…"
+            placeholder={foundKey ? `Empty: use ${foundKey.env} from this computer` : "sk-…"}
             value={apiKey}
             onChange={(e) => {
               setApiKey(e.target.value)
               setVerified(null)
             }}
           />
+          {foundKey && (
+            <p className="text-xs text-muted-foreground">
+              {foundKey.env} is set on this computer. YBM does not use it unless you choose it here. Your messages, and what tasks
+              read, then go to {foundKey.label}.
+            </p>
+          )}
         </div>
       )}
 
@@ -212,7 +220,7 @@ export function ProviderPicker({ onConfigured }: { onConfigured: () => void }) {
           size="sm"
           variant="outline"
           className="self-start"
-          disabled={verifying || (spec?.needs_key === true && !apiKey.trim())}
+          disabled={verifying || (spec?.needs_key === true && !apiKey.trim() && !foundKey)}
           onClick={verify}
         >
           {verifying ? "Checking…" : "Check"}

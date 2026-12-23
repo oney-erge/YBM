@@ -129,20 +129,6 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }) {
                     </div>
                   )}
 
-                  {!detect.ollama.available && !detect.localdeploy_root_present && detect.openai_key_present && (
-                    <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-3">
-                      <Badge variant="secondary" className="w-fit">
-                        API key found
-                      </Badge>
-                      <p className="text-xs text-muted-foreground">
-                        OPENAI_API_KEY is already set - keeping the shipped cloud profile that uses it.
-                      </p>
-                      <Button size="sm" className="self-start" onClick={() => setStep("face")}>
-                        Continue
-                      </Button>
-                    </div>
-                  )}
-
                   {/* Bring your own server or key. ProviderPicker verifies it and
                       asks what models it has before saving anything. */}
                   <details className="text-sm">
@@ -150,7 +136,7 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }) {
                       Or use another model server, or an API key (LM Studio, LocalDeploy, Anthropic, OpenAI and more)
                     </summary>
                     <div className="mt-2">
-                      <ProviderPicker onConfigured={() => setStep("face")} />
+                      <ProviderPicker foundKeys={detect.found_keys} onConfigured={() => setStep("face")} />
                     </div>
                   </details>
                 </>

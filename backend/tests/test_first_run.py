@@ -62,9 +62,21 @@ def test_the_shipped_config_still_loads_and_reports_no_model(monkeypatch, tmp_pa
 # ---- setup picks a model, and says so ---------------------------------------
 
 
-def test_setup_adopts_a_provider_key_already_in_the_environment(monkeypatch, tmp_path, capsys) -> None:
+def test_setup_does_not_use_a_key_that_is_only_found_on_the_computer(monkeypatch, tmp_path, capsys) -> None:
+    """Another program's key is not a choice for YBM: the person's messages would go to a provider they did not name here."""
     _fresh_install(monkeypatch, tmp_path)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-fake-for-test")
+
+    assert bootstrap.run_setup() == 0
+
+    assert _config(tmp_path)["llm"]["default_profile"] == ""
+    out = capsys.readouterr().out
+    assert "OPENAI_API_KEY is set on this computer; YBM uses it only if you choose it" in out and "sk-fake-for-test" not in out
+
+
+def test_setup_uses_a_key_from_ybms_own_env_file(monkeypatch, tmp_path, capsys) -> None:
+    _fresh_install(monkeypatch, tmp_path)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-fake-for-test\n", encoding="utf-8")
 
     assert bootstrap.run_setup(quiet=True) == 0
 

@@ -23,6 +23,7 @@ are in [docs/DESIGN.md](docs/DESIGN.md) and in its pull request. The long entrie
 
 ### Changed
 
+- A cloud key that another program set on this computer is offered in the first screen and never used by itself. A key in YBM's own `.env` still is.
 - One supervisor in Python starts, watches and ends the services on Windows, macOS and Linux. A service that falls is started again (R1).
 - Waiting for work takes three processes and 174 MB instead of five and 312 MB (R2).
 - An idle worker uses 0.8% of a processor core instead of 4.8% on a database with 1,866 tasks.
