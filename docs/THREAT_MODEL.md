@@ -42,24 +42,33 @@ controlled by someone else.
 
 ## Security invariants
 
-Enforcement is deterministic - the model participates in none of it.
+Enforcement is deterministic code. The model takes part in one place only: `ability.acquire` lets it ask for an approval that the
+fixed rules would not have required (`ask_first`); it can add a question there, never remove one.
 
 1. The **runtime tool definition** owns each tool's capability and minimum operation risk. A model
    cannot substitute a lower-risk capability or understate an operation's risk.
 2. A capability must be **enabled**, in **scope**, and at or below its **risk ceiling**.
-3. The **global approval floor** stays authoritative even when a capability's `requires_approval`
-   is false.
-4. Persistent and critical operations require approval **independently of any access-mode preset**
-   - MCP server installation, generated-adapter promotion, active desktop/browser control,
-   generated or unsandboxed code execution, and HTTP requests carrying vault secrets.
+3. The **global approval floor** (`approval_policy.require_approval_at_or_above`) applies even when a capability's
+   `requires_approval` is false. One deliberate choice removes it for one group: **Full access** on the Access page.
+4. An operation that **declares its own approval** needs one in every access mode: installing an MCP server, promoting a
+   generated adapter, running generated Python, installing packages, sending mail, and HTTP requests that carry vault secrets.
+   Browser and desktop control do **not** declare one: with Full access they run without asking, critical risk included.
 5. An approval is bound to one task, tool, capability, validated input, scope, risk, timeout, and
    approval requirement. It **expires** and is **atomically consumed** before a single dispatch.
    Changing any parameter or replaying it fails closed.
-6. Access modes configure availability. They **do not grant or fabricate approvals** - including
-   "Full Access".
+6. **Who can answer an approval** depends on the autonomy level (`operator.autonomy_level`). At Ask and Balanced a person does. At
+   **Autonomous** the assistant grants the routine ones itself, including those of item 4, and each is recorded with the actor
+   `autonomy`. It never grants itself a payment or a call with critical risk.
+7. **A payment waits for a person** at every level and in every access mode. The check reads the call for payment words and card
+   fields, so it is a guard and not a proof.
 
-Defaults keep terminal, filesystem writes, browser/desktop control, dependency installs, and Git
-push disabled. Network requests require explicit host allowlisting.
+Autonomous together with Full access for the browser and the desktop is the widest setting: only a payment still stops. Use it on
+a computer and accounts whose loss you could accept, because text on a web page can try to steer the model.
+
+Defaults keep terminal, filesystem writes, browser/desktop control, network access and Git push disabled. `dependencies.install` is
+enabled in the shipped configuration for the curated downloads of `ability.acquire`; the pip tool of the same name stays off.
+`http.request` needs an allowlisted host, except for reading public pages when `adapters.http_request.allow_public_reads` is on. Web
+search and the browser have no host allowlist.
 
 ## Principal threats
 
@@ -67,7 +76,7 @@ push disabled. Network requests require explicit host allowlisting.
 |---|---|---|
 | **Indirect prompt injection** - untrusted content redirects the model | Runtime-owned capabilities, risk levels, scopes, approvals bound the blast radius; content labeled `operation_content_trust` is fenced and labeled data-not-instruction in the Operator prompt itself | Does not make injected content safe, or guarantee the model ignores it |
 | **Memory poisoning** - tool output persists into later context | Treat recalled content as untrusted; clear conversation state after processing known-bad content | Provenance tracking and automated poisoning detection remain open work |
-| **Excessive agency** | Capability policy, operation risk, bounded retries/steps, exact approvals, kill switch | You remain responsible for approving the exact operation shown |
+| **Excessive agency** | Capability policy, operation risk, bounded retries/steps, exact approvals, and stopping it (`/stop` or "cancel" in the chat, `ybm stop` for everything) | You remain responsible for approving the exact operation shown |
 | **Generated / unsandboxed code** | Docker is the preferred boundary when enabled; local-subprocess fallback runs with the YBM account's authority and therefore requires approval | Docker is defense in depth, **not** equivalent to a separate host or VM |
 | **MCP servers and generated adapters** | Both need an exact one-shot approval; review package, command, env vars, declared risks, and generated files first | Use a separate OS account or VM for anything untrusted |
 | **Secret disclosure** | Secrets enter via env vars or vault refs; vault-secret HTTP calls need approval; CI scans full history with Gitleaks | Redaction is a safeguard, **not** a substitute for keeping secrets out of prompts and output |
@@ -95,7 +104,7 @@ The repository is public. This is the state of its protections, checked against 
 | Deterministic test and quality suites | Run on every pull request: backend on Linux, Windows, and macOS, backend quality, frontend, WhatsApp bridge, VS Code extension, container, and launcher checks |
 | Secret scanning | Gitleaks scans the full history in CI (`secrets` job) |
 | Private vulnerability reporting | Enabled; see [SECURITY.md](../SECURITY.md) |
-| `main` protection | Pull requests only; the nine core CI jobs are required and the branch must be up to date; no force pushes; no deletions; applies to administrators. No approving review is required, because there is one maintainer |
+| `main` protection | Pull requests only; ten CI jobs are required, the `design-rule` check among them, and the branch must be up to date; no force pushes; no deletions; applies to administrators. No approving review is required, because there is one maintainer |
 | Dependency updates | Dependabot opens pull requests; each is merged only when CI is green on its exact head |
 | Private data in tracked files and release artifacts | Not automated beyond the secret scan; review release artifacts before publishing |
 

@@ -18,8 +18,8 @@ The role names are internal. They appear in `schemas.py` (`OperatorDecision`, `O
 the recorded scenario fixtures, so renaming them would be a large diff for no user benefit; the console
 simply uses the plain-language wording above. All three roles share one model profile by default.
 `llm.major_profile` can route heavier work to a different profile, and `llm.fallback_profile` is used
-when the primary endpoint is unreachable: connection errors, timeouts, or HTTP 5xx only. A 4xx or a bad
-structured response is deliberately *not* failed over, because it would fail the same way against the
+when the primary endpoint cannot serve: connection errors, timeouts, HTTP 5xx, 429 (told to back off), and 401 or 403
+(this profile's own key is refused). Any other 4xx or a bad structured response is deliberately *not* failed over, because it would fail the same way against the
 fallback and switching models would hide the real problem (`llm/providers.py::_is_unavailability`).
 
 ```mermaid
@@ -301,7 +301,7 @@ in saved state and shows the model one small thing at a time.
 | `jobs/research.py` | The research engine. `advance` does exactly one unit: plan the questions, search one question (and, when the pages found are short of the limit, search them again in other words, up to three rounds), read one page, write one section, or finish. A note is a claim and a quotation, and the quotation must be in the page text or the claim is dropped; a section is written from numbered notes alone and a citation to a number that was not given is removed; a question no source answered is reported as unanswered. The model, the search and the page read are passed in, so it is the same in a test and on the laptop. |
 | `jobs/io.py` | The real ones: the Operator's model, the `web.search` adapter and the `http.request` adapter (public websites only, every redirect checked), and the reduction of a page to its visible text. |
 | `jobs/runner.py` | One unit of the oldest running job per worker pass, and only when no task is waiting, so a question asked in the middle of a six-hour job is answered at once. It keeps no state of its own; five failed units in a row stop the job with what it has. The report is written to `.agent_control/jobs/<id>/report.md` and sent to the chat. |
-| `tools/job_manage.py` | `job.manage`: `start_research` (approval-gated, with a sentence that says what it will do), `status` ("how far are you?"), `pause`, `resume`, `stop`. At most two open jobs in a chat. |
+| `tools/job_manage.py` | `job.manage`: `start_research`, `start_investigation`, `start_survey` and `start_watch` (each approval-gated, with a sentence that says what it will do), `status` ("how far are you?"), `pause`, `resume`, `stop`. At most two open jobs in a chat. |
 
 The skill `Research a topic in depth` (`skills/starter/`, `route: job`, its `when:` question measured at 0.6) is asked about for every request. When the decision
 model says yes, the worker does not leave the choice of tool to the Operator (live on 11/14 the 9B chose `delegate` with web.search, with the skill in its prompt):
@@ -449,7 +449,8 @@ fails.
 
 | Counter | Max | Triggered by | On exhaustion |
 |---|---|---|---|
-| `operator_max_steps` | 12 (config) | Every `call_tool`. Audit/fulfillment gap entries do **not** count. | Task **failed** |
+| `operator_max_steps` | 12 (config) | Every `call_tool`. Audit/fulfillment gap entries do **not** count. | One last step that may only answer or ask; then completed when the deliverables exist, offered for a hand-over (code work, below the Autonomous level), or **blocked** |
+| `limits.task_budget_seconds` | 600 s (config) | Wall-clock time of one pass of the worker over the task | Task **failed** (`task budget 600s exceeded`), or a question when a write was in flight |
 | `operator_audit_gap_count` | 2 | Auditor judges output insufficient after `done` | Completes with the Operator's own answer |
 | `operator_fulfillment_gap_count` | 2 | Postcondition check fails after `done` | Completes with `metadata.fulfillment_gap` set |
 | `clarify_count` | 2 | `ask_user`, or usage-limit backoff | Task **failed** |
@@ -579,11 +580,11 @@ the normal tool execution reads them. No filesystem event daemon or new executio
 
 `tools/registry.py` is the single source of truth. Currently registered:
 
-`adapter.factory` · `artifact.deliver` · `browser.control` · `browser.open` · `code.interpreter` ·
-`coding.agent` · `computer.use` · `dependencies.install` · `document.manage` · `filesystem.manage` ·
-`http.request` · `knowledge.search` · `mcp.client` · `memory.manage` · `persona.manage` ·
-`schedule.manage` · `skills.use` · `task.status` · `tts.synthesize` · `vscode.copilot_terminal` ·
-`vscode.terminal_command` · `web.search` · `workspace.manage`
+`ability.acquire` · `ability.search` · `adapter.factory` · `artifact.deliver` · `audio.transcribe` · `browser.control` ·
+`browser.open` · `code.interpreter` · `coding.agent` · `computer.use` · `dependencies.install` · `document.manage` ·
+`filesystem.manage` · `http.request` · `image.describe` · `job.manage` · `knowledge.search` · `mail.manage` · `mcp.client` ·
+`memory.manage` · `persona.manage` · `plan.manage` · `schedule.manage` · `skills.use` · `system.inventory` · `task.status` ·
+`tts.synthesize` · `vscode.copilot_terminal` · `vscode.terminal_command` · `web.search` · `workspace.manage`
 
 Every tool carries typed input/output contracts. The executor validates input **before** policy and
 adapter execution, and validates output before recording success - bad payloads surface as
