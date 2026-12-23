@@ -1,6 +1,6 @@
 """Staying up: the chores that keep the assistant alive for years, and the one line each morning that says whether it is.
 
-Four things, once a day at `upkeep.hour`, by the scheduler process (scheduler.py), with nothing for the person to start:
+Four things, once a day at `upkeep.hour`, by the scheduler (scheduler.py), with nothing for the person to start:
 
     backup         a backup (backup.py) when the last one is older than a day; it is opened and checked before it is kept
     restore check  once a month, the newest backup is opened again and what it holds is counted (tasks, facts, episodes, projects), so a file that went bad on the disk is
@@ -15,6 +15,7 @@ Everything here is plain code over files and tables: it works the same with any 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import urllib.request
@@ -94,8 +95,16 @@ def morning_line(settings: Any, repositories: Any, *, state: dict[str, Any] | No
     return "Morning check: all good. " + ", ".join(facts).capitalize() + ".", []
 
 
-async def run_daily(settings: Any, repositories: Any, say, *, now: datetime | None = None, state_path: Path = STATE_FILE, backup=None, model_check=_model_answers) -> str | None:
-    """Do the day's chores if it is time and they have not been done today. Returns the message that was sent, or None."""
+async def run_daily(settings: Any, repositories: Any, say, **options: Any) -> str | None:
+    """Do the day's chores if it is time and they have not been done today. Returns the message that was sent, or None. In a thread: a backup takes
+    seconds, and the tasks that are being worked on in this process go on meanwhile."""
+    line = await asyncio.to_thread(_chores, settings, repositories, **options)
+    if line is not None:
+        await say(line)
+    return line
+
+
+def _chores(settings: Any, repositories: Any, *, now: datetime | None = None, state_path: Path = STATE_FILE, backup=None, model_check=_model_answers) -> str | None:
     config = getattr(settings, "upkeep", None)
     if config is None or not config.enabled:
         return None
@@ -131,5 +140,4 @@ async def run_daily(settings: Any, repositories: Any, say, *, now: datetime | No
     if not config.message:
         return None
     line, _problems = morning_line(settings, repositories, state=state, now=local.astimezone(timezone.utc), model_check=model_check)
-    await say(line)
     return line

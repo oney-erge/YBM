@@ -14,7 +14,7 @@ npm run dev      # Vite dev server with hot reload, proxying /admin/api/* to the
 Or from the repo root on Windows: `.\scripts\ybm.ps1 ui-dev`.
 
 Requires the backend running separately. On Windows use `.\scripts\ybm.ps1 start`, or use
-`./backend/.venv/bin/ybm start --no-telegram --no-whatsapp --no-worker --no-scheduler
+`./backend/.venv/bin/ybm start --no-telegram --no-whatsapp --no-worker
 --no-localdeploy` for a minimal cross-platform process set. The dev server proxies API calls to
 `http://127.0.0.1:8765`; it does not serve them itself.
 

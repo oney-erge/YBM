@@ -5,7 +5,7 @@ idle timer is not enough when they know they are about to play: they say so, and
 model again (not for a message, not to warm up, not for a scheduled job) until they say they are done. It is only ever turned on by the
 person saying it: nothing here watches for a game.
 
-The state is a file, because the intake, the worker and the scheduler are separate processes: while it exists, gaming mode is on. It lists
+The state is a file, because the intake and the worker are separate processes: while it exists, gaming mode is on. It lists
 what was sent meanwhile, so the person is told when they come back and nothing is silently dropped.
 """
 

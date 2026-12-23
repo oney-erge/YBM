@@ -147,7 +147,7 @@ def _backend_ready_url() -> str:
 
 def build_service_specs(
     *, no_telegram: bool = False, no_whatsapp: bool = False, no_worker: bool = False,
-    no_scheduler: bool = False, no_localdeploy: bool = False,
+    no_localdeploy: bool = False,
 ) -> list[ServiceSpec]:
     env = _backend_env()
     specs: list[ServiceSpec] = []
@@ -190,17 +190,6 @@ def build_service_specs(
         specs.append(ServiceSpec(
             name="worker",
             args=[_BASE_PYTHON, "-m", "agent_control.cli", "run-worker"],
-            cwd=_repo_root(), env=env, after="backend", required=True,
-        ))
-        specs.append(ServiceSpec(
-            name="coding_session_watcher",
-            args=[_BASE_PYTHON, "-m", "agent_control.cli", "run-coding-session-watcher"],
-            cwd=_repo_root(), env=env, after="backend", required=True,
-        ))
-    if not no_scheduler:
-        specs.append(ServiceSpec(
-            name="scheduler",
-            args=[_BASE_PYTHON, "-m", "agent_control.cli", "run-scheduler"],
             cwd=_repo_root(), env=env, after="backend", required=True,
         ))
     return specs

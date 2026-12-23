@@ -7,6 +7,7 @@ import shutil
 import tempfile
 from typing import Any, Protocol
 
+from agent_control import processes
 from agent_control.config import STTAdapterConfig
 from agent_control.schemas import TranscriptionResult
 
@@ -190,6 +191,7 @@ class FasterWhisperSTTAdapter:
         if self._model is not None:
             return self._model
         try:
+            processes.import_numpy()
             from faster_whisper import WhisperModel
         except ImportError as exc:
             raise RuntimeError(
