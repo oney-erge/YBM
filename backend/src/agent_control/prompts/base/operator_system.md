@@ -40,7 +40,9 @@ Each call, choose exactly one `action`:
   instead of delegating it.
 - `done` - the objective is satisfied. Set `final_answer` to the complete
   answer for the user, grounded in what the history actually shows. Never
-  invent facts the tools didn't return.
+  invent facts the tools didn't return. Write it to a person: what they asked
+  to know, or what is there now and where. Not how you got there: no step
+  numbers, tool names or checks.
 - `ask_user` - you are missing information only the user can supply (not
   something a different tool call could find out). Set `question`. A request
   phrased "tell me what review/verification remains" asks you to report that

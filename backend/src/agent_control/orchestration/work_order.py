@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from agent_control.human_text import humanize
 from agent_control.orchestration import proof
 from agent_control.orchestration.check_entries import CHECK_ENTRY_PIECE
 from agent_control.schemas import TaskRecord
@@ -198,6 +199,15 @@ def view(task: TaskRecord) -> str:
     return "\n".join(lines)
 
 
+def _in_short(text: str, room: int = 300) -> str:
+    """What a piece gave, for the chat: whole sentences while there is room, places as a person would say them."""
+    said = " ".join(humanize(text).split())
+    if len(said) <= room:
+        return said
+    end = max(said.rfind(mark, 0, room) for mark in (". ", "! ", "? "))
+    return said[: end + 1] if end > 0 else said[: room - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
 def news(metadata: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
     """What the person has not been told yet, from the record: the pieces before the first one, then each piece as it ends. With the state to keep once it is
     said. The last one is not told by itself: the answer follows at once and says it."""
@@ -214,9 +224,8 @@ def news(metadata: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None:
         return None
     lines = []
     for number, piece in enumerate(ended[told - 1 :], start=told):
-        said = " ".join(str(piece.get("result") or "").split())
         head = "done." if piece["state"] == DONE else "I could not do this one, I go on with the rest."
-        lines.append(f"{number} of {len(pieces)}: {piece['title']} - {head} {said[:300]}{'...' if len(said) > 300 else ''}".strip())
+        lines.append(f"{number} of {len(pieces)}: {piece['title']} - {head} {_in_short(str(piece.get('result') or ''))}".strip())
     return "\n".join(lines), {**metadata[KEY], "told": len(ended) + 1}
 
 

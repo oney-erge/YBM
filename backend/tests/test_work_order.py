@@ -499,3 +499,13 @@ def test_what_only_reads_or_works_something_out_is_part_of_the_piece_that_uses_i
         ("Write the table", "Read the receipts. Write the table. Check the sums."), ("Sort the photos", "Sort the photos."),
     ]
     assert drafted(("Make the form", "C:/app/index.html"), ("Add the export", "index.html")) == []  # both are the same file
+
+
+def test_what_a_piece_gave_is_told_in_whole_sentences_and_with_places_a_person_knows(tmp_path) -> None:
+    folder = tmp_path / "receipts"
+    folder.mkdir()
+    said = work_order._in_short(f"The 12 receipts are sorted into three folders in {folder}. " + "Each one has a date, a shop and a total, and all of them were read. " * 6)
+
+    assert str(folder) not in said and "receipts" in said
+    assert len(said) <= 300 and said.endswith("were read.")
+    assert work_order._in_short("word " * 100).endswith("word...")
