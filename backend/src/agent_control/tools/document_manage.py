@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import logging
 from pathlib import Path
 import re
 from typing import Any, BinaryIO
@@ -34,9 +33,6 @@ from agent_control.tools.spec import (
     failed_result,
     same_output_schema,
 )
-
-
-logger = logging.getLogger(__name__)
 
 
 class DocumentManageAdapter:
@@ -374,12 +370,9 @@ def _extract_text(path: Path) -> str:
 
             reader = PdfReader(str(path))
             return "\n\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
-        except Exception:
-            # The fallback decodes a binary PDF as if it were text, which
-            # produces near-garbage for a real PDF - this is a real quality
-            # degradation on the "summarize this PDF" path, not routine noise.
-            logger.warning("pypdf extraction failed for %s; falling back to raw bytes decode", path, exc_info=True)
-            return path.read_bytes().decode("utf-8", errors="ignore")
+        except Exception as exc:
+            # A damaged file, or one with a password. Its bytes read as text are noise that a model finds meaning in.
+            raise ValueError(f"{path.name} could not be read as a PDF: {str(exc) or type(exc).__name__}") from exc
     return path.read_text(encoding="utf-8", errors="ignore")
 
 
@@ -678,8 +671,6 @@ def _terminal_output(operation: str, output: dict[str, Any]) -> dict[str, Any]:
         "is_final": True,
         "exit_code": 0,
     }
-
-
 
 
 def _verify_document_manage(request: ToolCallRequest, result: ToolCallResult) -> ToolVerification | None:

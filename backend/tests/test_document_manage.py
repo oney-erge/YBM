@@ -9,7 +9,7 @@ from agent_control.config import AppSettings, CapabilityPolicy
 from agent_control.schemas import ArtifactType, Capability, RiskLevel, ToolCallRequest
 from agent_control.tools.document_manage import DocumentManageAdapter, _verify_document_manage
 from agent_control.tools.registry import build_tool_registry
-from helpers import make_repos
+from helpers import make_repos, text_pdf
 
 
 def test_registry_exposes_document_manage_when_filesystem_write_is_enabled(tmp_path) -> None:
@@ -52,7 +52,7 @@ async def test_document_manage_summarizes_pdf_text_and_records_artifact(tmp_path
     repos, _audit = make_repos(tmp_path)
     task = repos.tasks.create("summarize pdf")
     pdf = tmp_path / "notes.pdf"
-    pdf.write_text("Ferrets are curious animals. They sleep often. This document is about care.", encoding="utf-8")
+    pdf.write_bytes(text_pdf("Ferrets are curious animals. They sleep often. This document is about care."))
     adapter = DocumentManageAdapter(repos.artifacts, allowed_roots=[str(tmp_path)])
 
     result = await adapter.execute(
@@ -69,6 +69,35 @@ async def test_document_manage_summarizes_pdf_text_and_records_artifact(tmp_path
     assert "Ferrets are curious animals" in result.output["summary"]
     assert result.output["artifact_ids"] == [artifacts[0].id]
     assert artifacts[0].type == ArtifactType.TEXT_LOG
+
+def _locked_pdf() -> bytes:
+    from io import BytesIO
+    from pypdf import PdfWriter
+
+    writer, out = PdfWriter(), BytesIO()
+    writer.add_blank_page(width=200, height=200)
+    writer.encrypt("a password", algorithm="RC4-128")
+    writer.write(out)
+    return out.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["extract_text", "summarize_pdf"])
+@pytest.mark.parametrize("content", [b"%PDF-1.4\n\x00\x9f\xe2 half a file", _locked_pdf()], ids=["damaged", "locked"])
+async def test_a_pdf_that_cannot_be_read_is_said_to_be_so(tmp_path, operation, content) -> None:
+    """Its bytes came back as the text of the document, and the call was a success."""
+    repos, _audit = make_repos(tmp_path)
+    pdf = tmp_path / "lease.pdf"
+    pdf.write_bytes(content)
+
+    result = await DocumentManageAdapter(repos.artifacts, allowed_roots=[str(tmp_path)]).execute(ToolCallRequest(
+        task_id=repos.tasks.create("read the lease").id, tool_name="document.manage", capability=Capability.FILESYSTEM_WRITE,
+        input={"operation": operation, "path": str(pdf)},
+    ))
+
+    assert result.status.value == "failed"
+    assert "lease.pdf could not be read as a PDF" in result.error_message
+
 
 @pytest.mark.asyncio
 async def test_document_manage_creates_and_updates_powerpoint_artifacts(tmp_path) -> None:

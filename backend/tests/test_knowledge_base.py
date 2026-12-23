@@ -12,6 +12,7 @@ from agent_control.knowledge_base import list_sources, search
 from agent_control.schemas import ToolCallRequest, ToolResultStatus
 from agent_control.tools.registry import build_tool_registry
 from agent_control.tools.knowledge_base import KnowledgeBaseAdapter
+from helpers import text_pdf
 
 
 def _request(operation: str, **payload) -> ToolCallRequest:
@@ -97,26 +98,7 @@ def test_search_splits_long_documents_into_chunks(tmp_path) -> None:
 
 
 def test_search_extracts_pdf_content(tmp_path) -> None:
-    stream = "BT /F1 12 Tf 72 720 Td (invoice total 250 dollars) Tj ET"
-    objects = [
-        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
-        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
-        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-        "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n",
-        "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
-        f"5 0 obj << /Length {len(stream.encode('latin-1'))} >> stream\n{stream}\nendstream endobj\n",
-    ]
-    output = bytearray(b"%PDF-1.4\n")
-    offsets = [0]
-    for obj in objects:
-        offsets.append(len(output))
-        output.extend(obj.encode("latin-1"))
-    xref_at = len(output)
-    output.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("latin-1"))
-    for offset in offsets[1:]:
-        output.extend(f"{offset:010d} 00000 n \n".encode("latin-1"))
-    output.extend(f"trailer << /Root 1 0 R /Size {len(objects) + 1} >>\nstartxref\n{xref_at}\n%%EOF\n".encode("latin-1"))
-    (tmp_path / "invoice.pdf").write_bytes(output)
+    (tmp_path / "invoice.pdf").write_bytes(text_pdf("invoice total 250 dollars"))
     config = KnowledgeBaseAdapterConfig(root_dir=str(tmp_path))
 
     results = search(config, "invoice total dollars")
