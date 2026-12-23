@@ -262,7 +262,9 @@ no longer hold when `allow_commands` lets a program run commands anyway. (9) Thr
 code can check before done: a command the request gives was run, a table has the columns and the place that were asked for, a program was left where it can be found. (10) The files a piece made are
 named to the next one, and a file that was asked for is shown to the Auditor first. **What it replaces and deletes.** `planner.py`; the sub-loop of split requests in the worker; the offer to
 hand over to Claude Code with its question, buttons, metadata and budget; `ladder.exhausted`; the replacement of the model's own manifest and the move and offer checks in `call_rewrites.py`
-(19 lines fewer). `delegate` stays as a tool the model may call. **Measured.** Unit tests (`test_work_order.py`, `test_keeps_going.py`, `test_proof.py`). Live comparison: @@LIVE@@
+(19 lines fewer). `delegate` stays as a tool the model may call. **Measured.** Unit tests (`test_work_order.py`, `test_keeps_going.py`, `test_proof.py`). First live runs of the delivery suite with Qwen3.5 9B, one try for each job: the engine before
+this work delivered 5 of the 25 development jobs; this one delivered 9 of the 13 jobs of its first long run. The other 12 jobs have not been run on it, and nothing has been measured
+with a model since the review fixes that followed, so the comparison is not finished.
 
 ### E3.3. One question to each of many (2026-12-22)
 
@@ -277,7 +279,8 @@ no approval. The ladder points to it once, when a third file of one folder or pa
 success between counts as stuck (`retry.py`; 130 steps of write, fail, write, fail); `launch_static` says when a program lies in the folder that it does not run (launched sixteen
 times); a JSON answer comes with its status and with its lists counted by code (26 said for 27), and without white space. **What it replaces and deletes.** Nothing. It is the one
 model call inside a hand, and bounded: one question, one file, rows of the columns asked for (PLAN.md section 4.2). **Measured.** Unit tests (`test_ask_each.py`). Live:
-@@EACH@@
+in the first long run of the delivery suite, one try for each job, the receipts, the member pages and the prices were delivered; the letters and the five shops were not. Not measured
+since the review fixes that followed.
 
 ### E3.4. One format for each call, one folder for a task, and results that say what they show (2026-12-22)
 
@@ -296,7 +299,7 @@ points to the front page of its site. (4) The model says what each piece leaves 
 uses them. (5) A step that does not fit in the history is one line with what it gave, instead of being dropped. **What it replaces and deletes.** The lists of required fields per operation
 written by hand in `contracts.py`, and the separate scratch folders of the code runner and the documents. **Measured.** Unit tests (`test_call_schema.py`, `test_work_order.py`, `test_ask_each.py`, `test_code_interpreter.py`).
 With Qwen3.5 9B, the 24 requests of the delivery suite: none is cut into reading and writing any more (a third were). The grammar has 181,000 characters; Ollama accepts it and a
-call takes 3 to 4 seconds. The delivery suite: @@E34@@
+call takes 3 to 4 seconds. The delivery suite: see E3.2; the full 25 jobs have not been run on this version.
 
 ### S1. What a third review broke (2026-12-22)
 
