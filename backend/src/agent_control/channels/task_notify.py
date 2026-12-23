@@ -18,7 +18,7 @@ from agent_control.human_text import clip_exact, describe_action, humanize, outs
 from agent_control.orchestration.autonomy import is_code_work
 from agent_control.error_text import explain_for_user, explain_tool_input_error, readable_reason
 from agent_control.text import trim_text as _trim
-from agent_control.schemas import TaskRecord, TaskStatus, utc_now
+from agent_control.schemas import ChannelType, TaskRecord, TaskStatus, utc_now
 from agent_control.storage.redaction import redact_text
 from agent_control.tools.mcp_client import mcp_output_text
 
@@ -43,7 +43,9 @@ def _format_task_message(task: TaskRecord) -> str:
     if task.status == TaskStatus.AWAITING_APPROVAL:
         preview = str(task.metadata.get("pending_approval_preview") or "").strip()
         actions = _pending_actions(task)
-        lines = ["I need your OK before I go on:" if actions else "I need approval before I can continue:"]
+        asked = task.metadata.get("asked_by") == ChannelType.MCP.value
+        lines = [f"Another agent on your computer asked me: {_trim(task.objective, 300)}\n"] if asked else []
+        lines.append("I need your OK before I go on:" if actions else "I need approval before I can continue:")
         if actions:
             lines.extend(f"- {action}" for action in actions)
         elif preview:
@@ -51,7 +53,9 @@ def _format_task_message(task: TaskRecord) -> str:
         else:
             lines.append("(no preview available for this step)")
         lines = [clip_exact("\n".join(lines), 3600), ""]
-        if actions:
+        if asked:
+            lines.append("Tap Approve or Reject.")  # a typed answer belongs to a conversation, and this task has none here
+        elif actions:
             lines.append("Tap Approve, or reply 'approve', to go ahead. Say 'cancel' to stop.")
         else:
             lines.append("Reply 'approve' here to continue, or say 'cancel'.")

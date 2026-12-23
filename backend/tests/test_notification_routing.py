@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from agent_control import cli
+from agent_control.channels.task_notify import format_task_message
 from agent_control.cli import RoutingNotificationSink
 from agent_control.config import AppSettings
 from agent_control.schemas import AuditEventType, ChannelType, TaskRecord, TaskStatus
@@ -108,3 +109,37 @@ async def test_an_unconfigured_channel_is_a_silent_no_op_not_audited(monkeypatch
     await router.notify(task)
 
     assert audit.repository.list_by_type(AuditEventType.ERROR) == []
+
+
+@pytest.mark.asyncio
+async def test_what_another_agent_wants_is_asked_on_the_owners_phone_and_its_answers_are_not(monkeypatch, tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    repos.tasks.create("an older question", metadata={"source_channel": "telegram", "source_chat_id": "7"})
+    repos.tasks.create("a newer one from the console", metadata={"source_channel": "web", "source_chat_id": "web"})
+    phone = FakeSink()
+    monkeypatch.setattr(cli, "_telegram_notifier", lambda *a, **k: phone)
+    router = RoutingNotificationSink(AppSettings(_env_file=None), audit, owners_chat=repos.tasks.owners_chat)
+    task = TaskRecord(objective="clean my downloads", status=TaskStatus.AWAITING_APPROVAL, metadata={"source_channel": "mcp"})
+
+    await router.notify(task)
+    await router.notify(task.model_copy(update={"status": TaskStatus.COMPLETED}))
+
+    assert [sent.metadata["source_chat_id"] for sent in phone.notified] == ["7"]
+    text = format_task_message(phone.notified[0])
+    assert text.startswith("Another agent on your computer asked me: clean my downloads") and "Tap Approve or Reject" in text and "reply" not in text.lower()
+
+
+@pytest.mark.asyncio
+async def test_the_morning_line_finds_the_phone_when_the_last_task_came_from_somewhere_else(monkeypatch, tmp_path) -> None:
+    repos, audit = make_repos(tmp_path)
+    repos.tasks.create("from the phone", metadata={"source_channel": "telegram", "source_chat_id": "7"})
+    repos.tasks.create("from another agent", metadata={"source_channel": "mcp"})
+    said = []
+
+    class Phone:
+        async def say(self, routing, text) -> None:
+            said.append((routing["source_chat_id"], text))
+
+    monkeypatch.setattr(cli, "_telegram_notifier", lambda *a, **k: Phone())
+    await cli._morning_say(AppSettings(_env_file=None), repos, audit, "All well.")
+    assert said == [("7", "All well.")]
