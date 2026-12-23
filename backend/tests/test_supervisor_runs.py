@@ -17,6 +17,8 @@ from agent_control import cli, places, processes, supervisor
 from agent_control.supervisor import ServiceSpec
 
 LASTS = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"]
+# Not `http.server`'s own server: it looks up the name of the address before it listens, which can take longer on macOS than a test waits.
+ANSWERS = "import sys, socketserver, http.server as h; socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), h.SimpleHTTPRequestHandler).serve_forever()"
 
 
 @pytest.fixture
@@ -92,8 +94,7 @@ def test_in_a_container_a_required_service_that_cannot_be_kept_up_ends_the_rest(
 
 def test_a_service_waits_for_the_one_it_needs(stack, tmp_path):
     gate = tmp_path / "gate"
-    answers = f"import sys, time, pathlib, http.server as h\nwhile not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.05)\n" \
-              "s = h.HTTPServer(('127.0.0.1', int(sys.argv[1])), h.SimpleHTTPRequestHandler); s.serve_forever()"
+    answers = f"import time, pathlib\nwhile not pathlib.Path({str(gate)!r}).exists(): time.sleep(0.05)\n{ANSWERS}"
     port = _free_port()
     stack(ServiceSpec("backend", [sys.executable, "-c", answers, str(port)], ready_url=f"http://127.0.0.1:{port}/", cwd=tmp_path),
           ServiceSpec("worker", LASTS, after="backend"))
@@ -107,7 +108,7 @@ def test_a_service_waits_for_the_one_it_needs(stack, tmp_path):
 
 def test_what_already_answers_is_used_and_never_ended(stack, tmp_path):
     port = _free_port()
-    other = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"], cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    other = subprocess.Popen([sys.executable, "-c", ANSWERS, str(port)], cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         _until(lambda: supervisor._answers(f"http://127.0.0.1:{port}/"))
         codes = stack(ServiceSpec("localdeploy", LASTS, ready_url=f"http://127.0.0.1:{port}/", required=False))
