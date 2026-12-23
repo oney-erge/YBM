@@ -65,6 +65,25 @@ def test_minimal_may_not_do_what_only_design_may(change, expected):
     assert problems and expected in " ".join(problems), problems
 
 
+@pytest.mark.parametrize(
+    ("path", "added", "removed"),
+    [
+        ("tools/local_workspace.py", '            operations=("prepare", "launch"),', '            operations=("prepare", "launch", "preview"),'),
+        ("tools/contracts.py", '    made_from: Literal["output", "files"]', '    made_from: Literal["output", "template", "files"]'),
+        ("tools/plan_manage.py", "    ToolDefinition(  # moved", "    ToolDefinition("),
+        ("config.py", "    scope_more: bool = True", "    scope_more: bool = False"),
+    ],
+)
+def test_what_was_there_before_is_not_new(path, added, removed):
+    assert rule.check([rule.Change(P + path, "M", [added], [removed])], _body(minimal=True), GOOD, GOOD) == []
+    assert rule.check([rule.Change(P + path, "M", [removed], [])], _body(minimal=True), GOOD, GOOD) != []
+
+
+def test_a_new_operation_beside_the_old_ones_is_new():
+    change = rule.Change(P + "tools/plan_manage.py", "M", ["        operations=('create', 'show'),"], ["        operations=('create',),"])
+    assert "a new tool or tool operation" in " ".join(rule.check([change], _body(minimal=True), GOOD, GOOD))
+
+
 def test_a_pattern_outside_the_homes_that_read_wording_is_not_wording():
     change = rule.Change(P + "storage/redaction.py", "M", ["_KEY = re.compile(r'sk-[a-z]+')"])
     assert rule.check([change], _body(minimal=True), GOOD, GOOD) == []
