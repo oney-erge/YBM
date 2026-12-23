@@ -41,6 +41,7 @@ def test_undetectable_hardware_says_so_rather_than_guessing(monkeypatch) -> None
 def test_no_gpu_is_reported_as_slow_not_as_impossible(monkeypatch) -> None:
     monkeypatch.setattr(hw, "in_container", lambda: False)
     monkeypatch.setattr(hw, "_nvidia_gpu", lambda: None)
+    monkeypatch.setattr(hw, "_apple_gpu", lambda ram_gb: None)  # the Mac that runs this test has one
     monkeypatch.setattr(hw, "_system_ram_gb", lambda: 32.0)
     probe = hw.probe()
     assert probe.detected is True
