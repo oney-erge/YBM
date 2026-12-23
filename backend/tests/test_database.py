@@ -14,9 +14,14 @@ from __future__ import annotations
 import sqlite3
 from datetime import timedelta
 
-from agent_control.schemas import Capability, utc_now
+import pytest
+
+from agent_control.orchestration.signals import sweep_expired_approvals
+from agent_control.orchestration.worker import TaskWorker
+from agent_control.schemas import Capability, TaskStatus, utc_now
 from agent_control.storage import Repositories
 from agent_control.storage.database import Database, _CURRENT_DEFAULT_PATH, _LEGACY_DEFAULT_PATH
+from helpers import make_repos
 
 
 def test_migrates_legacy_database_file_to_new_default_location(tmp_path, monkeypatch) -> None:
@@ -152,3 +157,47 @@ def test_legacy_plan_tables_are_dropped_when_empty_and_kept_when_they_hold_rows(
         names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert "plans" not in names and "plan_steps" not in names  # empty: dropped
         assert "subtasks" in names and connection.execute("SELECT note FROM subtasks").fetchone() == ("kept",)  # one row: left alone
+
+
+GROWING_TABLES = ("tasks", "approvals", "approval_grants", "task_signals", "tool_invocations", "artifacts", "llm_calls", "audit_events")
+
+
+def _whole_table_reads(repositories: Repositories, statements: list[str]) -> list[str]:
+    """The statements that go through a whole table that grows with every task, with SQLite's own plan for each."""
+    found = []
+    with repositories.tasks.database.connect() as connection:
+        for statement in statements:
+            if statement.lstrip().split(None, 1)[0].upper() not in {"SELECT", "UPDATE", "DELETE"}:
+                continue
+            plan = [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}")]
+            if any(step.startswith(f"SCAN {table}") for step in plan for table in GROWING_TABLES):
+                found.append(f"{' '.join(statement.split())[:160]} -> {plan}")
+    return found
+
+
+@pytest.mark.asyncio
+async def test_no_poll_and_no_read_by_task_goes_through_a_whole_table(tmp_path, monkeypatch) -> None:
+    """The worker asks what there is to do once a second, forever. Each of these reads went through every task ever made: an idle worker used a fifth of a
+    processor core with 1,866 tasks, and a receipt read 56,000 audit rows. This holds every statement to it, a new one too."""
+    repositories, audit = make_repos(tmp_path)
+    task = repositories.tasks.create("o")
+    repositories.tasks.update_status(task.id, TaskStatus.COMPLETED)
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr("agent_control.storage.database.sqlite3.connect", traced)
+    assert await TaskWorker(repositories, audit).process_next() is None
+    sweep_expired_approvals(repositories)
+    polled = len(statements)
+    for repository in (repositories.approvals, repositories.approval_grants, repositories.task_signals, repositories.tool_invocations,
+                       repositories.artifacts, repositories.llm_calls, repositories.audit):
+        repository.list_for_task(task.id)
+    monkeypatch.undo()
+
+    assert polled >= 4 and len(statements) >= polled + 7
+    assert _whole_table_reads(repositories, statements) == []
