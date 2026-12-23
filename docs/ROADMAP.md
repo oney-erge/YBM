@@ -118,9 +118,8 @@ Git history and [archive/](archive/), not here.
 - **Redaction is pattern-based.** Known secret fields, configured secret values, and provider-token
   shapes are redacted. A novel high-entropy secret with no recognizable name or prefix may pass through.
   Entropy scanning is off because it would also hide hashes, UUIDs, and generated identifiers.
-- **The MCP server intake has no gate or audit trail of its own.** Any MCP client set up to start the stdio server can create tasks
-  with the configured capabilities and answer an open question, including the one asked after an interrupted write. Only a program on
-  this machine can start a stdio server; a default-off switch would have broken existing setups, so none was added (see DESIGN.md D8).
+- **Another agent can give YBM work without a login.** Any MCP client that is set up to start `ybm-mcp` on this machine can create tasks with the configured
+  capabilities. It cannot approve anything, and it can answer only the questions of its own tasks.
 - **YBM is single-operator software.** It is not a hardened multi-tenant or Internet-facing control
   plane. Keep the backend and preview servers on loopback and use an admin token when the bind host is
   broader.
@@ -147,13 +146,13 @@ Git history and [archive/](archive/), not here.
 ### Product limitations
 
 - Desktop observation/control and computer-use actions are Windows-only.
-- Desktop clicks miss: the list of Windows elements does not load, and Qwen3.5 answers on a scale of 0 to 1000 that is used as pixels.
-  Measured on 2026-12-22: 0 of 18 land, and 18 of 18 when the prompt states the scale and the code converts it ([PLAN.md](PLAN.md#3-what-i-measured-on-1222), step E1).
-- A desktop goal keeps no record of its own earlier steps, so it can repeat one, or say that it is done when it is not (E1).
-- A task ends at 12 steps or 10 minutes, whichever comes first; only jobs (research, survey, investigation, watch) run longer (E3).
-- YBM can write files, show a static page and run one Python script for a minute. It has no shell, no way to edit a part of a file and no program that keeps running
-  while it is tested, so an app beyond that needs a coding agent today (E4).
-- One task that waits for an approval holds every background job until it is answered or expires (E3).
+- Desktop goals are finished about half the time on the 9B: 8 of 15 drawn ones on 22 December 2026, and 4 times it said "done" when it was not
+  ([PLAN.md](PLAN.md#the-9b-inside-ybm-1222-afternoon)). Goals in real windows have not been counted.
+- With the settings as they ship, a task ends after 12 steps or 10 minutes. `operator.check_ins` gives a task that is getting somewhere another 12 steps, up to
+  the number set there. Research, surveys, investigations and monitors are not held by either limit.
+- Building a program (edit a part of a file, run a command, start a server and look at it) needs `adapters.code_interpreter.allow_commands`, which is off. The one
+  build tried on the 9B with it was not delivered.
+- The picture of the screen in Telegram, the live page and tapping from the phone are off until they are switched on, and none has been used from a real phone.
 - A receipt's "left the machine" line covers the browser and HTTP tools (`operation_egress`). Web search, MCP servers, coding agents,
   dependency installs and calls to a cloud model reach the network without appearing in it.
 - A bare "no" to an open yes/no question cancels the task, unless "no" is one of the offered answers or declines a pending offer.
