@@ -14,11 +14,54 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
+import sqlite3
+from typing import Any
 import zipfile
 
 from agent_control.config import load_settings
 from agent_control.file_permissions import restrict_to_owner
 from agent_control.storage.database import Database
+
+COUNTED_TABLES = ("tasks", "memory_facts", "episodes", "projects", "project_notes", "goals", "messages")
+
+
+def restore_check(archive: Path, scratch: Path = Path(".agent_control") / "restore-check") -> dict[str, Any]:
+    """Open a backup the way a restore would and count what it holds. The scratch folder is made and removed here; nothing of the live data is touched."""
+    result: dict[str, Any] = {"archive": archive.name, "ok": False, "counts": {}, "problem": ""}
+    if scratch.exists():
+        shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            bad = bundle.testzip()
+            if bad:
+                result["problem"] = f"the archive is damaged at {bad}"
+                return result
+            names = bundle.namelist()
+            database = next((n for n in names if n.endswith(".db")), None)
+            if database is None:
+                result["problem"] = "the archive holds no database"
+                return result
+            bundle.extract(database, scratch)
+        connection = sqlite3.connect(f"file:{(scratch / database).as_posix()}?mode=ro", uri=True)
+        try:
+            if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                result["problem"] = "the database in the backup fails its integrity check"
+                return result
+            existing = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            for table in COUNTED_TABLES:
+                if table in existing:
+                    result["counts"][table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # noqa: S608 - a fixed list of table names
+        finally:
+            connection.close()
+        result["ok"] = True
+        return result
+    except (OSError, zipfile.BadZipFile, sqlite3.Error) as exc:
+        result["problem"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return result
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def run_backup(out_dir: str | None = None) -> int:
@@ -49,13 +92,32 @@ def run_backup(out_dir: str | None = None) -> int:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     archive_path = destination_dir / f"ybm-backup-{timestamp}.zip"
 
-    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for label, path in included:
-            archive.write(path, arcname=path.name)
-    # The archive concentrates every secret this install has (.env, the
-    # vault, its salt) into one file - it deserves at least the protection
-    # S5 already gives each of those individually, not the process umask.
-    restrict_to_owner(archive_path)
+    # Made under other names first: nothing that is half written, or that failed its check, is ever called a backup.
+    snapshot = destination_dir / f".{timestamp}.db.partial"
+    unchecked = destination_dir / f".{timestamp}.zip.partial"
+    try:
+        with zipfile.ZipFile(unchecked, "w", zipfile.ZIP_DEFLATED) as archive:
+            for label, path in included:
+                if label == "database":
+                    database.snapshot(snapshot)
+                    restrict_to_owner(snapshot)
+                archive.write(snapshot if label == "database" else path, arcname=path.name)
+        # The archive concentrates every secret this install has (.env, the
+        # vault, its salt) into one file - it deserves at least the protection
+        # S5 already gives each of those individually, not the process umask.
+        restrict_to_owner(unchecked)
+        if any(label == "database" for label, _path in included):
+            check = restore_check(unchecked)
+            if not check["ok"]:
+                print(f"No backup was written: {check['problem']}. Earlier backups are unchanged.")
+                return 1
+        unchecked.replace(archive_path)
+    except sqlite3.Error as exc:
+        print(f"No backup was written: the database could not be read ({exc}). Earlier backups are unchanged.")
+        return 1
+    finally:
+        snapshot.unlink(missing_ok=True)
+        unchecked.unlink(missing_ok=True)
 
     print(f"Backup written to {archive_path} ({archive_path.stat().st_size} bytes)")
     for label, path in included:
