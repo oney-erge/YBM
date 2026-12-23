@@ -619,14 +619,15 @@ def run_setup(*, telegram_token: str | None = None, quiet: bool = False) -> int:
     # Pick the model from what is already here instead of leaving the choice to
     # a wizard that asks about things the machine can answer. Free and
     # read-only: it never calls a paid API (llm/autodetect.py).
-    from agent_control.llm.autodetect import auto_configure_llm
+    from agent_control.llm.autodetect import auto_configure_llm, found_keys, has_usable_default
 
     detected = auto_configure_llm(config_manager)
     if detected is not None:
         print(f"model: using {detected.label}")
-    elif not quiet:
-        print("model: none found yet - choose one in the console, or set a provider API key "
-              "(for example OPENAI_API_KEY) in .env and run setup again.")
+    elif not quiet and not has_usable_default(config_manager.read_config()):
+        keys = [spec.api_key_env for spec in found_keys()]
+        print("model: none found yet. The console can download one that runs on this computer."
+              + (f" {keys[0]} is set on this computer; YBM uses it only if you choose it in the console." if keys else ""))
 
     settings = load_settings()
     database = Database(settings.storage.database_url)

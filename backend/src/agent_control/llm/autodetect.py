@@ -6,17 +6,21 @@ silent fallback. Everyone else started with a console that said "no model
 configured" and a wizard asking questions the machine could already answer.
 
 Detection is deliberately free and read-only: it looks at environment
-variables and probes a local port, and it never calls a paid API. The order is
-chosen so that nothing is spent unless the person has already provided a key,
-and so that a local, private model beats a cloud one when both exist:
+variables and probes a local port, and it never calls a paid API. A local,
+private model beats a cloud one when both exist, and nothing goes to a cloud
+model that the person did not choose for YBM:
 
 1. ``YBM_LOCALDEPLOY_ROOT`` is set - the person runs their own LocalDeploy.
 2. A local Ollama server is running with at least one model pulled.
-3. A provider API key is present in the environment or ``.env``.
+3. A provider API key is in YBM's own ``.env``, where only the person puts it.
 4. Nothing found - the caller leaves the model unset and says so honestly.
 
-The result is shown to the user (the launcher prints one line and the console
-names the model), so "it picked my OpenAI key" is never a surprise.
+A key in the environment that another program set is not a choice for YBM: the
+person's messages and files would go to a provider nobody named here.
+``found_keys`` says which ones there are, so that they can be offered.
+
+The result is shown to the user: the launcher prints one line and the console
+names the model.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from agent_control.config_sync import ConfigManager, read_env_value
+from agent_control.config_sync import ConfigManager, read_env_file, read_env_value
 from agent_control.llm import catalog, ollama
 
 #: The profile name the console's provider picker and ``ybm onboard`` also
@@ -67,18 +71,30 @@ def _cloud_profile(spec: catalog.ProviderSpec) -> dict[str, Any]:
     }
 
 
+def _specs_with_a_key(read: Callable[[str], str | None]) -> list[catalog.ProviderSpec]:
+    specs = (catalog.get(key) for key in CLOUD_PROVIDER_ORDER)
+    return [spec for spec in specs if spec is not None and spec.api_key_env and read(spec.api_key_env)]
+
+
+def found_keys(read_env: Callable[[str], str | None] | None = None) -> list[catalog.ProviderSpec]:
+    """The cloud providers this computer has a key for, wherever it is set. To offer, not to use."""
+    return _specs_with_a_key(read_env or read_env_value)
+
+
 def detect_model(
     *,
     read_env: Callable[[str], str | None] | None = None,
+    read_own: Callable[[str], str | None] | None = None,
     look: Callable[[], ollama.Found] | None = None,
 ) -> DetectedModel | None:
     """Return the best model already available here, or None.
 
-    ``read_env`` and ``look`` default to the real environment and a real look
-    for Ollama on this computer; they are looked up when called (not
-    bound as defaults) so a test can substitute either one.
+    ``read_env``, ``read_own`` (YBM's own ``.env``) and ``look`` default to the real
+    ones; they are looked up when called (not bound as defaults) so a test can
+    substitute each.
     """
     read_env = read_env or read_env_value
+    read_own = read_own or read_env_file().get
     look = look or ollama.look
     if read_env("YBM_LOCALDEPLOY_ROOT"):
         return DetectedModel(
@@ -98,22 +114,20 @@ def detect_model(
             label=f"{chosen} on your local Ollama server (free, private)",
         )
 
-    for key in CLOUD_PROVIDER_ORDER:
-        spec = catalog.get(key)
-        if spec is None or not spec.api_key_env:
-            continue
-        if read_env(spec.api_key_env):
-            return DetectedModel(
-                source="api_key",
-                profile_name=PROFILE_NAME,
-                profile=_cloud_profile(spec),
-                label=f"{spec.label} ({spec.default_model}), using {spec.api_key_env} from your environment",
-                env_var=spec.api_key_env,
-            )
-    return None
+    chosen_keys = _specs_with_a_key(read_own)
+    if not chosen_keys:
+        return None
+    spec = chosen_keys[0]
+    return DetectedModel(
+        source="api_key",
+        profile_name=PROFILE_NAME,
+        profile=_cloud_profile(spec),
+        label=f"{spec.label} ({spec.default_model}), using {spec.api_key_env} from YBM's .env",
+        env_var=spec.api_key_env,
+    )
 
 
-def _has_usable_default(config: dict[str, Any]) -> bool:
+def has_usable_default(config: dict[str, Any]) -> bool:
     llm = config.get("llm") or {}
     default = llm.get("default_profile")
     return bool(default) and default in (llm.get("profiles") or {})
@@ -123,6 +137,7 @@ def auto_configure_llm(
     manager: ConfigManager | None = None,
     *,
     read_env: Callable[[str], str | None] | None = None,
+    read_own: Callable[[str], str | None] | None = None,
     look: Callable[[], ollama.Found] | None = None,
 ) -> DetectedModel | None:
     """Write the detected model into config.yaml when none is configured.
@@ -133,10 +148,10 @@ def auto_configure_llm(
     """
     manager = manager or ConfigManager()
     config = manager.read_config()
-    if _has_usable_default(config):
+    if has_usable_default(config):
         return None
 
-    detected = detect_model(read_env=read_env, look=look)
+    detected = detect_model(read_env=read_env, read_own=read_own or read_env_file(manager.env_path).get, look=look)
     if detected is None:
         return None
 

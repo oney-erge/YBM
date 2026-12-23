@@ -155,9 +155,9 @@ Existing config, tokens, task history, and other local state are retained.
 ## First-run configuration
 
 First run picks a model for you from what is already on the machine (your own LocalDeploy, a
-running Ollama, or a provider API key in your environment or `.env`), without asking and without
-calling a paid API, and says which one it chose. The browser wizard is shown only when none of those
-exist. It lets you:
+running Ollama, or a provider API key that you put into YBM's own `.env`), without asking and without
+calling a paid API, and says which one it chose. A key that another program set on this computer is offered
+in the wizard and not used by itself. The browser wizard is shown only when none of those exist. It lets you:
 
 1. Download a model that fits this computer and use it. This goes through [Ollama](https://ollama.com/download), which you
    install yourself; the wizard notices when it is there, shows the download's progress, and can stop it.

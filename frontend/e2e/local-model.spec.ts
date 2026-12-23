@@ -14,8 +14,13 @@ const OFFERED = [
     fit: { status: "fits", reason: "Needs about 4 GB of graphics memory; you have 4 GB." } },
 ]
 
+const PROVIDERS = [["anthropic", "Anthropic"], ["openai", "OpenAI"]].map(([key, label]) => ({
+  key, label, kind: "openai_compatible", base_url: "https://example.test/v1", api_key_env: `${key.toUpperCase()}_API_KEY`, default_model: "m",
+  needs_key: true, local: false, lists_models: true, keys_url: null, notes: "", example_models: [],
+}))
+
 async function mockFirstRun(page: Page) {
-  const state = { ollama: false, installed: [] as string[], download: null as Json | null, using: "", asked: [] as string[] }
+  const state = { ollama: false, installed: [] as string[], download: null as Json | null, using: "", asked: [] as string[], keys: [] as Json[] }
   await page.route("**/admin/api/**", async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname.replace(/^\/admin/, "")
@@ -35,7 +40,7 @@ async function mockFirstRun(page: Page) {
           local_models: OFFERED.map((model) => ({
             ...model, installed: state.installed.includes(model.tag), recommended: model.tag === "qwen3.5:4b",
           })),
-          in_container: false, localdeploy_root_present: false, openai_key_present: false, telegram_token_present: false,
+          in_container: false, localdeploy_root_present: false, found_keys: state.keys, telegram_token_present: false,
           current_llm_profile: "onboard", llm_configured: Boolean(state.using), telegram_enabled: false,
         },
       })
@@ -51,7 +56,7 @@ async function mockFirstRun(page: Page) {
       return route.fulfill({ json: { download: state.download } })
     }
     if (path === "/api/channels") return route.fulfill({ json: { channels: [] } })
-    if (path === "/api/llm/providers" || path === "/api/setup/llm/providers") return route.fulfill({ json: { providers: [] } })
+    if (path === "/api/llm/providers" || path === "/api/setup/llm/providers") return route.fulfill({ json: { providers: PROVIDERS } })
     return route.fulfill({ status: 404, json: { detail: `No mock for ${path}` } })
   })
   return state
@@ -99,4 +104,20 @@ test("a download can be stopped, and a failed one says why", async ({ page }) =>
   state.download = { ...state.download, state: "failed", error: "no space left on device" }
   await expect(page.getByRole("alert")).toContainText("no space left on device")
   await expect(page.getByRole("button", { name: /Qwen3.5 9B/ })).toBeEnabled()
+})
+
+test("a key that is only found on the computer is offered, and says where messages would go", async ({ page }) => {
+  const state = await mockFirstRun(page)
+  state.keys = [{ provider: "openai", label: "OpenAI", env: "OPENAI_API_KEY" }]
+  await page.goto("./")
+
+  // Nothing is chosen for the person: the local models still come first.
+  await expect(page.getByRole("link", { name: "Get Ollama" })).toBeVisible()
+  await page.getByText("Or use another model server, or an API key").click()
+  await expect(page.getByLabel("Provider")).toHaveValue("openai")
+  await expect(page.getByText(/OPENAI_API_KEY is set on this computer. YBM does not use it unless you choose it here/)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Check" })).toBeEnabled()
+
+  await page.getByLabel("Provider").selectOption("anthropic")
+  await expect(page.getByRole("button", { name: "Check" })).toBeDisabled()
 })
