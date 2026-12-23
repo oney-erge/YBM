@@ -61,6 +61,8 @@ jobs:
   # launcher that failed on every default start (and one that reported success
   # as failure) both passed the syntax job above, so run each one for real:
   # fresh checkout, default action, exit code, health check, stop.
+  # A pull request on top of another one leaves macOS out, here and in the backend tests: GitHub has few of these computers, and a series of ten
+  # asked for twenty of them. Before it can merge it is brought up to date with main and then runs on all three.
   launcher-smoke:
     name: Launcher smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -68,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -110,7 +112,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     defaults:
       run:
         working-directory: backend
@@ -149,7 +151,7 @@ jobs:
           working-directory: backend
           cache-suffix: backend-quality
       - run: uv sync --frozen --extra test --extra dev
-      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff check . ../scripts
       # An advisory without a fixed release is passed over here only when the code it is about is never run, and the reason is written down. The nightly audit
       # (security-audit.yml) does not pass over it, so its issue stays open until a fixed release is out and the line is removed.
       #   GHSA-rr9w-vmjp-9cg9 (pillow 13.0.0 and earlier): a crash in ImageMath. Nothing here uses ImageMath, and ruff refuses an import of it (backend/pyproject.toml).
