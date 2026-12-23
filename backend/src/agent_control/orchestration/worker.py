@@ -765,6 +765,8 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         step_id = new_id("step")
         replay_plan = latest.metadata.get("replay_plan")
         forced_decision: OperatorDecision | None = None
+        fact_names: tuple[str, ...] = ()
+        fact_answers: dict[str, bool] | None = None
         if not (isinstance(replay_plan, list) and replay_plan) and self.operator is not None:
             steered = self._ladder_step(latest, history, step_id)
             if isinstance(steered, TaskRecord):
@@ -797,7 +799,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         elif self.operator is None:
             return self._transition_operator(latest, latest.metadata, TaskStatus.BLOCKED, "operator_loop_not_configured")
         else:
-            latest = await self._with_request_facts(latest)
+            latest = await self._with_facts_for_the_prompt(latest)
             latest = await self._with_ability_notes(latest)
             staged = await self._planned(latest)
             if staged is not None:
@@ -806,10 +808,12 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
             try:
                 if started is not None:
                     decision = started
+                    fact_names = self._facts_to_ask(latest)
+                    fact_answers = await self._ask_facts(latest, fact_names)
                 else:
                     situation = self._situation(latest)
                     with hosted_allowed(latest.metadata.get("cloud_allowed_profiles") or ()):
-                        decision = await self.operator.decide(
+                        decision, fact_names, fact_answers = await self._beside(latest, self.operator.decide(
                             latest.objective,
                             self._catalog_context(latest.metadata),
                             history,
@@ -819,7 +823,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
                             **({"may_ask": False} if offer_pending and history[-1].get("no_questions") else {}),
                             # Only passed when it applies, so an Operator without the option is called exactly as before.
                             **({"finish_only": True} if offer_pending else {}),
-                        )
+                        ))
                     latest = self._record_llm_usage(
                         latest, "operator", getattr(self.operator, "last_usage", None),
                         fallback_used=getattr(self.operator, "last_fallback_used", False),
@@ -847,6 +851,7 @@ class TaskWorker(ApprovalStage, DelegationStage, ExternalStage, LearningStage, R
         latest = self.repositories.tasks.get(latest.id) or latest
         if latest.status in {TaskStatus.PAUSED, TaskStatus.CANCELLED}:
             return latest
+        latest = self._keep_facts(latest, fact_names, fact_answers)
         if decision.action == OperatorAction.DONE and _noted_while_deciding(latest, history):
             # The person added something while the model was writing its answer, so the answer was written without it. It is not
             # delivered: the next pass decides again with the note in front of the model (live 11/14: "the Word one, not the PDF").

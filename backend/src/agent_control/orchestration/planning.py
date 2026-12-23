@@ -1,9 +1,11 @@
 """Before the Operator's first step: what the assistant knows about the request, whether it is a project, and the parts of a big one."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, TypeVar
 
 from agent_control import projects_memory
 from agent_control.orchestration import context, planner
@@ -14,7 +16,9 @@ from agent_control.orchestration.job_start import JobPageLimitExceeded
 from agent_control.orchestration.check_entries import (
     CHECK_ENTRY_STRATEGY,
 )
-from agent_control.orchestration.request_facts import ADDED_FACT_QUESTIONS, CHECKS_KEY, RequestFacts, today_note
+from agent_control.orchestration.request_facts import (
+    ADDED_FACT_QUESTIONS, ASKED_KEY, CHECKS_KEY, FACTS_IN_THE_PROMPT, RequestFacts, own_and_objective, own_words, today_note,
+)
 from agent_control.orchestration.tool_scope import scope_catalog_text, scope_for_task
 from agent_control.plans.stage import answer_for as plan_answer
 from agent_control.schemas import (
@@ -30,6 +34,7 @@ from agent_control.schemas import (
 #: What a message may do to a job that is open when nothing about it asked for a new one.
 JOB_CONTROLS = ("status", "pause", "resume", "stop")
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 def _job_call_entry(history: list[dict[str, Any]], operation: str) -> dict[str, Any] | None:
@@ -173,23 +178,55 @@ class PlanningStage:
             reasoning="The message is about long research: the call it asks for is made first.",
         )
 
-    async def _with_request_facts(self, task: TaskRecord) -> TaskRecord:
-        """Ask the decision model, once, before the task's first step, whether the facts the request's words matched are really so.
+    def _facts_to_ask(self, task: TaskRecord) -> tuple[str, ...]:
+        """The facts about the request that the decision model has not been asked yet: the ones its words matched and the ones only the model can raise.
 
         The patterns in request_facts.py take a word for a fact ("do not delete anything" matches "delete"); the model, which reads the
-        sentence, confirms or cancels each. Matched facts are asked about, and so are the facts the model can raise by itself
-        (`ADDED_FACT_QUESTIONS`), all in the one call. The answers are kept with the task so every rule that reads a fact reads the
-        same answer. A model that is down or answers nothing leaves the pattern's word, which is what the task had before this existed.
+        sentence, confirms or cancels each. The answers are kept with the task, so every rule that reads a fact reads the same answer.
         """
-        if self.fact_checks is None or CHECKS_KEY in task.metadata:
-            return task
-        candidates = (*RequestFacts.from_task(task).candidates(), *ADDED_FACT_QUESTIONS)
+        if self.fact_checks is None:
+            return ()
+        asked = task.metadata.get(ASKED_KEY) or ()
+        # Only what the words say, whatever was answered so far: a fact the model cancelled is not a new one to ask.
+        matched = RequestFacts(own=own_words(task), both=own_and_objective(task)).candidates()
+        return tuple(name for name in (*matched, *ADDED_FACT_QUESTIONS) if name not in asked)
+
+    async def _ask_facts(self, task: TaskRecord, names: tuple[str, ...]) -> dict[str, bool] | None:
+        """The answers, or None when the model cannot be asked: then each fact stays the pattern's word, and the next step asks again."""
+        if self.fact_checks is None or not names:
+            return None
         try:
-            answers = await self.fact_checks(users_own_words(task), candidates)
+            return await self.fact_checks(users_own_words(task), names)
         except Exception:  # noqa: BLE001 - help, not a gate
             logger.warning("fact checks failed; the request's facts stay the patterns' words", exc_info=True)
+            return None
+
+    def _keep_facts(self, task: TaskRecord, names: tuple[str, ...], answers: dict[str, bool] | None) -> TaskRecord:
+        if answers is None:
             return task
-        return self.repositories.tasks.update_metadata(task.id, {**task.metadata, CHECKS_KEY: answers})
+        return self.repositories.tasks.update_metadata(task.id, {
+            **task.metadata, CHECKS_KEY: {**(task.metadata.get(CHECKS_KEY) or {}), **answers}, ASKED_KEY: [*(task.metadata.get(ASKED_KEY) or ()), *names],
+        })
+
+    async def _with_facts_for_the_prompt(self, task: TaskRecord) -> TaskRecord:
+        """Before the first model call: only the facts its prompt says something about. The others are asked beside that call (`_beside`)."""
+        names = tuple(name for name in self._facts_to_ask(task) if name in FACTS_IN_THE_PROMPT)
+        return self._keep_facts(task, names, await self._ask_facts(task, names))
+
+    async def _beside(self, task: TaskRecord, deciding: Awaitable[T]) -> tuple[T, tuple[str, ...], dict[str, bool] | None]:
+        """Ask the rest of the facts while the model decides, and wait for both.
+
+        Every rule that reads them runs on the decision, so they are needed after the call and not before it. The decision model runs on the
+        processor and the Operator's on the graphics card, so together they take as long as the longer one. The answers come back to the caller,
+        who keeps them once it has read the task again: a person may have paused or changed it meanwhile.
+        """
+        names = self._facts_to_ask(task)
+        asking = asyncio.ensure_future(self._ask_facts(task, names))
+        try:
+            decision = await deciding
+            return decision, names, await asking
+        finally:
+            asking.cancel()
 
     async def _answer_declines(self, answer: str | None) -> bool:
         """Whether the Operator's answer says the request was not done or cannot be (request_facts.ANSWER_FACT_QUESTIONS). No decision model, no answer."""
