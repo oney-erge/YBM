@@ -744,7 +744,7 @@ async def run_worker() -> None:
     if telegram.enabled and telegram.live_page_url:
         # Read once: a changed address or port needs a restart of the worker.
         try:
-            page = live_page.build_app(repositories, audit, settings, load_telegram_token(telegram))
+            page = live_page.build_app(repositories, audit, settings, load_telegram_token(telegram), reload=load_settings)
             loops.append(live_page.serve(page, telegram.live_page_port))
         except RuntimeError as exc:
             logger.error("live_page_not_served: %s", exc)

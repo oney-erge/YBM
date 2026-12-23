@@ -221,7 +221,7 @@ In pull requests, not merged. "Built" means written and unit tested; a step is d
 | E3 | Check-ins at the step limit, a newer request taken first, jobs going on while an approval waits (#352); an approval asked for in away mode stays open (#355) | The engine itself: nothing is deleted, the run is not on disk, outside away mode an approval still ends its task when it expires |
 | E4 | Write and edit files, run commands, a program that keeps running, a starter skill (#353); the `builder` suite of 8 apps and 2 connectors (`scripts/agent_benchmark/builder_goals.py`) | A run of the suite with a real model, git in the run's folder |
 | E5, E6, E8 | Nothing | All of it |
-| E7 | The live page behind a Watch button (#354) | A real phone through a tunnel; approving, tapping and typing from the page |
+| E7 | The live page behind a Watch button (#354); tapping and typing on the desktop from it while a task waits | A real phone through a tunnel; approving from the page |
 
 ## 7. Decisions for the owner
 
