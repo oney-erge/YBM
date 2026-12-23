@@ -1,6 +1,6 @@
 # Replays of real runs
 
-The README's GIFs, the tour video on oneyerge.com and the browser demo at [oneyerge.com/demo/ybm](https://oneyerge.com/demo/ybm/) all come from one page in this folder. The page draws a phone and the computer from the logs of real runs. Every message, file name, number and real-time stamp on screen is read from a saved run; nothing is typed in by hand.
+The README's GIFs, the tour video on oneyerge.com, the browser demo at [oneyerge.com/demo/ybm](https://oneyerge.com/demo/ybm/) and the replays in the console all come from one page in this folder. The console's build copies the page (`frontend/vite.config.ts`), so a new user can watch it while a model downloads. The page draws a phone and the computer from the logs of real runs. Every message, file name, number and real-time stamp on screen is read from a saved run; nothing is typed in by hand.
 
 ## What each replay comes from
 

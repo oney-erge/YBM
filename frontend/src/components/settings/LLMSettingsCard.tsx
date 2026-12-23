@@ -6,8 +6,9 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Skeleton } from "@/components/ui/skeleton"
 import { ApiError, type LLMConfigInput, type SettingsSummary } from "@/lib/api"
 import { useServerForm } from "@/lib/use-server-form"
-import { useSelectLLMPreset, useSettingsSummary, useTestLLM, useUpdateLLMConfig } from "@/lib/queries"
+import { useSettingsSummary, useTestLLM, useUpdateLLMConfig } from "@/lib/queries"
 import { useAdvancedMode } from "@/lib/advanced-mode"
+import { LocalModel } from "@/components/onboarding/LocalModel"
 import { ProviderPicker } from "@/components/onboarding/ProviderPicker"
 
 type Draft = {
@@ -41,29 +42,16 @@ function deriveDraft(data: SettingsSummary): Draft {
 }
 
 /**
- * Level 1 (docs/archive/UI_REWRITE_PLAN.md §14): model picker via presets + a
- * "Test connection" button, plus the full manual profile form. Ports
- * Streamlit's `_render_llm_config`.
+ * The model in use, a test of it, and the two ways to change it: a model on
+ * this computer, or another server or key. The full profile form is for
+ * advanced mode.
  */
 export function LLMSettingsCard() {
   const { data, isPending } = useSettingsSummary()
   const [draft, setDraft, resetDraft] = useServerForm(data, deriveDraft)
   const updateLLM = useUpdateLLMConfig()
-  const selectPreset = useSelectLLMPreset()
   const testLLM = useTestLLM()
   const { advanced } = useAdvancedMode()
-
-  const presets = data?.integrations.llm.presets ?? []
-
-  function handlePreset(key: string) {
-    selectPreset.mutate(key, {
-      onSuccess: () => {
-        toast.success("Model saved. New tasks and chat replies use it right away.")
-        resetDraft()
-      },
-      onError: (err) => toast.error(err instanceof ApiError ? err.message : "Could not apply the preset."),
-    })
-  }
 
   function handleTest() {
     testLLM.mutate(undefined, {
@@ -110,43 +98,26 @@ export function LLMSettingsCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {presets.length > 0 && (
-          <div className="flex flex-col gap-2">
-            <p className="text-sm font-medium">Run a model on this computer - free and private</p>
-            <p className="text-xs text-muted-foreground">
-              Installs LocalDeploy if it is missing, downloads the model, and runs it here. Nothing
-              you type leaves the machine.
-            </p>
-          <div className="flex flex-wrap gap-2">
-            {presets.map((preset) => (
-              <Button
-                key={preset.key}
-                type="button"
-                size="sm"
-                variant={preset.active ? "default" : "outline"}
-                disabled={preset.active || selectPreset.isPending}
-                onClick={() => handlePreset(preset.key)}
-              >
-                {preset.label ?? preset.key}
-              </Button>
-            ))}
-          </div>
-          </div>
-        )}
+        <p className="text-sm">
+          In use now: <span className="font-mono">{draft.model || "none"}</span>
+        </p>
 
         <Button type="button" variant="outline" size="sm" className="self-start" disabled={testLLM.isPending} onClick={handleTest}>
           {testLLM.isPending ? "Testing..." : "Send a test message to the current model"}
         </Button>
 
-        {/* There was no way to reach the 13 providers the first-run wizard
-            offers, so someone who set up Anthropic during onboarding could not
-            change it without editing YAML - and "how do I add a remote API?"
-            had no answer on this page at all. Same component as the wizard, so
-            the key is verified and the model must actually answer before
-            anything is saved. */}
+        <details className="border-t border-border pt-3">
+          <summary className="cursor-pointer text-sm font-medium">Run a model on this computer - free and private</summary>
+          <div className="mt-3">
+            <LocalModel onReady={() => window.location.reload()} />
+          </div>
+        </details>
+
+        {/* The same component as in the wizard, so the key is verified and the
+            model must actually answer before anything is saved. */}
         <details className="border-t border-border pt-3">
           <summary className="cursor-pointer text-sm font-medium">
-            Use an API key instead - Anthropic, OpenAI, and 11 others
+            Use another model server, or an API key (LM Studio, LocalDeploy, Anthropic, OpenAI and more)
           </summary>
           <div className="mt-3">
             <ProviderPicker onConfigured={() => window.location.reload()} />
@@ -155,8 +126,8 @@ export function LLMSettingsCard() {
 
         {/* Profile name, provider, base URL, API key env, timeout, max tokens
             and temperature were shown to everyone. For the audience the
-            installer now targets - no Python, no terminal - the preset row
-            above is the whole useful control, and the rest is expert surface
+            installer now targets - no Python, no terminal - the choices
+            above are the whole useful control, and the rest is expert surface
             presented as if it needed attention. Advanced mode already exists
             in the sidebar; this is what it is for. */}
         {!advanced && (

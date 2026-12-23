@@ -99,6 +99,9 @@ def configure_logging(settings: Any, service_name: str, *, log_dir: Path | None 
 
     console_handler = logging.StreamHandler(sys.stderr)
     console_handler.setFormatter(console_formatter)
+    if service_name == "cli":
+        # A person reads this terminal: what the command prints, and what went wrong. The file has the rest.
+        console_handler.setLevel(logging.WARNING)
 
     root = logging.getLogger()
     root.handlers.clear()

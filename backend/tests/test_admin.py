@@ -13,6 +13,7 @@ import yaml
 import agent_control.admin as admin_module
 from agent_control.admin import create_admin_router
 from agent_control.config import AppSettings, CapabilityPolicy, default_capability_policies
+from agent_control.llm import ollama
 from agent_control.main import app
 from datetime import timedelta
 
@@ -251,10 +252,7 @@ def test_admin_setup_detect_reports_real_ollama_models_and_credential_presence(m
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("YBM_LOCALDEPLOY_ROOT", raising=False)
-    monkeypatch.setattr(
-        admin_module, "_http_json",
-        lambda url, timeout=2.0: {"models": [{"name": "qwen3:8b"}, {"name": "mistral:7b"}]},
-    )
+    monkeypatch.setattr(ollama, "look", lambda timeout=2.0: ollama.Found(ollama.HERE, ("qwen3:8b", "mistral:7b")))
     repositories = _repositories(f"sqlite:///{tmp_path / 'admin.db'}")
     client = _admin_client(repositories)
 
@@ -278,7 +276,7 @@ def test_admin_setup_detect_reports_real_ollama_models_and_credential_presence(m
 def test_admin_setup_detect_reports_no_ollama_when_unreachable(monkeypatch, tmp_path) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
-    monkeypatch.setattr(admin_module, "_http_json", lambda url, timeout=2.0: None)
+    monkeypatch.setattr(ollama, "look", lambda timeout=2.0: ollama.Found())
     repositories = _repositories(f"sqlite:///{tmp_path / 'admin.db'}")
     client = _admin_client(repositories)
 
@@ -299,7 +297,7 @@ def test_admin_setup_detect_separates_an_empty_ollama_from_a_missing_one(monkeyp
     the user off to find a model name."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
-    monkeypatch.setattr(admin_module, "_http_json", lambda url, timeout=2.0: {"models": []})
+    monkeypatch.setattr(ollama, "look", lambda timeout=2.0: ollama.Found(ollama.HERE))
     repositories = _repositories(f"sqlite:///{tmp_path / 'admin.db'}")
     client = _admin_client(repositories)
 
@@ -308,18 +306,6 @@ def test_admin_setup_detect_separates_an_empty_ollama_from_a_missing_one(monkeyp
     assert body["ollama"]["reachable"] is True
     assert body["ollama"]["available"] is False
     assert body["ollama"]["recommended"] is None
-
-
-def test_recommended_ollama_model_prefers_a_known_good_tag() -> None:
-    recommend = admin_module._recommended_ollama_model
-
-    # One installed model is the answer whatever it is - pulling it was itself
-    # the choice.
-    assert recommend(["something-obscure:latest"]) == "something-obscure:latest"
-    assert recommend(["mistral:7b", "qwen3-vl:8b-instruct"]) == "qwen3-vl:8b-instruct"
-    assert recommend([]) is None
-    # Nothing recognised among several: do not guess on the user's behalf.
-    assert recommend(["obscure-a:latest", "obscure-b:latest"]) is None
 
 
 def test_admin_serves_built_index_html_when_a_build_exists(monkeypatch, tmp_path) -> None:
@@ -1753,21 +1739,6 @@ def test_admin_writes_llm_runtime_config(monkeypatch, tmp_path) -> None:
     assert saved["llm"]["profiles"]["local"]["base_url"] == "http://127.0.0.1:1234/v1"
     assert saved["llm"]["profiles"]["local"]["api_key_env"] is None
     assert not (tmp_path / ".env").exists()
-
-
-def test_admin_selects_llm_preset(monkeypatch, tmp_path) -> None:
-    monkeypatch.chdir(tmp_path)
-    repositories = _repositories(f"sqlite:///{tmp_path / 'admin.db'}")
-    client = _admin_client(repositories)
-
-    response = client.post("/admin/api/config/llm/preset", json={"preset": "localdeploy_gemma3_12b"})
-    saved = yaml.safe_load((tmp_path / "config" / "config.yaml").read_text(encoding="utf-8"))
-
-    assert response.status_code == 200
-    assert saved["llm"]["default_profile"] == "localdeploy_gemma3_12b"
-    assert saved["llm"]["profiles"]["localdeploy_gemma3_12b"]["model"] == "gemma3_12b_ollama_safe"
-    assert saved["llm"]["profiles"]["localdeploy_gemma3_12b"]["base_url"] == "http://127.0.0.1:8000/v1"
-    assert saved["llm"]["profiles"]["localdeploy_gemma3_12b"]["timeout_seconds"] == 360
 
 
 def _settings_with_llm_profiles(**profiles: str) -> AppSettings:
@@ -3398,42 +3369,6 @@ def test_llm_test_routes_anthropic_to_the_native_provider(monkeypatch, tmp_path)
     # the whole reason that provider exists.
     assert "temperature" not in captured
     assert captured["model"] == "claude-sonnet-5"
-
-
-def test_presets_offered_are_only_the_ones_that_could_work(monkeypatch, tmp_path) -> None:
-    """Inside a container 127.0.0.1 is the container, so every loopback preset
-    is unreachable - offering them makes the recommended choice the one that
-    cannot work. Outside one, the host-gateway preset is just a confusing
-    duplicate. Which it is, is checkable."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
-    client = _admin_client(_repositories(f"sqlite:///{tmp_path / 'admin.db'}"))
-
-    monkeypatch.delenv("YBM_HEADLESS", raising=False)
-    keys = {p["key"] for p in client.get("/admin/api/summary").json()["integrations"]["llm"]["presets"]}
-    assert not any(k.endswith("_container") for k in keys), keys
-    assert keys, "a normal install must still be offered local presets"
-
-    monkeypatch.setenv("YBM_HEADLESS", "1")
-    container_keys = {
-        p["key"] for p in client.get("/admin/api/summary").json()["integrations"]["llm"]["presets"]
-    }
-    assert all(k.endswith("_container") for k in container_keys), container_keys
-    assert container_keys, "a containerised install must still get a workable preset"
-
-
-def test_no_cloud_preset_bypasses_the_verified_provider_path(monkeypatch, tmp_path) -> None:
-    """A cloud preset saved without verifying a key, while the picker verifies
-    and requires a real completion - two routes to the same place with
-    different quality."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("AGENT_ADMIN_TOKEN", raising=False)
-    client = _admin_client(_repositories(f"sqlite:///{tmp_path / 'admin.db'}"))
-
-    presets = client.get("/admin/api/summary").json()["integrations"]["llm"]["presets"]
-    assert all(p.get("api_key_env") is None for p in presets), (
-        "presets must be local-only; anything needing a key goes through the picker"
-    )
 
 
 def test_admin_projects_are_durable_and_normalize_paths(monkeypatch, tmp_path) -> None:

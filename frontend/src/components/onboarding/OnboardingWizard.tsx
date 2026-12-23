@@ -10,13 +10,11 @@ import {
   type ChannelSpec,
 } from "@/lib/api"
 import {
-  useSelectLLMPreset,
-  useSettingsSummary,
   useSetupDetect,
-  useUpdateLLMConfig,
   useUpdateTelegramConfig,
 } from "@/lib/queries"
 import { ThemeToggle } from "@/components/layout/ThemeToggle"
+import { LocalModel } from "@/components/onboarding/LocalModel"
 import { ProviderPicker } from "@/components/onboarding/ProviderPicker"
 import { ChannelGrid } from "@/components/onboarding/ChannelGrid"
 import {
@@ -43,10 +41,7 @@ type Step = "brain" | "face" | "done"
  */
 export function OnboardingWizard({ onDone }: { onDone: () => void }) {
   const [step, setStep] = useState<Step>("brain")
-  const { data: detect, isPending: detectPending, refetch: refetchDetect } = useSetupDetect(true)
-  const { data: settingsData } = useSettingsSummary()
-  const selectPreset = useSelectLLMPreset()
-  const updateLLM = useUpdateLLMConfig()
+  const { data: detect, isPending: detectPending } = useSetupDetect(true)
   const updateTelegram = useUpdateTelegramConfig()
 
   const [channels, setChannels] = useState<ChannelSpec[]>([])
@@ -65,8 +60,6 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }) {
       // works, it just shows no cards.
       .catch(() => setChannels([]))
   }, [])
-
-  const presets = settingsData?.integrations.llm.presets ?? []
 
   return (
     <div className="relative flex h-svh w-full items-center justify-center bg-background p-6">
@@ -104,20 +97,6 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }) {
             <>
               <p className="text-sm font-medium">Step 1 of 2 &middot; Which model should it use?</p>
 
-              {/* Say what was found before offering choices. The list used to
-                  be presented with equal confidence whether or not anything
-                  behind it was reachable, and in a container none of the
-                  loopback presets can work at all. */}
-              {!detect.llm_configured && (
-                <p className="text-xs text-muted-foreground">
-                  {detect.ollama.available
-                    ? `Found Ollama on this machine with ${detect.ollama.models.length} model(s) installed.`
-                    : detect.ollama.reachable
-                      ? "Ollama is running here but has no models installed yet."
-                      : "No local model server found on this machine. A cloud API key is the quickest way to start."}
-                </p>
-              )}
-
               {!detect.llm_configured && (
                 <p className="text-sm font-medium">Run a model on this computer - free and private</p>
               )}
@@ -134,81 +113,9 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }) {
                 </div>
               ) : (
                 <>
-                  {detect.ollama.available && (
-                    <div className="flex flex-col gap-2">
-                      <p className="text-xs text-muted-foreground">
-                        {detect.ollama.recommended
-                          ? "Found a local Ollama server. The recommended model is first - pick it to continue."
-                          : `Found a local Ollama server with ${detect.ollama.models.length} model(s):`}
-                      </p>
-                      {[...detect.ollama.models]
-                        .sort((a, b) =>
-                          a === detect.ollama.recommended ? -1 : b === detect.ollama.recommended ? 1 : 0,
-                        )
-                        .slice(0, 8)
-                        .map((model) => (
-                        <Button
-                          key={model}
-                          variant={model === detect.ollama.recommended ? "default" : "outline"}
-                          className="justify-start font-mono"
-                          disabled={updateLLM.isPending}
-                          onClick={() => {
-                            updateLLM.mutate(
-                              {
-                                profile_name: "onboard",
-                                default_profile: "onboard",
-                                provider: "openai_compatible",
-                                model,
-                                base_url: "http://127.0.0.1:11434/v1",
-                                api_key_env: null,
-                                timeout_seconds: 120,
-                                max_tokens: 4096,
-                                temperature: 0.2,
-                                api_key_value: null,
-                              },
-                              {
-                                onSuccess: () => {
-                                  toast.success(`${model} selected.`)
-                                  setStep("face")
-                                },
-                                onError: (err) => {
-                                  toast.error(err instanceof ApiError ? err.message : "Could not select this model.")
-                                },
-                              },
-                            )
-                          }}
-                        >
-                          {model}
-                          {model === detect.ollama.recommended && (
-                            <span className="ml-2 text-xs opacity-80">recommended</span>
-                          )}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
+                  <LocalModel onReady={() => setStep("face")} />
 
-                  {/* Ollama is running but nothing is pulled. Without this the
-                      wizard looked identical to "no Ollama at all", and the
-                      user had to leave, find a model name, and come back - the
-                      only such point in onboarding. */}
-                  {!detect.ollama.available && detect.ollama.reachable && (
-                    <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-3">
-                      <Badge variant="secondary" className="w-fit">
-                        Ollama running, no models yet
-                      </Badge>
-                      <p className="text-xs text-muted-foreground">
-                        Pull one and reload this page - about 5 GB, a few minutes:
-                      </p>
-                      <code className="rounded bg-background px-2 py-1 font-mono text-xs">
-                        ollama pull qwen3:8b
-                      </code>
-                      <Button size="sm" variant="outline" className="self-start" onClick={() => refetchDetect()}>
-                        I've pulled a model - check again
-                      </Button>
-                    </div>
-                  )}
-
-                  {!detect.ollama.available && !detect.ollama.reachable && detect.localdeploy_root_present && (
+                  {detect.localdeploy_root_present && (
                     <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-3">
                       <Badge variant="secondary" className="w-fit">
                         LocalDeploy detected
@@ -236,66 +143,11 @@ export function OnboardingWizard({ onDone }: { onDone: () => void }) {
                     </div>
                   )}
 
-                  {presets.length > 0 && (
-                    <div className="flex flex-col gap-2">
-                      {presets.map((preset) => (
-                        <Button
-                          key={preset.key}
-                          variant="outline"
-                          // A model that cannot fit is not offered as a choice
-                          // that fails later; it is shown greyed with the two
-                          // numbers that make the reason obvious.
-                          disabled={preset.fit?.status === "too_big" || selectPreset.isPending}
-                          title={preset.fit?.reason ?? undefined}
-                          // whitespace-normal overrides the Button base's
-                          // whitespace-nowrap. Without it the label is clipped
-                          // at the card's edge on a phone, and "(~3 GB
-                          // download)" - the number the choice actually turns
-                          // on - is the part that disappears.
-                          className="h-auto w-full flex-col items-start gap-0.5 py-2 text-left whitespace-normal"
-                          onClick={() => {
-                            selectPreset.mutate(preset.key, {
-                              onSuccess: () => {
-                                toast.success(`${preset.label ?? preset.key} selected.`)
-                                setStep("face")
-                              },
-                              onError: (err) => {
-                                toast.error(err instanceof ApiError ? err.message : "Could not select this preset.")
-                              },
-                            })
-                          }}
-                        >
-                          <span className="font-medium">{preset.label ?? preset.key}</span>
-                          {preset.fit?.reason && (
-                            <span
-                              className={`text-xs font-normal ${
-                                preset.fit.status === "too_big" ? "text-destructive" : "text-muted-foreground"
-                              }`}
-                            >
-                              {preset.fit.reason}
-                            </span>
-                          )}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Bring your own key. The old version of this block sent
-                      base_url: null, so it could never actually reach a cloud
-                      provider - and it offered no provider choice at all.
-                      ProviderPicker verifies the key and asks the provider
-                      what models it has before saving anything. */}
-                  {/* 2b: downloading several GB is not something to discover
-                      after clicking. Say what will happen, before it happens. */}
-                  <p className="rounded-md border border-border bg-muted/30 p-2 text-xs text-muted-foreground">
-                    Picking one of these installs LocalDeploy if it is missing, downloads the model,
-                    and runs it on this computer. It costs nothing to use and nothing you type leaves
-                    the machine.
-                  </p>
-
-                  <details className="text-sm" open={!detect.ollama.available}>
+                  {/* Bring your own server or key. ProviderPicker verifies it and
+                      asks what models it has before saving anything. */}
+                  <details className="text-sm">
                     <summary className="cursor-pointer font-medium">
-                      Or use an API key - Anthropic, OpenAI, and 11 others
+                      Or use another model server, or an API key (LM Studio, LocalDeploy, Anthropic, OpenAI and more)
                     </summary>
                     <div className="mt-2">
                       <ProviderPicker onConfigured={() => setStep("face")} />

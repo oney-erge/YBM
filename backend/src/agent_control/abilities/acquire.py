@@ -70,9 +70,9 @@ async def run_command(command: tuple[str, ...], timeout_seconds: int) -> tuple[i
 
 async def start_service(name: str) -> bool:
     if name == "ollama":
-        from agent_control.tools.image_describe import _start_ollama
+        from agent_control.llm import ollama
 
-        return await _start_ollama()
+        return await ollama.start()
     return False
 
 
