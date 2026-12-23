@@ -58,11 +58,13 @@ def test_a_service_that_ends_is_started_again_and_the_console_can_read_how_it_is
     assert first["status"] == "running" and first["restart_count"] == 0 and first["supervisor_pid"] == os.getpid()
     assert processes.same(first["child_pid"], first["child_started"])
 
+    log = str(supervisor._log_path("worker"))
+    _until(lambda: supervisor.read_log_tail("worker") == (log, ["up"]))  # running is not yet printing: a busy computer needs a while between the two
     processes.end_tree(first["child_pid"])
 
     second = _until(lambda: _status("worker").get("restart_count") == 1 and _status("worker").get("ready") and _status("worker"))
     assert second["child_pid"] != first["child_pid"] and second["last_exit_code"] is not None
-    assert supervisor.read_log_tail("worker") == (str(supervisor._log_path("worker")), ["up", "up"])
+    _until(lambda: supervisor.read_log_tail("worker") == (log, ["up", "up"]))
 
 
 def test_a_service_that_never_works_is_given_up_and_the_others_go_on(stack):
