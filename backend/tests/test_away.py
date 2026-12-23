@@ -133,3 +133,21 @@ async def test_a_question_asked_while_away_stays_open_but_a_purchase_does_not(tm
 
     assert (await asked(objective="open Notepad")).expires_at == until
     assert (await asked(objective="press Buy now and pay")).expires_at < until - timedelta(hours=5)
+
+
+@pytest.mark.asyncio
+async def test_a_question_waits_a_day_and_one_about_the_screen_or_a_purchase_a_quarter_of_an_hour(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    repos, audit = make_repos(tmp_path)
+    task = repos.tasks.create("tidy up", metadata={"source_chat_id": CHAT})
+    executor = _executor(repos, audit, [])
+    executor.policy.settings.capabilities[Capability.TERMINAL_RUN] = CapabilityPolicy(enabled=True, requires_approval=True, max_risk_level=RiskLevel.CRITICAL)
+
+    async def open_for(call: ToolCallRequest) -> timedelta:
+        result = await executor.execute(call)
+        return repos.approvals.get(result.output["approval_id"]).expires_at - utc_now()
+
+    code = _call(task.id).model_copy(update={"capability": Capability.TERMINAL_RUN, "input": {"operation": "run_python", "script": "print(1)"}})
+    assert timedelta(hours=23) < await open_for(code) <= timedelta(days=1)
+    assert await open_for(_call(task.id, objective="open Notepad")) <= timedelta(minutes=15)
+    assert await open_for(_call(task.id, objective="press Buy now and pay")) <= timedelta(minutes=15)

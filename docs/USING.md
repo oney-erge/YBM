@@ -150,8 +150,8 @@ Anything consequential stops and asks, showing what it will do before it does it
 one task, one tool, and one exact request; it expires, and it is used once. Changing the request or
 replaying the approval fails closed. When a task needs several approvals for related changes it asks
 once with the whole list. Approve in the console, or on Telegram with the inline buttons or by replying
-`approve`. An approval nobody answers expires, and the task is marked blocked rather than waiting
-forever.
+`approve`. The task waits for a day while others go on; after that the approval expires and the task is
+marked blocked. A purchase, and a click on the screen, are only good for 15 minutes.
 
 **Full access** runs a group's ordinary calls without asking, including clicks in the browser and control of the
 desktop. It does not skip a payment, or the approval a tool declares for one operation, such as installing an MCP
@@ -212,7 +212,7 @@ Telegram adds real channel intake. You need a BotFather token and your Telegram 
 - tasks from that chat do not stop to ask you a question. This alone approves nothing;
 - the access groups listed in `channels.telegram.away_groups` are used without an approval, critical actions included. Choose them once, for example `[browser, desktop_control]`. With the list empty, actions that need an approval still wait for you;
 - the computer and its screen are kept awake, so it does not lock itself. Anybody at the keyboard can use it in that time;
-- an approval you are asked for stays open until the time you gave, not the usual 15 minutes. A purchase still expires after 15.
+- an approval you are asked for stays open until the time you gave, not the usual day. A purchase still expires after 15 minutes.
 
 Spending money still waits for your yes, sending mail still asks, and a group that is turned off stays off.
 

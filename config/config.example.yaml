@@ -222,7 +222,8 @@ capabilities:
     max_risk_level: "medium"
 
 approval_policy:
-  default_timeout_seconds: 900
+  # How long a question stays open while its task waits. A purchase and a click on the screen are held to 15 minutes.
+  default_timeout_seconds: 86400
   # Applies to every capability, also one with requires_approval: false. The one way
   # around it is "Full access" on the Access page, which sets
   # exempt_from_approval_floor on that group's capabilities. A payment always asks.

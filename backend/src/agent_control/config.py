@@ -173,7 +173,8 @@ class CapabilityPolicy(StrictBaseModel):
 
 
 class ApprovalPolicyConfig(StrictBaseModel):
-    default_timeout_seconds: int = Field(default=900, ge=1)
+    # A question stays open for a day: the task waits, others go on. One about a purchase or the screen is held to 15 minutes (orchestration/executor.py).
+    default_timeout_seconds: int = Field(default=86400, ge=1)
     require_approval_at_or_above: RiskLevel = RiskLevel.MEDIUM
 
 

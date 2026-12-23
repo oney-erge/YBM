@@ -476,7 +476,7 @@ fails.
 | `clarify_count` | 2 | `ask_user`, or usage-limit backoff | Task **failed** |
 
 A pending approval is not in this table because it is not a step budget - it is a wall-clock deadline
-(`approval_policy.default_timeout_seconds`). `orchestration/signals.py::sweep_expired_approvals()` runs
+(`approval_policy.default_timeout_seconds`, a day; 15 minutes for a purchase and for a click on the screen). `orchestration/signals.py::sweep_expired_approvals()` runs
 every worker poll tick: it expires the stale approval row, then requeues the task to `running` so the
 Operator loop's normal path transitions it to **blocked** (notified) instead of leaving it in
 `awaiting_approval` forever - the risk being a Telegram/WhatsApp-only operator who never opens the
