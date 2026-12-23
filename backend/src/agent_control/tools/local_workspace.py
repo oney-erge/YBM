@@ -108,23 +108,26 @@ class LocalWorkspaceAdapter:
         port = _free_port(self.config.web_host, int(request.input.get("web_port_start") or self.config.web_port_start))
         url = f"http://{self.config.web_host}:{port}/"
         process = _start_static_server(workspace_dir, self.config.web_host, port)
+        # Read the page back: the model's own report of what it built is the weakest evidence there is. The wait is long because Python's server
+        # looks up the name of the computer before it answers, which takes seconds on a Mac.
+        html = fetch_page(url, timeout=20.0)
+        if html is None:
+            process.kill()
+            raise ValueError(f"the page was started at {url} but did not answer within 20 seconds, so it was stopped again")
         if bool(request.input.get("open_browser", self.config.open_browser)):
             webbrowser.open(url)
+        page = inspect_html(html)
         launched = {
             "workspace_dir": str(workspace_dir),
             "url": url,
             "server_pid": process.pid,
             "files": sorted(set([*prepared.get("files", []), *_workspace_preview_files(workspace_dir)])),
             "changed_paths": [],
+            "page_controls": page.as_dict(),
+            "page_check": describe(page, unmet_items(objective, page)),
         }
-        # Read the page back: the model's own report of what it built is the weakest evidence there is.
-        html = fetch_page(url)
-        if html is not None:
-            page = inspect_html(html)
-            launched["page_controls"] = page.as_dict()
-            launched["page_check"] = describe(page, unmet_items(objective, page))
-            if missing := _missing_assets(workspace_dir, html):
-                launched["page_check"] += f" The page asks for {', '.join(missing)}, and there is no such file: write it, or take it out of the page."
+        if missing := _missing_assets(workspace_dir, html):
+            launched["page_check"] += f" The page asks for {', '.join(missing)}, and there is no such file: write it, or take it out of the page."
         return launched
 
     def _materialize_static_app(self, request: ToolCallRequest) -> dict[str, Any]:
