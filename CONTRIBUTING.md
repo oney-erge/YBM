@@ -40,7 +40,7 @@ From `backend/`:
 ```powershell
 uv sync --frozen --extra test --extra dev   # first time only (skip if `ybm setup` already ran)
 uv run --frozen pytest -n auto --dist loadfile   # the whole suite, in parallel: about 35 seconds on 16 cores
-uv run --frozen ruff check .
+uv run --frozen ruff check . ../scripts
 uv run --frozen python ../scripts/check_markdown_links.py
 ```
 
