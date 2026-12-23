@@ -28,6 +28,7 @@ from agent_control.channels.telegram import (
     load_telegram_token,
 )
 from agent_control.channels.live_card import CARD_MIN_SECONDS, LiveCards
+from agent_control.channels import live_page
 from agent_control.channels.memory import ConversationMemoryService
 from agent_control.channels.responder import LLMChatResponder
 from agent_control.channels.telegram_notifications import TelegramTaskNotifier
@@ -739,6 +740,14 @@ async def run_worker() -> None:
                 interval_seconds=float(settings.limits.heartbeat_interval_seconds),
             )
         )
+    telegram = settings.channels.telegram
+    if telegram.enabled and telegram.live_page_url:
+        # Read once: a changed address or port needs a restart of the worker.
+        try:
+            page = live_page.build_app(repositories, audit, settings, load_telegram_token(telegram))
+            loops.append(live_page.serve(page, telegram.live_page_port))
+        except RuntimeError as exc:
+            logger.error("live_page_not_served: %s", exc)
     try:
         await asyncio.gather(*loops)
     except Exception:
@@ -899,7 +908,10 @@ def _telegram_notifier(
         from agent_control.accounts import AccountVault
 
         vault = AccountVault(settings.secrets)
-        return TelegramTaskNotifier(client, approvals=approvals, plans=plans, logins=vault.made_by, cards=cards, shown=shown) if client else None
+        return TelegramTaskNotifier(
+            client, approvals=approvals, plans=plans, logins=vault.made_by, cards=cards, shown=shown,
+            watch_url=settings.channels.telegram.live_page_url,
+        ) if client else None
     except RuntimeError:
         return None
 
