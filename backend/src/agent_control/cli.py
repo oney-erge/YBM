@@ -395,7 +395,7 @@ async def poll_whatsapp() -> None:
     channels/whatsapp_bridge_process.py for why that lives here rather than
     as a separate service. Raises immediately, the same way
     load_telegram_token() already does for an unconfigured Telegram, if the
-    channel isn't enabled - `run_supervised.ps1`'s crash-loop breaker turns
+    channel isn't enabled - the supervisor's crash-loop breaker turns
     that into a clean "failed" status rather than a busy-loop, matching how
     an unconfigured Telegram already behaves.
     """
@@ -435,7 +435,7 @@ async def poll_whatsapp() -> None:
                 # externally, port taken by something else) - without this
                 # check, poll_once below would just fail against a closed
                 # port every 2s forever with a "running" service status.
-                # Raising instead lets run_supervised.ps1's existing
+                # Raising instead lets the supervisor's existing
                 # restart-with-backoff / crash-loop breaker handle recovery,
                 # the same machinery every other supervised service already
                 # relies on.
@@ -1102,7 +1102,6 @@ def main() -> None:
             "init-db",
             "config-summary",
             "config-set",
-            "channel-enabled",
             "db-inspect",
             "db-clean",
             "db-reset",
@@ -1200,20 +1199,6 @@ def main() -> None:
         ok, message = set_config_path(args.path, args.value)
         print(message)
         raise SystemExit(0 if ok else 1)
-    elif args.command == "channel-enabled":
-        # Exit-code contract (0 = start this channel's service, 1 = do not)
-        # rather than stdout - lets scripts/ybm.ps1 gate a service start on it
-        # with a plain $LASTEXITCODE check, no JSON parsing needed. It answers
-        # with the Python supervisor's own rules, so both launchers start the
-        # same services: Telegram needs `enabled` AND a token (without one
-        # poll-telegram dies at once), WhatsApp needs `enabled`. Both fail
-        # closed on a broken config; `ybm doctor` is where that surfaces.
-        if not args.path:
-            raise SystemExit("usage: ybm channel-enabled <telegram|whatsapp>")
-        from agent_control.supervisor import _telegram_configured, _whatsapp_enabled
-
-        should_start = {"telegram": _telegram_configured, "whatsapp": _whatsapp_enabled}.get(args.path)
-        raise SystemExit(0 if should_start is not None and should_start() else 1)
     elif args.command == "db-inspect":
         raise SystemExit(db_inspect())
     elif args.command == "db-clean":

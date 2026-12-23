@@ -6,16 +6,15 @@ internal implementation detail that entry point happens to spawn.
 
 Paths are relative to the current working directory, the same convention
 `config.py`'s `StorageConfig.database_url`/`artifact_dir` already use -
-every service script (`scripts/services/run_*.ps1`) `Set-Location`s to the
-repo root before invoking Python, so this holds for real runs the same way
-it already does for `.agent_control/agent_control.db`.
+the supervisor starts every service in the repo root, so this holds for real
+runs the same way it already does for `.agent_control/agent_control.db`.
 
 Deliberately does NOT redirect the child's stdout/stderr to its own log
 file the way `tools/coding_agent.py`'s sessions do (those are long-lived,
 detached background runs that need a durable log regardless of what
 spawned them). This sidecar's whole lifetime is scoped to one `poll-whatsapp`
-process, which is itself already running under `run_supervised.ps1` with its
-own captured log - inheriting stdio means the Node process's own console
+process, which itself already runs under the supervisor with its
+own log - inheriting stdio means the Node process's own console
 output (notably the QR code on first link) lands in that exact same
 `ybm logs whatsapp` output a user already knows to check, not a second file.
 """
@@ -49,7 +48,7 @@ AUTH_DIR = Path(".agent_control/whatsapp_auth")
 # Where the running bridge's base_url/secret are shared with OTHER local
 # processes (notably run-worker, a separate process from poll-whatsapp,
 # which needs them to send task-completion notifications) - the same
-# ".agent_control/run/<name>.json" convention run_supervised.ps1's own
+# ".agent_control/run/<name>.json" convention the supervisor's own
 # status.json files already use for cross-process ephemeral state. Never
 # holds anything longer-lived than the current bridge's own lifetime -
 # stop() removes it.

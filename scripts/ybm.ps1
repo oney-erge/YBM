@@ -388,134 +388,28 @@ function Invoke-YbmDoctor {
   # it stream to the console, which silently swallows every doctor line.
 }
 
-function Stop-YbmOrphansForName {
-  param([string]$Name)
-  $pidFile = Join-Path $Script:YbmRunDir "$Name.pid"
-  if (Test-YbmPidAlive $pidFile) {
-    return
+function Invoke-YbmSupervisor {
+  # Starting, stopping, watching and restarting the services is one Python program on every system
+  # (backend/src/agent_control/supervisor.py). This only turns this script's options into its own.
+  param([string]$Verb, [string[]]$Argv)
+  $names = @{
+    "-NoTelegram" = "--no-telegram"; "-NoWhatsApp" = "--no-whatsapp"; "-NoWorker" = "--no-worker"
+    "-NoScheduler" = "--no-scheduler"; "-NoLocalDeploy" = "--no-localdeploy"; "-Open" = "--open"
+    "-Follow" = "--follow"; "-Tail" = "--lines"
   }
-  $patterns = switch ($Name) {
-    # "uvicorn agent_control.main:app" has not been how the backend starts for
-    # a long time - services/run_backend.ps1 runs `-m agent_control.serve_backend`.
-    # A stale pattern here is silently destructive: `ybm stop` leaves the real
-    # backend alive, the next `ybm start` finds port 8765 answering and reports
-    # "already running (external)" without writing a pid file, and from then on
-    # `ybm status` says "stopped" while the thing serves happily and no longer
-    # responds to `ybm stop` at all. Confirmed live, not hypothetical.
-    "backend" { @("run_backend.ps1", "agent_control.serve_backend", "uvicorn agent_control.main:app") }
-    "localdeploy" { @("run_localdeploy.ps1", "api_server.py") }
-    "worker" { @("run_worker.ps1", "agent_control.cli run-worker") }
-    "coding_session_watcher" { @("run_coding_session_watcher.ps1", "agent_control.cli run-coding-session-watcher") }
-    "scheduler" { @("run_scheduler.ps1", "agent_control.cli run-scheduler") }
-    "telegram_polling" { @("run_telegram_polling.ps1", "agent_control.cli poll-telegram") }
-    "whatsapp" { @("run_whatsapp.ps1", "agent_control.cli poll-whatsapp") }
-    default { @() }
+  $passed = @($Argv | Where-Object { $_ -and $_ -ne "-SkipDoctor" } | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { $_ } })
+  $env:PYTHONPATH = "$Script:YbmRoot\backend\src"
+  Push-Location $Script:YbmRoot
+  try {
+    & (Get-YbmPython) -m agent_control.cli $Verb @passed
+  } finally {
+    Pop-Location
   }
-  if (-not $patterns) {
-    return
-  }
-  $rootPath = $Script:YbmRoot
-  $external = if ($Name -eq "localdeploy") { @(Get-YbmExternalLocalDeployIds) } else { @() }
-  $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-  $commandLines = @{}
-  foreach ($process in $processes) {
-    $commandLines[[int]$process.ProcessId] = $process.CommandLine
-  }
-  $candidates = $processes | Where-Object {
-    $commandLine = $_.CommandLine
-    if (-not $commandLine) { return $false }
-    if ($external -contains [int]$_.ProcessId) { return $false }
-    if ($Name -eq "localdeploy" -and $commandLine -like "*LocalDeploy*") {
-      foreach ($pattern in $patterns) {
-        if ($commandLine -like "*$pattern*") { return $true }
-      }
-    }
-    # A `python -m agent_control.*` service is this checkout's when the checkout path is on its own
-    # command line or its parent's (the venv launcher); see Test-YbmServiceProcess. Matching the
-    # module name alone also stopped other checkouts' YBM, a second one started for a test or a demo.
-    return Test-YbmServiceProcess -CommandLine $commandLine -ParentCommandLine $commandLines[[int]$_.ParentProcessId] `
-      -Patterns $patterns -RootPath $rootPath
-  }
-  foreach ($candidate in $candidates) {
-    $process = Get-Process -Id ([int]$candidate.ProcessId) -ErrorAction SilentlyContinue
-    if ($process) {
-      Stop-YbmProcessTree -ProcessId $process.Id
-      Write-Host "Stopped orphan $Name process (pid $($process.Id))"
-    }
-  }
-}
-
-function Start-YbmService {
-  param(
-    [string]$Name,
-    [string]$ScriptPath,
-    [string]$ReadyUrl = $null,
-    [int]$ReadyTimeoutSeconds = 30,
-    [bool]$Required = $true
-  )
-
-  $pidFile = Join-Path $Script:YbmRunDir "$Name.pid"
-  if (Test-YbmPidAlive $pidFile) {
-    $existingPid = Get-Content -LiteralPath $pidFile
-    return [pscustomobject]@{ Status = "ready"; Required = $Required; Detail = "already running (pid $existingPid)" }
-  }
-
-  Stop-YbmOrphansForName -Name $Name
-  if ($ReadyUrl -and (Test-YbmHttpOk -Url $ReadyUrl -TimeoutSec 3)) {
-    return [pscustomobject]@{ Status = "ready"; Required = $Required; Detail = "already running (external), reachable at $ReadyUrl" }
-  }
-
-  $out = Join-Path $Script:YbmLogDir "$Name.out.log"
-  $err = Join-Path $Script:YbmLogDir "$Name.err.log"
-  Remove-Item -LiteralPath (Join-Path $Script:YbmRunDir "$Name.status.json") -ErrorAction SilentlyContinue
-
-  $supervisor = Join-Path $Script:YbmRoot "scripts\run_supervised.ps1"
-  $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$supervisor`" -Name `"$Name`" -ScriptPath `"$ScriptPath`""
-  $process = Start-Process -FilePath "powershell.exe" -ArgumentList $arguments -WorkingDirectory $Script:YbmRoot `
-    -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
-  Set-Content -LiteralPath $pidFile -Value $process.Id
-
-  # Truthful readiness: poll for a real signal instead of assuming success
-  # the instant Start-Process returns (see docs/archive/HISTORY.md P0).
-  $deadline = (Get-Date).AddSeconds($ReadyTimeoutSeconds)
-  while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 1
-    if ($ReadyUrl -and (Test-YbmHttpOk -Url $ReadyUrl -TimeoutSec 2)) {
-      return [pscustomobject]@{ Status = "ready"; Required = $Required; Detail = "reachable at $ReadyUrl (pid $($process.Id))" }
-    }
-    $status = Read-YbmServiceStatus -Name $Name
-    if ($status -and $status.status -eq "failed") {
-      return [pscustomobject]@{ Status = "failed"; Required = $Required; Detail = "$($status.message) - see .agent_control\logs\$Name.child.err.log" }
-    }
-    if (-not $ReadyUrl -and $status -and $status.status -eq "running") {
-      return [pscustomobject]@{ Status = "running"; Required = $Required; Detail = "process running (pid $($status.child_pid))" }
-    }
-  }
-
-  $status = Read-YbmServiceStatus -Name $Name
-  if ($status -and $status.status -eq "failed") {
-    return [pscustomobject]@{ Status = "failed"; Required = $Required; Detail = "$($status.message)" }
-  }
-  if ($ReadyUrl) {
-    return [pscustomobject]@{ Status = "warn"; Required = $Required; Detail = "started (pid $($process.Id)) but not reachable at $ReadyUrl within ${ReadyTimeoutSeconds}s - check logs" }
-  }
-  return [pscustomobject]@{ Status = "running"; Required = $Required; Detail = "started (pid $($process.Id))" }
 }
 
 function Invoke-YbmStart {
   param([string[]]$Argv)
-
-  $noTelegram = $Argv -contains "-NoTelegram"
-  $noWhatsApp = $Argv -contains "-NoWhatsApp"
-  $noWorker = $Argv -contains "-NoWorker"
-  $noScheduler = $Argv -contains "-NoScheduler"
-  $noLocalDeploy = $Argv -contains "-NoLocalDeploy"
-  $skipDoctor = $Argv -contains "-SkipDoctor"
-  # Only the installers pass this - never a bare `ybm.ps1 start`, which
-  # would otherwise pop a nuisance browser tab on every dev restart.
-  $openBrowser = $Argv -contains "-Open"
-
-  if (-not $skipDoctor) {
+  if ($Argv -notcontains "-SkipDoctor") {
     Invoke-YbmDoctor -Quiet
     if ($LASTEXITCODE -ne 0) {
       Write-Host ""
@@ -524,194 +418,27 @@ function Invoke-YbmStart {
     }
     Write-Host ""
   }
-
-  New-Item -ItemType Directory -Force -Path $Script:YbmRunDir, $Script:YbmLogDir | Out-Null
-
-  $results = [ordered]@{}
-
-  # LocalDeploy only when this install is set up for it. It is the author's own
-  # local model server: starting it everywhere cost every other user a 30 second
-  # wait and a warning on each launch, for a service that was never going to
-  # come up. YBM_LOCALDEPLOY_ROOT in .env is how a machine opts in.
-  if (-not $noLocalDeploy -and $env:YBM_LOCALDEPLOY_ROOT) {
-    $results["localdeploy"] = Start-YbmService -Name "localdeploy" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_localdeploy.ps1") `
-      -ReadyUrl "http://127.0.0.1:8000/health" -ReadyTimeoutSeconds 30 -Required $false
-  }
-
-  $env:PYTHONPATH = "$Script:YbmRoot\backend\src"
-  & (Get-YbmPython) -m agent_control.cli init-db | Out-Null
-
-  $results["backend"] = Start-YbmService -Name "backend" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_backend.ps1") `
-    -ReadyUrl "http://127.0.0.1:8765/health" -ReadyTimeoutSeconds 45 -Required $true
-
-  if (-not $noTelegram) {
-    # Same rule as the Python supervisor (_telegram_configured): only when
-    # Telegram is enabled AND has a token. Without a token poll-telegram exits
-    # at once, so a fresh install got a required service that crash-looped
-    # while the status line still said [OK].
-    & (Get-YbmPython) -m agent_control.cli channel-enabled telegram | Out-Null
-    $telegramReady = ($LASTEXITCODE -eq 0)
-    $global:LASTEXITCODE = 0
-    if ($telegramReady) {
-      $results["telegram_polling"] = Start-YbmService -Name "telegram_polling" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_telegram_polling.ps1") -Required $true
-    }
-  }
-  if (-not $noWhatsApp) {
-    # Gated on the config flag itself, like telegram_polling above - most
-    # installs never touch WhatsApp, and poll-whatsapp
-    # refuses to start at all when disabled (cli.py's poll_whatsapp), so
-    # attempting it anyway would crash-loop 4 times (~20s wasted) on every
-    # single `ybm start`/`ybm run`, for every user, and leave a permanently
-    # alarming "failed" status line for a feature nobody asked to run.
-    # `channel-enabled` fails closed (exit 1 = treat as disabled) on a
-    # broken config, matching build_service_specs()'s Python-path behavior.
-    & (Get-YbmPython) -m agent_control.cli channel-enabled whatsapp | Out-Null
-    $whatsAppEnabled = ($LASTEXITCODE -eq 0)
-    # Exit 1 here only means "WhatsApp is off", which is the default. Left in
-    # $LASTEXITCODE it outlives this function and the caller reads it as
-    # "startup failed" even though every service came up.
-    $global:LASTEXITCODE = 0
-    if ($whatsAppEnabled) {
-      # Required $false even when enabled: a bridge hiccup (crash, not yet
-      # linked) must not block the rest of the stack the way a required
-      # service would.
-      $results["whatsapp"] = Start-YbmService -Name "whatsapp" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_whatsapp.ps1") -Required $false
-    }
-  }
-  if (-not $noWorker) {
-    $results["worker"] = Start-YbmService -Name "worker" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_worker.ps1") -Required $true
-    $results["coding_session_watcher"] = Start-YbmService -Name "coding_session_watcher" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_coding_session_watcher.ps1") -Required $true
-  }
-  if (-not $noScheduler) {
-    $results["scheduler"] = Start-YbmService -Name "scheduler" -ScriptPath (Join-Path $Script:YbmRoot "scripts\services\run_scheduler.ps1") -Required $true
-  }
-
-  Write-Host ""
-  Write-Host "Startup summary:"
-  $width = ($results.Keys | Measure-Object -Property Length -Maximum).Maximum
-  $hardFailure = $false
-  foreach ($name in $results.Keys) {
-    $r = $results[$name]
-    $symbol = switch ($r.Status) {
-      "ready" { "[OK]  " }
-      "running" { "[OK]  " }
-      "warn" { "[WARN]" }
-      default { "[FAIL]" }
-    }
-    if ($r.Status -eq "failed" -and $r.Required) {
-      $hardFailure = $true
-    }
-    Write-Host "$symbol $($name.PadRight($width))  $($r.Detail)"
-  }
-  Write-Host ""
-  if ($hardFailure) {
-    Write-Host "One or more required services failed to start. See .agent_control\logs, or run '.\scripts\ybm.ps1 logs <service>'." -ForegroundColor Red
-    exit 1
-  }
-  $adminUrl = "http://127.0.0.1:8765/admin"
-  Write-Host "Admin UI:        $adminUrl"
-  Write-Host "Logs:            $Script:YbmLogDir"
-  if ($openBrowser) {
-    # Carries AGENT_ADMIN_TOKEN (if set) as a one-time ?token= URL param so
-    # the browser's very first request is already authenticated - a fresh
-    # install always generates a real token (bootstrap.run_setup), and
-    # nothing else in the UI collects one from the user. lib/api.ts strips
-    # it from the URL/history on load. Already loaded into $env: by this
-    # script's own top-level Import-DotEnv call.
-    $token = $env:AGENT_ADMIN_TOKEN
-    $target = if ($token) { "${adminUrl}?token=$token" } else { $adminUrl }
-    Start-Process $target
-  }
+  # Only the installers pass -Open: a plain start must not open a browser tab every time.
+  Invoke-YbmSupervisor -Verb "start" -Argv $Argv
+  if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
 function Invoke-YbmStop {
-  if (-not (Test-Path -LiteralPath $Script:YbmRunDir)) {
-    Write-Host "No stack pid directory found."
-  } else {
-    foreach ($pidFile in Get-ChildItem -LiteralPath $Script:YbmRunDir -Filter "*.pid") {
-      $name = [System.IO.Path]::GetFileNameWithoutExtension($pidFile.Name)
-      $stopFile = Join-Path $Script:YbmRunDir "$name.stop"
-      New-Item -ItemType File -Force -Path $stopFile | Out-Null
-      $processId = Get-Content -LiteralPath $pidFile.FullName -ErrorAction SilentlyContinue
-      if ($processId) {
-        $process = Get-Process -Id ([int]$processId) -ErrorAction SilentlyContinue
-        if ($process) {
-          Stop-YbmProcessTree -ProcessId $process.Id
-          Write-Host "Stopped $name (pid $processId)"
-        }
-      }
-      Remove-Item -LiteralPath $pidFile.FullName -Force
-      Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue
-    }
-  }
-  foreach ($name in $Script:YbmServiceOrder) {
-    Stop-YbmOrphansForName -Name $name
-  }
+  Invoke-YbmSupervisor -Verb "stop"
 }
 
 function Invoke-YbmStatus {
-  Write-Host "Service".PadRight(24) "Status".PadRight(10) "Detail"
-  foreach ($name in $Script:YbmServiceOrder) {
-    $status = Read-YbmServiceStatus -Name $name
-    if (-not $status) {
-      Write-Host "$($name.PadRight(24)) $("not running".PadRight(10))"
-      continue
-    }
-    # A status.json can outlive its process if the supervisor was killed
-    # before it could write a final "stopped" state - verify the pid is
-    # actually alive rather than trusting the file (see docs/archive/HISTORY.md P6).
-    $displayStatus = $status.status
-    if ($status.child_pid -and $displayStatus -eq "running" -and -not (Get-Process -Id ([int]$status.child_pid) -ErrorAction SilentlyContinue)) {
-      $displayStatus = "stale"
-    }
-    Write-Host "$($name.PadRight(24)) $($displayStatus.PadRight(10)) $($status.message) (pid $($status.child_pid), restarts $($status.restart_count))"
-  }
-  Write-Host ""
-  foreach ($check in @(
-    @{ Name = "LocalDeploy"; Url = "http://127.0.0.1:8000/health" },
-    @{ Name = "Backend"; Url = "http://127.0.0.1:8765/health" },
-    @{ Name = "Admin UI"; Url = "http://127.0.0.1:8765/admin" }
-  )) {
-    $ok = Test-YbmHttpOk -Url $check.Url -TimeoutSec 3
-    $mark = if ($ok) { "[OK]  " } else { "[DOWN]" }
-    Write-Host "$mark $($check.Name.PadRight(14)) $($check.Url)"
-  }
+  Invoke-YbmSupervisor -Verb "status"
 }
 
 function Invoke-YbmLogs {
   param([string]$Service, [string[]]$Argv)
   if (-not $Service) {
     Write-Host "usage: ybm logs <service> [-Follow] [-Tail N]"
-    Write-Host "services: $($Script:YbmServiceOrder -join ', ')"
+    Write-Host "services: backend, worker, coding_session_watcher, scheduler, telegram_polling, whatsapp, localdeploy, supervisor"
     return
   }
-  $follow = $Argv -contains "-Follow"
-  $tail = 40
-  for ($i = 0; $i -lt $Argv.Count; $i++) {
-    if ($Argv[$i] -eq "-Tail" -and $i + 1 -lt $Argv.Count) {
-      $tail = [int]$Argv[$i + 1]
-    }
-  }
-  $childOut = Join-Path $Script:YbmLogDir "$Service.child.out.log"
-  $childErr = Join-Path $Script:YbmLogDir "$Service.child.err.log"
-  $out = if (Test-Path -LiteralPath $childOut) { $childOut } else { Join-Path $Script:YbmLogDir "$Service.out.log" }
-  $err = if (Test-Path -LiteralPath $childErr) { $childErr } else { Join-Path $Script:YbmLogDir "$Service.err.log" }
-  if (-not (Test-Path -LiteralPath $out) -and -not (Test-Path -LiteralPath $err)) {
-    Write-Host "No logs found for '$Service' yet."
-    return
-  }
-  Write-Host "=== $out ==="
-  if (Test-Path -LiteralPath $out) {
-    Get-Content -LiteralPath $out -Tail $tail -Wait:$follow
-  }
-  if (-not $follow -and (Test-Path -LiteralPath $err)) {
-    $errContent = Get-Content -LiteralPath $err -Tail $tail -ErrorAction SilentlyContinue
-    if ($errContent) {
-      Write-Host ""
-      Write-Host "=== $err ==="
-      $errContent | Write-Host
-    }
-  }
+  Invoke-YbmSupervisor -Verb "logs" -Argv (@($Service) + $Argv)
 }
 
 function Invoke-YbmTest {

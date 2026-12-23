@@ -250,5 +250,5 @@ Windows wrapper command for your install.
 `ybm doctor` checks the runtime, ports, model, and the capability configuration and says what to fix.
 Stop everything with the command for how you started it: `run.bat stop` or `./run.sh stop` from a checkout,
 `.\scripts\ybm.ps1 stop` in the install folder for a Windows installer copy (the MSI and `Install-YBM.bat`),
-or `ybm stop` on macOS and Linux. The two Windows and cross-platform supervisors are separate, so
-`ybm stop` does not see services the PowerShell wrapper started.
+or `ybm stop` on macOS and Linux. They all talk to the same supervisor, so any of them stops what another one started.
+A service that ends by itself is started again after a few seconds; one that keeps failing is given up, and `ybm status` says why.

@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 SERVICE_STALE_SECONDS = 30
 
-# The complete set of names ybm.ps1/supervisor.py ever supervise - static
+# The complete set of names supervisor.py ever starts - static
 # regardless of config (whether each is currently *expected* to run does
 # vary, via _expected_services below). The admin log-viewer endpoint
 # (docs/archive/UI_UX_AUDIT.md Phase 9) validates against this before turning a

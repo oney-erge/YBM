@@ -296,7 +296,8 @@ session data.
 Invoke-RestMethod http://127.0.0.1:8765/health
 ```
 
-Use service scripts under `scripts/services/` directly only when debugging one process in isolation.
+To debug one service in isolation, stop YBM and start it by hand from the repo root, for example
+`backend\.venv\Scripts\python -m agent_control.cli run-worker`.
 
 ## Local data
 
