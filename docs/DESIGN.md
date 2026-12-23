@@ -56,19 +56,22 @@ rejected, and the home is fixed instead.
 **Design.** Anything else. In the same series of pull requests it:
 
 1. adds an entry to section 5 of this file: the problem, which home changes, what it replaces;
-2. **deletes what it replaces**, not "later";
+2. **deletes what it replaces**. What has to stay for a while is named in the entry with a day: "**Still to delete by 2027-02-01.** The old loop in
+   `x.py`". Once that day has passed, no Design change is accepted until it is gone or the entry says why it stays;
 3. re-records the recorded scenario fixtures when it changes a prompt, a tool schema or the workspace layout;
-4. compares the same live cases before and after, and says the numbers.
+4. compares the same live cases before and after, and says the numbers. The entry says which of them come from a real model and what was not tried.
 
 A change that touches no product code (docs, tests, CI, dependencies) needs no label.
 
 ## 4. What enforces it
 
 - `scripts/check_design_change.py`, run by the `design-rule` job of CI on every pull request (seconds). It fails when no label or two labels are
-  ticked, when a Minimal change adds something only a Design change may, and when a Design change has no entry here.
-- `docs/design_baseline.json`: two counts that may only go down: the patterns that match wording in the code that reads messages and tool calls, and the
-  lines of `call_rewrites.py`. A change that lowers a count writes it down (`python scripts/check_design_change.py --update-baseline`) so it cannot creep
-  back; a count goes up only in a Design change that says so.
+  ticked, when a Minimal change adds something only a Design change may, when a Design change has no entry here, when a new entry does not say what failed,
+  its home, what it replaces and deletes, and how it was measured, and when an earlier entry's day for deleting something has passed.
+- `docs/design_baseline.json`: three counts that may only go down: the patterns that match wording in the code that reads messages and tool calls, the
+  lines of `call_rewrites.py`, and the lines of the engine (`orchestration/` and `jobs/`). A change that lowers a count writes it down
+  (`python scripts/check_design_change.py --update-baseline`) so it cannot creep back; a count goes up only in a Design change that says so. The engine's
+  count may be 100 lines off before either is asked, so that a fix does not have to touch it.
 - The pull request template carries the two boxes, and `AGENTS.md` carries the rule for anyone working in the repository.
 
 ## 5. Design entries

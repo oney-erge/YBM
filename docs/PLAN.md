@@ -263,7 +263,8 @@ others: after each one the assistant is better than before.
 | **E7 Watch and tap** | The live page and the Mini App | M | From the phone, outside the house, I watch a run and tap a button in it; a stranger with the address gets nothing |
 | **E8 Proof** | Three days without me, with a restart; the suites once more on 9B and 27B; the same `screen` cases once on another open assistant with the same model; release | S, and three days | Numbers in [MEASURED.md](MEASURED.md), the misses too |
 
-After E3, a third count may only go down (`design_baseline.json`): the lines of `orchestration/` and `jobs/`.
+A third count may only go down (`design_baseline.json`): the lines of `orchestration/` and `jobs/`. While E3 is built beside the old loop it raises the count, and its entry in
+[DESIGN.md](DESIGN.md) says what is still to be deleted and by when.
 
 How each step is checked: unit tests on every change (under a minute); the live cases of its area before and after, on the same model; the full suites once at the end of the step, without
 anybody waiting for them. Pass marks from the earlier plan stay: everyday 32 of 32, hands at least 17 of 20 when it has 20 cases, memory at least 90 percent, zero false claims.
