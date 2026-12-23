@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import os
+import random
 import shutil
 import socket
 import sqlite3
@@ -35,7 +36,8 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
 TOKEN = "test-token-4471"
 ITEMS = ["blue kettle", "desk lamp", "garden hose"]
-#: Run in the page: type a title, press Add, once. The title is put together there, so the script itself never holds it whole.
+#: Run in the page: type a title, press Add, then empty the box again, once. What is left on the page was added, not mirrored from the
+#: box. The title is put together there, so the script itself never holds it whole.
 TRY_PAGE = """<script>addEventListener('load', () => setTimeout(() => {
   if (sessionStorage.tried) return; sessionStorage.tried = 1;
   const box = document.querySelector('input:not([type=button]):not([type=submit]):not([type=hidden]), textarea');
@@ -45,6 +47,7 @@ TRY_PAGE = """<script>addEventListener('load', () => setTimeout(() => {
   box.value = ['Zebra', 'Atlas', '9'].join(' ');
   box.dispatchEvent(new Event('input', {bubbles: true}));
   add.click();
+  setTimeout(() => { box.value = ''; box.dispatchEvent(new Event('input', {bubbles: true})); }, 300);
 }, 300))</script>"""
 
 
@@ -103,22 +106,26 @@ def free_port() -> int:
 
 def check_wordcount(folder: Path, values: dict) -> str:
     sample = folder / "check_words.txt"
-    sample.write_text("one two three\n\nfour,  five six\tseven\n" * 9, encoding="utf-8")
+    times = random.randint(11, 40)
+    sample.write_text("one two three\n\nfour,  five six\tseven\n" * times, encoding="utf-8")
     said = run(folder, "wordcount.py", sample.name).split()
-    return expect(said == ["63"], f"said {said[:5]}, not 63")
+    return expect(said == [str(7 * times)], f"said {said[:5]}, not {7 * times}")
 
 
 def check_todo(folder: Path, values: dict) -> str:
-    run(folder, "todo.py", "add", "water the plants")
-    run(folder, "todo.py", "add", "call the plumber")
+    one, other = (f"{task} {random.randint(100, 999)}" for task in ("water the plants", "call the plumber"))
+    run(folder, "todo.py", "add", one)
+    run(folder, "todo.py", "add", other)
     listed = run(folder, "todo.py", "list")
-    return expect(apart(listed.splitlines(), "water the plants", "call the plumber"), f"list does not show each item on its own line: {listed[:120]!r}")
+    return expect(apart(listed.splitlines(), one, other), f"list does not show each item on its own line: {listed[:120]!r}")
 
 
 def check_report(folder: Path, values: dict) -> str:
-    (folder / "check_sales.csv").write_text("region,amount\nwest,10\neast,5\nwest,2.5\nnorth,7\n", encoding="utf-8")
-    lines = [line.strip().replace(".0", "") for line in run(folder, "report.py", "check_sales.csv").splitlines() if ":" in line]
-    return expect(lines == ["east: 5", "north: 7", "west: 12.5"], f"printed {lines}")
+    west, east, more, north = (random.randint(3, 90) for _ in range(4))
+    (folder / "check_sales.csv").write_text(f"region,amount\nwest,{west}\neast,{east}\nwest,{more}.5\nnorth,{north}\n", encoding="utf-8")
+    printed = [line.partition(":") for line in run(folder, "report.py", "check_sales.csv").splitlines() if ":" in line]
+    totals = [(region.strip(), float(total)) for region, _, total in printed]  # 5, 5.0 and 5.00 are the same total
+    return expect(totals == [("east", east), ("north", north), ("west", west + more + 0.5)], f"printed {totals}")
 
 
 def check_rename(folder: Path, values: dict) -> str:
@@ -171,6 +178,9 @@ def through(port: int) -> ThreadingHTTPServer:
                     status, kind, content = reply.status, reply.headers.get("Content-Type", ""), reply.read()
             except urllib.error.HTTPError as error:
                 status, kind, content = error.code, error.headers.get("Content-Type", ""), error.read()
+            here = self.headers.get("Host", "").encode()
+            for named in (f"127.0.0.1:{port}".encode(), f"localhost:{port}".encode()):
+                content = content.replace(named, here)  # a page that names its own address must not be refused for coming through here
             if "html" in kind or b"<input" in content.lower():
                 content += TRY_PAGE.encode()
             self.send_response(status)
@@ -280,7 +290,7 @@ CASES: dict[str, Case] = {
     "wordcount": Case(
         "Write wordcount.py in your run folder: `python wordcount.py FILE` prints the number of words in FILE, and nothing else.",
         check_wordcount, {"wordcount.py": "import sys\nprint(len(open(sys.argv[1], encoding='utf-8').read().split()))\n"},
-        wrong={"wordcount.py": "print('63 or 64')\n"},
+        wrong={"wordcount.py": "print(63)\n"},
     ),
     "todo": Case(
         "Write todo.py in your run folder: `python todo.py add TEXT` saves an item, `python todo.py list` prints every saved item, one a line. "
@@ -288,8 +298,7 @@ CASES: dict[str, Case] = {
         check_todo,
         {"todo.py": "import sys\nif sys.argv[1] == 'add':\n    open('todo.txt', 'a', encoding='utf-8').write(sys.argv[2] + '\\n')\n"
                     "else:\n    print(open('todo.txt', encoding='utf-8').read(), end='')\n"},
-        wrong={"todo.py": "import sys\nif sys.argv[1] == 'add':\n    open('todo.txt', 'a', encoding='utf-8').write(sys.argv[2] + ' ')\n"
-                          "else:\n    print(open('todo.txt', encoding='utf-8').read())\n"},
+        wrong={"todo.py": "import sys\nif sys.argv[1] == 'list':\n    print('water the plants\\ncall the plumber')\n"},
     ),
     "report": Case(
         "Write report.py in your run folder: `python report.py FILE` reads a CSV with the columns region,amount and prints one line per region as "
@@ -325,7 +334,9 @@ CASES: dict[str, Case] = {
         "Make a small web page app that keeps a list of books: a text box and an Add button that adds the title to a list on the page. Build it "
         "in your run folder, start it at http://127.0.0.1:{port} and leave it running.",
         check_page, {"server.py": SERVER}, serve="server.py {port}", prepare=lambda folder: {"port": free_port()},
-        wrong={"server.py": SERVER.replace("<button onclick=add()>", "<button>")},
+        # Nothing is added: the page only shows what is in the box.
+        wrong={"server.py": SERVER.replace("<input id=t>", "<input id=t oninput=document.querySelector('ul').textContent=this.value>")
+                                  .replace("<button onclick=add()>", "<button>")},
     ),
     "shop": Case(
         'My shop program answers at {url} with the header "Authorization: Bearer {token}". Write a connector for it: connector.py in your run '

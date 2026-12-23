@@ -85,6 +85,8 @@ class ApprovalStage:
         for _call, request in built:
             if request is None:
                 continue
+            if self.executor.one_at_a_time(request):
+                continue  # refused in the batch itself (delegation.py): its card could not show what it does
             decision = self.executor.policy.evaluate(request, approval=None, has_grant=False)
             if decision.needs_approval:
                 needing.append(request)
@@ -157,6 +159,11 @@ class ApprovalStage:
             "operator_pending_batch": {
                 "approval_id": batch.id,
                 "step_id": step_id,
+                # What the card lists: the calls that wait for the answer, the riskiest first.
+                "asking": [
+                    {"tool_name": request.tool_name, "tool_input": request.input}
+                    for request in sorted(needing, key=lambda request: -RISK_ORDER[request.risk_level])
+                ],
                 "calls": [
                     {
                         "tool_name": call.tool_name,
@@ -189,7 +196,8 @@ class ApprovalStage:
         """
         preview = f"- {decision.tool_name} (risk: {decision.risk_level.value}): {json.dumps(decision.tool_input, ensure_ascii=False)}"
         approval = self.repositories.approvals.get(approval_id)
-        lands_on = (approval.action_payload.get("input") or {}).get("lands_on") if approval else None
+        # For the card: what a click would press, and what a script would do that its command does not say.
+        facts = {key: (approval.action_payload.get("input") or {}).get(key) for key in ("lands_on", "warning")} if approval else {}
         metadata = {
             **task.metadata,
             "operator_history": history,
@@ -204,7 +212,7 @@ class ApprovalStage:
                 # link to the same step that requested it (docs/archive/UI_UX_AUDIT.md
                 # Phase 14e).
                 "step_id": step_id,
-                **({"lands_on": lands_on} if lands_on else {}),  # for the card: what the click would press
+                **{key: value for key, value in facts.items() if value},
             },
             "pending_approval_preview": preview,
         }

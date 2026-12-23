@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 from agent_control.storage.audit import AuditLogger
-from agent_control.channels.live_card import newest_picture, phone_copy
+from agent_control.channels.live_card import newest_picture, phone_copy, unchecked_after
 from agent_control.config import AppSettings
 from agent_control.config_sync import config_fingerprint
 from agent_control.orchestration.check_entries import CHECK_ENTRY_NAMES
@@ -135,17 +135,18 @@ def build_app(
     live: list = [settings, config_fingerprint() if reload else None]  # the settings as they are now, and the files they came from
     #: Per task, the picture a tap or keys were already sent from; one at a time, so that two taps cannot both use it.
     acted: dict[str, str] = {}
-    one_at_a_time = threading.Lock()
+    one_at_a_time, reading = threading.Lock(), threading.Lock()
 
     def may_control() -> bool:
         """Read every time: switching desktop control off ends the taps at once."""
-        if reload is not None and (mark := config_fingerprint()) != live[1]:
-            live[1] = mark
-            try:
-                live[0] = reload()
-            except Exception as exc:  # noqa: BLE001 - settings that do not load allow nothing
-                logger.warning("live_page_settings_not_loaded: %s", str(exc)[:200])
-                live[0] = None
+        with reading:  # a second request must not go on with the settings from before the change
+            if reload is not None and (mark := config_fingerprint()) != live[1]:
+                try:
+                    live[0] = reload()
+                except Exception as exc:  # noqa: BLE001 - settings that do not load allow nothing
+                    logger.warning("live_page_settings_not_loaded: %s", str(exc)[:200])
+                    live[0] = None
+                live[1] = mark
         return screen is not None and live[0] is not None and _may_control(live[0])
 
     def controllable(task: TaskRecord) -> bool:
@@ -217,7 +218,9 @@ def build_app(
             if frame != newest.name:
                 raise HTTPException(status_code=409, detail="the picture changed: tap again on the new one")
             try:
-                if acted.get(task.id) == frame or time.time() - newest.stat().st_mtime > FRESH_SECONDS:
+                # A newer picture that could not be checked is not shown, but it says the screen has moved on since this one.
+                later = unchecked_after(task.id, desktop, newest)
+                if later or acted.get(task.id) == frame or time.time() - newest.stat().st_mtime > FRESH_SECONDS:
                     checked = not is_unchecked(look(task.id))
                     raise HTTPException(status_code=409, detail=(
                         "that picture was old, so nothing was done: here is the screen as it is now" if checked
@@ -319,9 +322,11 @@ async function post(path, body) {
   const said = await answer.json();
   if (!answer.ok || said.note) alert(said.detail || said.note);
   refresh();
+  return answer.ok;
 }
 
-document.getElementById("send").onclick = () => { if (text.value) post("api/type", { task: typingFor, frame: typingFrame, text: text.value }); text.value = ""; };
+// The text stays in the box until the computer took it: a refused tap must not lose it.
+document.getElementById("send").onclick = async () => { if (text.value && await post("api/type", { task: typingFor, frame: typingFrame, text: text.value })) text.value = ""; };
 document.getElementById("enter").onclick = () => post("api/type", { task: typingFor, frame: typingFrame, enter: true });
 
 async function signal(task, action) {

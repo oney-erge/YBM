@@ -65,14 +65,22 @@ class ToolExecutor:
 
     async def execute(self, request: ToolCallRequest, approval_id: str | None = None) -> ToolCallResult:
         request, validation_error = self._validated_request(request)
-        # What a click lands on is part of what the call is: the money check and the approval must see it (tools/computer_use.py).
-        lands_on = getattr(self.adapters.get(request.tool_name), "lands_on", None)
-        if lands_on is not None and not validation_error:
-            # An approved call replays the name it was approved with (the tool looks again before it presses); else the last look names it.
+        # What a call would do that its words do not say is part of what the call is: policy, the money check and the approval must see
+        # it. What a click lands on (tools/computer_use.py); that a script deletes files (tools/code_interpreter.py).
+        adapter = self.adapters.get(request.tool_name)
+        hooks = {key: hook for key in ("lands_on", "warning") if (hook := getattr(adapter, key, None)) is not None}
+        if hooks and not validation_error:
+            # An approved call replays what it was approved with (the tool looks again before it acts); else the adapter says.
             approved = self.repositories.approvals.get(approval_id) if approval_id else None
-            name = str((approved.action_payload.get("input") or {}).get("lands_on") or "") if approved else lands_on(request)
-            given = {key: value for key, value in request.input.items() if key != "lands_on"}  # never the model's to say
-            request = request.model_copy(update={"input": {**given, **({"lands_on": name} if name else {})}})
+            facts = {
+                key: str((approved.action_payload.get("input") or {}).get(key) or "") if approved else hook(request)
+                for key, hook in hooks.items()
+            }
+            given = {key: value for key, value in request.input.items() if key not in ("lands_on", "warning")}  # never the model's to say
+            request = request.model_copy(update={
+                "input": {**given, **{key: value for key, value in facts.items() if value}},
+                "requires_approval": request.requires_approval or bool(facts.get("warning")),
+            })
         # Persist only a sanitized copy. The live request still reaches the
         # adapter unchanged (a credential may be required to perform the
         # operation), but task traces and the admin API must never become a
@@ -115,10 +123,8 @@ class ToolExecutor:
             ),
             None,
         ) if approval is None else None
-        has_grant = grant is not None
         spends = payment_reason(request)
-        if spends is not None:
-            has_grant = False  # a grant ("Allow for this task") never covers money
+        has_grant = grant is not None and spends is None and not self._destroys(request)  # "Allow for this task" covers neither
         decision = self.policy.evaluate(request, approval=approval, has_grant=has_grant)
         if decision.needs_approval and spends is None and self._away_allows(request):
             # Away mode: the person chose this group for a few hours. It is recorded as a decision, like every approval.
@@ -135,6 +141,8 @@ class ToolExecutor:
         if decision.needs_approval or forced:
             definition = self.tool_definitions.get(request.tool_name)
             reason = definition.approval_reason(request.input) if definition else None
+            if warning := request.input.get("warning"):
+                reason = f"{reason + '; ' if reason else ''}{warning}"
             if spends is not None:
                 reason = f"{reason + '; ' if reason else ''}this spends money: {spends}"
             summary = f"Approve {request.tool_name} using {request.capability.value}: {reason}" if reason else None
@@ -259,7 +267,28 @@ class ToolExecutor:
         definition = self.tool_definitions.get(request.tool_name)
         if self.away_groups is None or not request.task_id or (definition is not None and definition.requires_approval(request.input)):
             return False
+        if self._destroys(request):
+            return False
         return away.allows(self.repositories.tasks.get(request.task_id), request, self.away_groups())
+
+    def _destroys(self, request: ToolCallRequest) -> bool:
+        """Critical because of what this call would do (a delete), not because of the kind of tool it is: no standing yes covers it,
+        neither "Allow for this task" nor away mode."""
+        if request.input.get("warning"):
+            return True
+        definition = self.tool_definitions.get(request.tool_name)
+        if definition is None or request.risk_level != RiskLevel.CRITICAL:
+            return False
+        operation = str(request.input.get("operation") or definition.default_operation or "")
+        return definition.operation_risks.get(operation) not in (None, RiskLevel.CRITICAL)
+
+    def one_at_a_time(self, request: ToolCallRequest) -> bool:
+        """A click or a key, and a call with a warning, is never one of a batch: a batch's card could not show what it does."""
+        adapter = self.adapters.get(request.tool_name)
+        if getattr(adapter, "lands_on", None) is not None and request.input.get("operation") == "act":
+            return True
+        warning = getattr(adapter, "warning", None)
+        return bool(warning is not None and warning(request))
 
     def _grant_is_for(self, grant: ApprovalGrant, request: ToolCallRequest) -> bool:
         """An operation that asks in its own words (a command, sending mail, installing) is covered only by a yes to that same

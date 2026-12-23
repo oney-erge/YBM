@@ -246,3 +246,13 @@ works", `channels/live_page.py`, with the screen of `tools/screen.py`. **What it
 capability and control switched on (read again on every request): a tap on the desktop picture clicks there, and text and Enter can be typed. Only while the task is paused, clarifying or awaiting approval and nothing else runs, only on the newest picture when it is under a minute old (else a new one is taken), only from a page
 opened within the last hour, and each action is recorded without its text. The owner's own tap is not held by the money check. **What it replaces and deletes.** Nothing.
 **Measured.** Unit tests (`test_live_page.py`) with a stand-in screen. Not tried on a real screen or from a phone.
+
+### S1. What a third review broke (2026-12-22)
+
+**What failed.** A review that tried to break the rules of E1, E2, E4 and E7 got through: a purchase click could be approved from a card that showed only the model's own goal;
+Space, a button in a window behind, a long page, and buttons named "Pay" or "Order now" were not judged; `cmd /c"del x"` ran with deletion off; masking a secret could hide the
+rest of a command; a batch card could drop the delete at its end; an unchecked screenshot could be sent by its path. **Home.** The same ones: `orchestration/autonomy.py`,
+`tools/computer_use.py`, `tools/screen.py`, `orchestration/executor.py`, `human_text.py`. **What it adds.** One idea, twice: what a call would do that its words do not say is
+put on the call by the tool before policy reads it (what a click lands on; that a script deletes), so the card, the money check and the grants see it. A desktop action and a
+call with such a warning are never part of a batch. **What it replaces and deletes.** The refusal of every script that deletes (it asks instead). **Measured.** A unit test for
+each case the review gave, and the whole suite. None of it was tried with a model or on a real window beyond reading the controls of one.

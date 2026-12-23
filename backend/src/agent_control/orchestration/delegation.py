@@ -153,6 +153,13 @@ class DelegationStage:
                 risk_level=effective_operator_risk(tool_def, tool_input, call.risk_level),
                 input=tool_input, origin=batch_origin, parent_step_id=step_id,
             )
+            if self.executor.one_at_a_time(request):
+                return {
+                    "tool_name": tool_name, "input": tool_input, "status": "failed",
+                    "error": "this is done one at a time, so it was not run: call it alone with call_tool",
+                    "parallel": True, "origin": batch_origin, "step_id": step_id,
+                    **normalization,
+                }
             # On a resumed batch each call carries the approval minted for it,
             # keyed by exactly what was shown to the human.
             # Keyed by the call as it was bound when the person approved it (see _batch_requests).

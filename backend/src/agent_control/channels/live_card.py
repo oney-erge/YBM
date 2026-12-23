@@ -37,6 +37,12 @@ def with_watch(keyboard: dict[str, Any] | None, url: str, chat_id: str) -> dict[
     return {"inline_keyboard": [*keyboard["inline_keyboard"], [{"text": "Watch", "web_app": {"url": url}}]]}
 
 
+def unchecked_after(task_id: str, folder: Path, picture: Path) -> bool:
+    """Whether the task has a picture newer than this one that could not be checked for password boxes: the screen has moved on."""
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", task_id).strip("._")
+    return any(path.stat().st_mtime_ns > picture.stat().st_mtime_ns for path in folder.glob(f"{safe}_*_unchecked.png"))
+
+
 def newest_picture(task_id: str, folders: list[Path]) -> Path | None:
     """The last picture this task saved, or None. The adapters name theirs after the task."""
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", task_id).strip("._")
