@@ -64,10 +64,10 @@ Where each job lives is in [docs/DESIGN.md](docs/DESIGN.md). Every change to `ba
 - **Minimal**: it fits a home in DESIGN.md and adds no module, table, config key, tool or tool operation, prompt file or pattern that matches wording, in at most
   150 lines, with the failing case it fixes and a test.
 - **Design**: anything else. It adds an entry to DESIGN.md, deletes what it replaces in the same series, re-records the fixtures it changes, and compares the same
-  live cases before and after.
+  live cases before and after. What has to stay for a while gets a day in the entry ("**Still to delete by 2027-02-01.** ..."), and the check holds you to it.
 
-A fix for one wording, one tool habit or one example is neither: it is refused, and the home is fixed instead. Two counts may only go down
-(`docs/design_baseline.json`): the patterns that match wording and the lines of `call_rewrites.py`.
+A fix for one wording, one tool habit or one example is neither: it is refused, and the home is fixed instead. Three counts may only go down
+(`docs/design_baseline.json`): the patterns that match wording, the lines of `call_rewrites.py`, and the lines of `orchestration/` and `jobs/`.
 
 ## Supported Commands
 
