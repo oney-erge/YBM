@@ -20,7 +20,7 @@ from agent_control.schemas import Capability, ToolCallRequest
 from agent_control.tools import ask_each
 from agent_control.tools.contracts import DocumentManageInput
 from agent_control.tools.document_manage import DocumentManageAdapter, _verify_document_manage
-from tests.helpers import make_repos
+from helpers import make_repos
 
 RECEIPTS = {
     "c.txt": "Green Grocer\n3 March 2026\nTOTAL 12.50",

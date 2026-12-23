@@ -40,6 +40,15 @@ def test_a_file_the_request_asks_for_that_is_not_there_is_named(tmp_path):
     assert "no file with this name" not in found and "# Both" in found
 
 
+def test_two_folders_and_an_address_in_one_sentence_are_told_apart(tmp_path):
+    """The path is read the same way on every system: spaces belong to it, and an address before it does not swallow it."""
+    for name in ("in here", "out there"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / f"{name[:2]}.txt").write_text("x\n", encoding="utf-8")
+    found = _facts(tmp_path, f"Compare http://127.0.0.1:9/list with {tmp_path / 'in here'} and {tmp_path / 'out there'} please")
+    assert "1 entries: in.txt" in found and "1 entries: ou.txt" in found
+
+
 def test_a_file_the_task_changed_that_is_gone_is_said_to_be_gone(tmp_path):
     assert "report.md: not there now" in _facts(tmp_path, "x", files_created=["report.md"], workspace_dir=str(tmp_path))
 

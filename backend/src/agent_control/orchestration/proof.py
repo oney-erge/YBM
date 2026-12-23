@@ -32,7 +32,7 @@ _HEAD_LINES = 6
 _MAX_READ_BYTES = 400_000
 _CHANGED_KEYS = ("tables", "changed_paths", "files_created", "files_modified", "changed_files", "organized_paths")
 _TEXT = frozenset({".txt", ".md", ".csv", ".tsv", ".json", ".py", ".html", ".htm", ".js", ".ts", ".css", ".log", ".xml", ".yaml", ".yml", ".ini", ".toml", ".bat", ".ps1", ".sh"})
-_PATH = re.compile(r"[A-Za-z]:[\\/](?:(?![A-Za-z]:[\\/])[^\"'<>|?*\r\n])*|(?<![\w/:.])/(?:[\w.+-]+/)*[\w.+-]+")
+_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/](?:(?![A-Za-z]:[\\/])[^\"'<>|?*\r\n])*|(?<![\w/:.])/(?:(?!\s/)[^\"'<>|?*\r\n])*")
 #: Effects after which something in the world is different: worth a second look even when the answer quotes nothing.
 _CHANGES = frozenset({"created", "modified", "moved", "deleted"})
 
