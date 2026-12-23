@@ -286,6 +286,17 @@ replaces and deletes.** Five ways to find the repository, the setup's refusal to
 the locked dependencies and with the newest ones. That found one that would have broken every voice note: `av` 19 with `faster-whisper` 1.2.1, so `av` stays below 19. No live case of a
 model changes with this.
 
+### R4. Another agent asks, the owner decides (2026-12-23)
+
+**What failed.** `ybm-mcp` let another agent give YBM work and little else. A call of such a task that needed the owner's yes was shown in the console only, so on the phone nothing
+happened and the task ended when the time was up. The agent could not read what had been done. And it could answer a question that YBM had asked the owner about a task of their own.
+The daily morning line had the first fault too: it went to the chat of the newest task, and was lost when that task came from the console or from an agent. **Home.** `mcp_server.py`
+for the agent's side, `RoutingNotificationSink` in `cli.py` for the owner's. **What it adds.** (1) `task_receipt`, `waiting_approvals` and `undo_task`, each over what the console
+already uses. (2) What waits for the owner is asked on their phone, with who asked and for what. (3) `TaskRepository.owners_chat()`, the one place that knows where the owner writes
+from. **The rule.** Another agent never decides for the owner: the server has no way to approve anything, a test reads its source for one, and it answers only the questions of tasks
+it made. **What it replaces and deletes.** The morning line's own guess. **Left out.** Asking the owner about something the other agent wants to do itself: that waits for the
+comparison with Hermes ([PLAN.md](PLAN.md)), which decides whether YBM becomes that layer. **Measured.** Unit tests over a real MCP connection. No live case of a model changes with this.
+
 ### S1. What a third review broke (2026-12-22)
 
 **What failed.** A review that tried to break the rules of E1, E2, E4 and E7 got through: a purchase click could be approved from a card that showed only the model's own goal;

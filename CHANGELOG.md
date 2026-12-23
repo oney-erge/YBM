@@ -15,6 +15,7 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Another agent (Claude Code, Codex) can read what a task did, see what waits for the owner and ask for a move to be undone, over `ybm-mcp`. What such a task needs approval for is asked on the phone; it was shown in the console only (docs/DESIGN.md, R4).
 - YBM works as a Python package, without its repository (docs/DESIGN.md, R3): `ybm` alone sets up what is missing, starts everything, opens the console and ends it all with Ctrl+C. Settings, history and logs are in `.ybm` in the home folder, or where `YBM_HOME` says. The release has the package, and the CI uses it with an empty home folder on every change.
 - An account the assistant made for the person is told to them: after the answer, a message of its own gives the site, the username and the password (the model never saw the password: the vault made it, the browser typed it). `AccountVault.made_by(task_id)` reads what that task made; the standard answer still strips credentials. The console's Accounts page keeps the record. The message is sent as private: the audit trail records that it was sent, not what it said, so the password is never kept in the database or its backups (the branch as first written stored it in the clear; found 11/20 before it merged).
 - Replays of real runs for the README, the oneyerge.com tour and a browser demo (`docs/demo`). One page draws a phone and the computer from the logs of three runs on Qwen3.5 9B (finding the Steam games, organizing 24 downloads with an approval, writing and starting a small web page), with the real-time clock and the playback speed on screen. `build_data.py` reads the runs, `record.mjs` records any scene frame by frame, and `test_web.mjs` plays the browser version like a visitor. The README opens with the Organize replay and shows the other two; the social preview image was redrawn from the same frames.
@@ -29,6 +30,8 @@ versions follow [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The daily morning line reaches the phone also when the newest task came from the console or from another agent.
+- An agent connected over MCP can no longer answer a question that was asked of the owner.
 - The console shows which services run on Linux and macOS, and finds the logs on Windows: it read files that only the other supervisor wrote.
 - A backup is a snapshot that SQLite makes while the assistant goes on working, and it is opened and checked before it is kept. The file was copied as it lay on the disk, and one of seven real backups could not be opened. A failed check is made again the next day.
 
