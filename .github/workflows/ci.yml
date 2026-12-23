@@ -194,6 +194,11 @@ jobs:
       - run: npx tsc -b --noEmit
       - run: npm run lint
       - run: npm run build
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - name: Use the Python package with an empty home folder
+        run: uv run --no-project ../scripts/check_package.py
       - run: npm audit --audit-level=high
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e

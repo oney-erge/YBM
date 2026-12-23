@@ -9,94 +9,6 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "agent-control-backend"
-version = "0.2.1"
-source = { editable = "." }
-dependencies = [
-    { name = "anthropic" },
-    { name = "cryptography" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "json-repair" },
-    { name = "mcp" },
-    { name = "pandas" },
-    { name = "pillow" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-    { name = "pypdf" },
-    { name = "pyyaml" },
-    { name = "structlog" },
-    { name = "uvicorn" },
-    { name = "websocket-client" },
-]
-
-[package.optional-dependencies]
-desktop = [
-    { name = "mss" },
-    { name = "pyautogui" },
-    { name = "pygetwindow" },
-    { name = "pywinauto", marker = "sys_platform == 'win32'" },
-]
-dev = [
-    { name = "pytest-testmon" },
-    { name = "ruff" },
-]
-e2e = [
-    { name = "telethon" },
-]
-test = [
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-xdist" },
-    { name = "respx" },
-]
-tray = [
-    { name = "pystray" },
-]
-voice = [
-    { name = "faster-whisper" },
-    { name = "kokoro-onnx" },
-    { name = "numpy" },
-    { name = "pyarrow" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anthropic", specifier = ">=0.40" },
-    { name = "cryptography", specifier = ">=50.0.0" },
-    { name = "fastapi", specifier = ">=0.115" },
-    { name = "faster-whisper", marker = "extra == 'voice'", specifier = ">=1.1" },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "json-repair", specifier = ">=0.59" },
-    { name = "kokoro-onnx", marker = "extra == 'voice'", specifier = ">=0.5" },
-    { name = "mcp", specifier = ">=1.2,<2" },
-    { name = "mss", marker = "extra == 'desktop'", specifier = ">=10.0" },
-    { name = "numpy", marker = "extra == 'voice'", specifier = ">=2.0.2" },
-    { name = "pandas", specifier = ">=2.2" },
-    { name = "pillow", specifier = ">=10.0" },
-    { name = "pyarrow", marker = "extra == 'voice'", specifier = ">=24" },
-    { name = "pyautogui", marker = "extra == 'desktop'", specifier = ">=0.9.54" },
-    { name = "pydantic", specifier = ">=2.8" },
-    { name = "pydantic-settings", specifier = ">=2.4" },
-    { name = "pygetwindow", marker = "extra == 'desktop'", specifier = ">=0.0.9" },
-    { name = "pypdf", specifier = ">=5.0" },
-    { name = "pystray", marker = "extra == 'tray'", specifier = ">=0.19" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
-    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
-    { name = "pytest-testmon", marker = "extra == 'dev'", specifier = ">=2.1" },
-    { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.6" },
-    { name = "pywinauto", marker = "sys_platform == 'win32' and extra == 'desktop'", specifier = ">=0.6.8" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "respx", marker = "extra == 'test'", specifier = ">=0.21" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
-    { name = "structlog", specifier = ">=24.0" },
-    { name = "telethon", marker = "extra == 'e2e'", specifier = ">=1.36" },
-    { name = "uvicorn", specifier = ">=0.30" },
-    { name = "websocket-client", specifier = ">=1.8" },
-]
-provides-extras = ["desktop", "voice", "e2e", "tray", "test", "dev"]
-
-[[package]]
 name = "annotated-doc"
 version = "0.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -2130,3 +2042,93 @@ sdist = { url = "https://files.pythonhosted.org/packages/d8/cb/a5abcc2891249f393
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/d2/cc4dc1271e464942db7ee278baae2daa99ee77cb2af744025c04da585a3e/websocket_client-1.9.2-py3-none-any.whl", hash = "sha256:e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce", size = 95786, upload-time = "2026-08-31T14:08:39.899Z" },
 ]
+
+[[package]]
+name = "ybm"
+version = "0.2.1"
+source = { editable = "." }
+dependencies = [
+    { name = "anthropic" },
+    { name = "cryptography" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "json-repair" },
+    { name = "mcp" },
+    { name = "pandas" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+    { name = "pypdf" },
+    { name = "pyyaml" },
+    { name = "structlog" },
+    { name = "uvicorn" },
+    { name = "websocket-client" },
+]
+
+[package.optional-dependencies]
+desktop = [
+    { name = "mss" },
+    { name = "pyautogui" },
+    { name = "pygetwindow" },
+    { name = "pywinauto", marker = "sys_platform == 'win32'" },
+]
+dev = [
+    { name = "pytest-testmon" },
+    { name = "ruff" },
+]
+e2e = [
+    { name = "telethon" },
+]
+test = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-xdist" },
+    { name = "respx" },
+]
+tray = [
+    { name = "pystray" },
+]
+voice = [
+    { name = "av" },
+    { name = "faster-whisper" },
+    { name = "kokoro-onnx" },
+    { name = "numpy" },
+    { name = "pyarrow" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anthropic", specifier = ">=0.40" },
+    { name = "av", marker = "extra == 'voice'", specifier = "<19" },
+    { name = "cryptography", specifier = ">=50.0.0" },
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "faster-whisper", marker = "extra == 'voice'", specifier = ">=1.1" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "json-repair", specifier = ">=0.59" },
+    { name = "kokoro-onnx", marker = "extra == 'voice'", specifier = ">=0.5" },
+    { name = "mcp", specifier = ">=1.2,<2" },
+    { name = "mss", marker = "extra == 'desktop'", specifier = ">=10.0" },
+    { name = "numpy", marker = "extra == 'voice'", specifier = ">=2.0.2" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "pillow", specifier = ">=10.0" },
+    { name = "pyarrow", marker = "extra == 'voice'", specifier = ">=24" },
+    { name = "pyautogui", marker = "extra == 'desktop'", specifier = ">=0.9.54" },
+    { name = "pydantic", specifier = ">=2.8" },
+    { name = "pydantic-settings", specifier = ">=2.4" },
+    { name = "pygetwindow", marker = "extra == 'desktop'", specifier = ">=0.0.9" },
+    { name = "pypdf", specifier = ">=5.0" },
+    { name = "pystray", marker = "extra == 'tray'", specifier = ">=0.19" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
+    { name = "pytest-testmon", marker = "extra == 'dev'", specifier = ">=2.1" },
+    { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.6" },
+    { name = "pywinauto", marker = "sys_platform == 'win32' and extra == 'desktop'", specifier = ">=0.6.8" },
+    { name = "pyyaml", specifier = ">=6.0" },
+    { name = "respx", marker = "extra == 'test'", specifier = ">=0.21" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
+    { name = "structlog", specifier = ">=24.0" },
+    { name = "telethon", marker = "extra == 'e2e'", specifier = ">=1.36" },
+    { name = "uvicorn", specifier = ">=0.30" },
+    { name = "websocket-client", specifier = ">=1.8" },
+]
+provides-extras = ["desktop", "voice", "e2e", "tray", "test", "dev"]

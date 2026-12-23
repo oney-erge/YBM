@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -26,26 +27,21 @@ from typing import Any
 from urllib.error import URLError
 from urllib.request import urlopen
 
-from agent_control import processes
+from agent_control import places, processes
 from agent_control.config import backend_base_url, load_settings, local_backend_url
 from agent_control.config_sync import read_env_file, read_env_value
 from agent_control.file_permissions import restrict_to_owner
 
 
-def _repo_root() -> Path:
-    # backend/src/agent_control/supervisor.py -> repo root is 3 parents up.
-    return Path(__file__).resolve().parents[3]
-
-
 def _run_dir() -> Path:
-    path = _repo_root() / ".agent_control" / "run"
+    path = places.home() / ".agent_control" / "run"
     path.mkdir(parents=True, exist_ok=True)
     restrict_to_owner(path, is_dir=True)
     return path
 
 
 def _log_dir() -> Path:
-    path = _repo_root() / ".agent_control" / "logs"
+    path = places.home() / ".agent_control" / "logs"
     path.mkdir(parents=True, exist_ok=True)
     restrict_to_owner(path, is_dir=True)
     return path
@@ -66,7 +62,8 @@ class ServiceSpec:
 
 def _backend_env() -> dict[str, str]:
     env = {**read_env_file(), **os.environ}
-    env["PYTHONPATH"] = str(_repo_root() / "backend" / "src")
+    if places.IN_A_REPOSITORY:
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
     if _BASE_PYTHON != sys.executable:
         env["__PYVENV_LAUNCHER__"] = sys.executable  # how Python itself starts the real interpreter for a virtual environment (multiprocessing does the same)
     return env
@@ -160,14 +157,14 @@ def build_service_specs(
     specs.append(ServiceSpec(
         name="backend",
         args=[_BASE_PYTHON, "-m", "agent_control.serve_backend"],
-        cwd=_repo_root(), env=env,
+        cwd=places.home(), env=env,
         ready_url=_backend_ready_url(), ready_timeout_seconds=45, required=True,
     ))
     if not no_telegram and _telegram_configured():
         specs.append(ServiceSpec(
             name="telegram_polling",
             args=[_BASE_PYTHON, "-m", "agent_control.cli", "poll-telegram"],
-            cwd=_repo_root(), env=env, after="backend", required=True,
+            cwd=places.home(), env=env, after="backend", required=True,
         ))
     if not no_whatsapp and _whatsapp_enabled():
         # required=False (unlike telegram_polling): even when enabled, a
@@ -184,13 +181,13 @@ def build_service_specs(
         specs.append(ServiceSpec(
             name="whatsapp",
             args=[_BASE_PYTHON, "-m", "agent_control.cli", "poll-whatsapp"],
-            cwd=_repo_root(), env=env, after="backend", required=False,
+            cwd=places.home(), env=env, after="backend", required=False,
         ))
     if not no_worker:
         specs.append(ServiceSpec(
             name="worker",
             args=[_BASE_PYTHON, "-m", "agent_control.cli", "run-worker"],
-            cwd=_repo_root(), env=env, after="backend", required=True,
+            cwd=places.home(), env=env, after="backend", required=True,
         ))
     return specs
 
@@ -453,23 +450,32 @@ def stop_command() -> str:
 
 
 def start_all(*, open_browser: bool = False, **flags: Any) -> int:
-    # Before anything is started and fills it: the database, the secrets, workspaces, screenshots and logs all live under here, and a folder made later
-    # inherits what its parent allows.
-    root = _repo_root() / ".agent_control"
-    root.mkdir(parents=True, exist_ok=True)
-    restrict_to_owner(root, is_dir=True)
     specs = build_service_specs(**flags)
     if _running_supervisor():
         print("YBM is already running.")
     else:
-        for name in _end_leftovers():
-            print(f"ended {name}, which an earlier start left running")
-        for path in _run_dir().glob("*.status.json"):
-            path.unlink(missing_ok=True)
-        _stop_path().unlink(missing_ok=True)
+        _clear_the_way()
         print(f"Starting {len(specs)} service(s)...")
         options = [f"--{name.replace('_', '-')}" for name, on in flags.items() if on]
-        _spawn("supervisor", [_BASE_PYTHON, "-m", "agent_control.supervisor", *options], _repo_root(), _backend_env())
+        _spawn("supervisor", [_BASE_PYTHON, "-m", "agent_control.supervisor", *options], places.home(), _backend_env())
+    return _present(specs, open_browser=open_browser, ends_with=stop_command())
+
+
+def _clear_the_way() -> None:
+    """Before anything is started and fills it: the database, the secrets, workspaces, screenshots and logs all live under this folder, and a folder made
+    later inherits what its parent allows. Then whatever an earlier start left behind."""
+    root = places.home() / ".agent_control"
+    root.mkdir(parents=True, exist_ok=True)
+    restrict_to_owner(root, is_dir=True)
+    for name in _end_leftovers():
+        print(f"ended {name}, which an earlier start left running")
+    for path in _run_dir().glob("*.status.json"):
+        path.unlink(missing_ok=True)
+    _stop_path().unlink(missing_ok=True)
+
+
+def _present(specs: list[ServiceSpec], *, open_browser: bool, ends_with: str) -> int:
+    """How each service started, where the console is, and the console itself when it was asked for."""
     hard_failure = _tell_how_they_start(specs)
     print()
     if hard_failure:
@@ -481,7 +487,7 @@ def start_all(*, open_browser: bool = False, **flags: Any) -> int:
     admin_url = admin_console_url(settings, with_token=False)
     print(f"Admin UI:   {admin_url}")
     print(f"Backend:    {backend_base_url(settings).rstrip('/')}/health")
-    print(f"Stop with:  {stop_command()}")
+    print(f"Stop with:  {ends_with}", flush=True)
     if open_browser:
         # Carries AGENT_ADMIN_TOKEN (if set) as a one-time ?token= URL param
         # so the browser's very first request is already authenticated -
@@ -525,10 +531,14 @@ def _tell_how_they_start(specs: list[ServiceSpec]) -> bool:
 
 def run_foreground(*, open_browser: bool = False, **flags: Any) -> int:
     """The supervisor itself, for whatever watches this process: a container whose first process ends is a container that stopped, and systemd takes the same
-    exit as the end of the service. `open_browser` belongs to `ybm start` and says nothing here."""
-    for name in _end_leftovers():
-        print(f"ended {name}, which an earlier start left running")
-    print(f"Watching over {len(build_service_specs(**flags))} services. Ctrl+C or SIGTERM ends them all. Logs: {_log_dir()}", flush=True)
+    exit as the end of the service. With `open_browser` a person is watching, and is told what `ybm start` tells."""
+    if open_browser and _running_supervisor():
+        return start_all(open_browser=True, **flags)
+    _clear_the_way()
+    specs = build_service_specs(**flags)
+    print(f"Watching over {len(specs)} services. Ctrl+C or SIGTERM ends them all. Logs: {_log_dir()}", flush=True)
+    if open_browser:
+        threading.Thread(target=_present, args=(specs,), kwargs={"open_browser": True, "ends_with": "Ctrl+C"}, daemon=True).start()
     return supervise(foreground=True, **flags)
 
 

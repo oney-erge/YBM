@@ -76,10 +76,10 @@ def test_setup_saves_telegram_token_when_provided(monkeypatch, tmp_path) -> None
     assert read_env_value("TELEGRAM_BOT_TOKEN") == "test-token-123"
 
 
-def test_setup_fails_without_example_config(monkeypatch, tmp_path) -> None:
+def test_setup_works_in_an_empty_folder(monkeypatch, tmp_path) -> None:
     _isolate(monkeypatch, tmp_path)
-    exit_code = bootstrap.run_setup()
-    assert exit_code == 1
+    assert bootstrap.run_setup() == 0
+    assert (tmp_path / "config" / "config.yaml").read_text(encoding="utf-8") == REPO_EXAMPLE_CONFIG.read_text(encoding="utf-8")
 
 
 def test_doctor_fails_when_config_missing(monkeypatch, tmp_path) -> None:

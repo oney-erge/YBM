@@ -27,7 +27,7 @@ class UpdateCheckResult:
 
 def current_version() -> str:
     try:
-        return _pkg_version("agent-control-backend")
+        return _pkg_version("ybm")
     except PackageNotFoundError:
         # Running from a source checkout without an installed distribution
         # (e.g. a fresh clone before `uv sync`) - matches admin.py's own

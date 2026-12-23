@@ -27,6 +27,7 @@ that stops new work from landing outside a home.
 | **The phone while it works** | `channels/live_card.py` (the picture card), `channels/live_page.py` (the page behind Watch) and `channels/telegram_notifications.py` (the text line); `orchestration/away.py` (away mode) | Nothing |
 | **Seeing and using the screen** | `tools/screen.py`: the picture, the numbered elements, the one conversion from the model's 0 to 1000 scale to pixels, what changed between two pictures, and the actions | The desktop goal loop stays in `tools/computer_use.py` until the engine of [PLAN.md](PLAN.md) takes it |
 | **One program that starts, watches and ends the services** | `supervisor.py`, with `processes.py` for what is asked about or done to a program by its number. `scripts/ybm.ps1` and `ybm.sh` only call it | Nothing |
+| **Where things are** | `places.py`: the person's folder (`config/`, `.env`, `.agent_control/`) and what came with the program. `backend/hatch_build.py` puts the second into the Python package | Nothing |
 | **Getting your data out** | `export.py` (`ybm export`): what is yours, as text and JSON, with no secrets; `backup.py` is the way back, not the way out | Nothing |
 
 **Planned, not built:** [PLAN.md](PLAN.md#4-the-design-one-engine) puts the rows "After a failure", "Done, and true" and "Long work", and the loop inside `computer.use`, into one
@@ -272,6 +273,18 @@ seconds. (3) `import_numpy()` loads `numpy` without the buffers. The setting is 
 and deletes.** Two services, the commands `run-scheduler` and `run-coding-session-watcher`, and the option `--no-scheduler` (the setting `scheduler.enabled` does it, without a
 restart). **Measured.** On the reference laptop, without Telegram: three processes and 174 MB where R1 had five and 312 MB, and 0.6% of one core while waiting. The speech model with its
 libraries: 174 MB where it was 681 MB. A spoken note of 12 seconds takes the same 2.3 seconds to write out, with and without the buffers. No live case of a model changes with this.
+
+### R3. YBM without its repository (2026-12-23)
+
+**What failed.** Five modules each worked out for themselves where the repository is, and everything else trusted the folder a command was given in. So the Python package was an
+empty promise: no console, no starter skills, no example config, and its settings landed wherever the terminal happened to be. Every install carried the repository, 2 to 5 minutes of
+setup and a launcher for each system. **Home.** A new row, "Where things are": `places.py`. **What it adds.** (1) Two answers, `home()` and `shipped(name)`. In a repository nothing
+moves; a package keeps the person's things in `~/.ybm`; `YBM_HOME` gives a second YBM a folder of its own. (2) The build puts the starter skills and the example config into the package
+and stops when the console has not been built. (3) `ybm` without a command sets up what is missing, starts everything, opens the console, and ends it all with Ctrl+C. **What it
+replaces and deletes.** Five ways to find the repository, the setup's refusal to work outside one, and the package name `agent-control-backend`, which is `ybm` now. **Measured.**
+`scripts/check_package.py` builds the package, installs it in an empty environment, uses it with an empty home folder, and is part of the CI: 30 seconds on the reference laptop, with
+the locked dependencies and with the newest ones. That found one that would have broken every voice note: `av` 19 with `faster-whisper` 1.2.1, so `av` stays below 19. No live case of a
+model changes with this.
 
 ### S1. What a third review broke (2026-12-22)
 

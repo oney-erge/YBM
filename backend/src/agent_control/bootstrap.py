@@ -23,6 +23,7 @@ from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from agent_control import places
 from agent_control.config import AppSettings, backend_base_url, is_loopback_host, load_settings
 from agent_control.config_sync import ConfigManager, read_env_value
 from agent_control.schemas import Capability
@@ -458,7 +459,7 @@ def _check_admin_console() -> Check:
     while /admin served nothing but build instructions - so the one check that
     described the situation understated it as an optional dependency.
     """
-    if (Path("backend/src/agent_control/static/admin") / "index.html").exists():
+    if (places.CONSOLE / "index.html").exists():
         return Check("Admin console", "ok", "built - served at /admin")
     if shutil.which("npm") is None:
         return Check(
@@ -585,10 +586,7 @@ def run_setup(*, telegram_token: str | None = None, quiet: bool = False) -> int:
     config_manager = ConfigManager()
     config_path = Path("config/config.yaml")
     if not config_path.exists():
-        example_path = Path("config/config.example.yaml")
-        if not example_path.exists():
-            print("FAIL: config/config.example.yaml is missing - cannot bootstrap config.")
-            return 1
+        example_path = places.shipped("config/config.example.yaml")
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(example_path.read_text(encoding="utf-8"), encoding="utf-8")
         if not quiet:
