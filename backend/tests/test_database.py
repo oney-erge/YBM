@@ -11,7 +11,10 @@ isolation these tests would read from and could move a real file.
 
 from __future__ import annotations
 
+import contextlib
+import multiprocessing
 import sqlite3
+import threading
 from datetime import timedelta
 
 import pytest
@@ -191,6 +194,7 @@ async def test_no_poll_and_no_read_by_task_goes_through_a_whole_table(tmp_path, 
         return connection
 
     monkeypatch.setattr("agent_control.storage.database.sqlite3.connect", traced)
+    repositories.tasks.database.close()  # so that every connection from here on is a traced one
     assert await TaskWorker(repositories, audit).process_next() is None
     sweep_expired_approvals(repositories)
     polled = len(statements)
@@ -201,3 +205,89 @@ async def test_no_poll_and_no_read_by_task_goes_through_a_whole_table(tmp_path, 
 
     assert polled >= 4 and len(statements) >= polled + 7
     assert _whole_table_reads(repositories, statements) == []
+
+
+def test_a_connection_is_used_again_and_never_by_two_at_once(tmp_path) -> None:
+    """A job reads and writes well over a thousand times, and opening the file for each took longer than all of YBM's own work."""
+    database = Database(f"sqlite:///{tmp_path / 'agent.db'}")
+    database.initialize()
+    with database.connect() as first:
+        with database.connect() as second:  # inside the first, on the same thread
+            assert first is not second
+        seen: list[sqlite3.Connection] = []
+
+        def elsewhere() -> None:
+            with database.connect() as connection:
+                seen.append(connection)
+
+        thread = threading.Thread(target=elsewhere)
+        thread.start()
+        thread.join()
+        assert seen == [second]
+    with database.connect() as connection:
+        assert connection in (first, second)
+
+
+def test_what_failed_is_undone_and_its_connection_is_not_used_again(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'agent.db'}")
+    database.initialize()
+    with pytest.raises(RuntimeError), database.connect() as broken:
+        broken.execute("CREATE TABLE notes (body TEXT)")
+        broken.execute("INSERT INTO notes VALUES ('half done')")
+        raise RuntimeError("stopped halfway")
+    with database.connect() as connection:
+        assert connection is not broken
+        assert connection.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0
+
+
+def _write_notes(path: str, name: str, ready, go) -> None:
+    database = Database(f"sqlite:///{path}")
+    ready.set()
+    go.wait(60)
+    database.initialize()  # all of them at the same moment, on a file from an older version
+    for number in range(40):
+        with database.connect() as connection:
+            connection.execute("INSERT INTO notes VALUES (?, ?)", (name, number))
+
+
+def test_several_processes_start_on_an_older_file_and_lose_nothing(tmp_path) -> None:
+    """The server, the worker and a command line can all start at once after an update, when the file still has the older kind of journal."""
+    path = tmp_path / "agent.db"
+    with contextlib.closing(sqlite3.connect(path)) as older:
+        older.execute("CREATE TABLE notes (name TEXT, number INTEGER)")
+        older.commit()
+    context = multiprocessing.get_context("spawn")
+    go, readies = context.Event(), [context.Event() for _ in range(3)]
+    writers = [context.Process(target=_write_notes, args=(str(path), f"p{i}", ready, go)) for i, ready in enumerate(readies)]
+    for writer in writers:
+        writer.start()
+    try:
+        assert all(ready.wait(120) for ready in readies)
+        go.set()
+        for writer in writers:
+            writer.join(60)
+        assert [writer.exitcode for writer in writers] == [0, 0, 0]
+    finally:
+        for writer in writers:
+            if writer.is_alive():
+                writer.kill()
+                writer.join(5)
+    Database(f"sqlite:///{path}").initialize()  # alone now: whoever could not switch the journal before, does it at the next start
+    with contextlib.closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT name, COUNT(*) FROM notes GROUP BY name ORDER BY name").fetchall() == [("p0", 40), ("p1", 40), ("p2", 40)]
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal" and connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_a_backup_is_one_whole_file_and_a_closed_database_can_be_moved(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'agent.db'}")
+    database.initialize()
+    with database.connect() as connection:
+        connection.execute("CREATE TABLE notes (body TEXT)")
+        connection.execute("INSERT INTO notes VALUES ('kept')")
+    database.snapshot(tmp_path / "copy.db")
+    assert [path.name for path in tmp_path.glob("copy.db*")] == ["copy.db"]
+    with contextlib.closing(sqlite3.connect(tmp_path / "copy.db")) as copy:
+        assert copy.execute("PRAGMA journal_mode").fetchone()[0] == "delete" and copy.execute("SELECT body FROM notes").fetchone()[0] == "kept"
+    database.close()
+    assert not (tmp_path / "agent.db-wal").exists()
+    (tmp_path / "agent.db").rename(tmp_path / "moved.db")

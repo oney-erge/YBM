@@ -1,6 +1,6 @@
-"""Records when a task's own tool call reaches beyond this machine.
+"""What goes out over the network: the certificates it is checked against, and a record of when a task's own tool call reaches beyond this machine.
 
-Backs Task Receipts' "did anything leave the machine" line
+The record backs Task Receipts' "did anything leave the machine" line
 (docs/archive/UI_UX_AUDIT.md Phase 2) with a real signal instead of a guess: an
 EGRESS_CONTACTED audit event, task-scoped like every other audit event, so
 a receipt just filters the same audit_events table it already reads.
@@ -11,11 +11,21 @@ every task look like it phoned home.
 
 from __future__ import annotations
 
+from functools import cache
+import ssl
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from agent_control.config import is_loopback_host
 from agent_control.schemas import AuditEventType
+
+
+@cache
+def tls() -> ssl.SSLContext:
+    """The certificates to check a server against, read once. httpx reads them again for every client it makes, a call to a model on this computer included."""
+    return httpx.create_ssl_context()
 
 
 def record_egress(audit: Any | None, task_id: str | None, host: str, tool_name: str) -> None:

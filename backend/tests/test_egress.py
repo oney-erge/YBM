@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from agent_control.egress import record_egress
+import ssl
+from agent_control.egress import record_egress, tls
 from agent_control.schemas import AuditEventType
 
 
@@ -41,3 +42,9 @@ def test_record_egress_is_a_no_op_without_a_task_id_or_audit_logger() -> None:
     record_egress(audit, None, "api.example.com", "http.request")
 
     assert audit.events == []
+
+
+def test_the_certificates_are_read_once_and_still_checked() -> None:
+    """httpx reads them for every client it makes: 157 times in one job, 12 ms each."""
+    assert tls() is tls()
+    assert tls().verify_mode is ssl.CERT_REQUIRED and tls().check_hostname and tls().get_ca_certs()

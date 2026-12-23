@@ -5,6 +5,9 @@ another service.
 
 Default path: `.agent_control/agent_control.db`
 
+While YBM runs, the newest writes are in `agent_control.db-wal` next to it. To copy the database, use `ybm backup`, which gives one complete
+file. To put a copy back, stop YBM and delete `agent_control.db-wal` and `agent_control.db-shm` first; they belong to the old file.
+
 ## Inspect
 
 ```powershell

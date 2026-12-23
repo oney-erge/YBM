@@ -35,6 +35,7 @@ import structlog
 
 from agent_control.config import DecisionConfig
 from agent_control.config_sync import read_env_value
+from agent_control.egress import tls
 from agent_control.llm.classifier import MessageClassifier
 from agent_control.schemas import (
     AuditEventType,
@@ -270,7 +271,7 @@ class DecisionModelClient:
         if token:
             headers["Authorization"] = f"Bearer {token}"
         try:
-            async with httpx.AsyncClient(timeout=self.config.timeout_seconds, transport=self._transport) as client:
+            async with httpx.AsyncClient(timeout=self.config.timeout_seconds, transport=self._transport, verify=tls()) as client:
                 response = await client.post(f"{self.config.base_url}/v1/systemone", json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise DecisionModelError(f"decision model unreachable: {type(exc).__name__}: {exc}") from exc

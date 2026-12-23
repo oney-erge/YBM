@@ -11,7 +11,7 @@ venv/
 !.env.example
 config/config.yaml
 config/config.yaml.bak-*
-agent_control.db
+agent_control.db*
 .agent_control/
 # whatsapp-bridge/src/index.js's own AUTH_DIR default now matches Python's
 # (.agent_control/whatsapp_auth, already ignored above) - this covers a
