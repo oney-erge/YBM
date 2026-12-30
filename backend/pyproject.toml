@@ -60,7 +60,7 @@ desktop = [
 ]
 voice = [
   "faster-whisper>=1.1",
-  "av<19",  # faster-whisper 1.2.1 opens every recording with an option that av 19 no longer has: goes when faster-whisper works with it
+  "av<20",  # faster-whisper 1.2.1 opens every recording with an option that av 19 no longer has: goes when faster-whisper works with it
   "kokoro-onnx>=0.5",
   "numpy>=2.0.2",
   "pyarrow>=24",
